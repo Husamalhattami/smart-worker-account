@@ -661,87 +661,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 settings = settingsState ?: SalarySettings(),
                 onPrintPdfClick = { showPdfOptionsDialog = true },
                 onManageLeavesClick = { showLeaveManagementDialog = true },
-                onManagePiecesClick = { showPieceTypesDialog = true }
-            )
-
-            // --- PIECE-RATE MODE SUMMARY / SETUP BANNER ---
-            if (settingsState?.workMode == "PIECE") {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "🧵 نظام الشغل بالقطعة (${pieceTypesState.size} أصناف مسجلة)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = EmeraldGreen
-                            )
-                            Text(
-                                text = "الغيابات ملغاة",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LocalAppColors.current.textMuted
-                            )
-                        }
-                        if (pieceTypesState.isEmpty()) {
-                            Text(
-                                text = "أضف أسماء القطع وأسعارها للبدء في تسجيل الإنتاج وحساب المستحقات مباشرة.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textSub
-                            )
-                        } else if (metricsState.pieceTypeSummaries.isNotEmpty()) {
-                            val quickSummaryText = metricsState.pieceTypeSummaries.joinToString(" • ") { item ->
-                                val qStr = if (item.totalQuantity % 1.0 == 0.0) item.totalQuantity.toInt().toString() else String.format(Locale.US, "%.1f", item.totalQuantity)
-                                "${item.pieceName}: $qStr قطعة"
-                            }
-                            Text(
-                                text = "📦 ملخص الإنتاج: $quickSummaryText",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = LocalAppColors.current.text
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = {
-                                    addTxInitialType = "PIECE_WORK"
-                                    showAddTxDialog = true
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1.2f).heightIn(min = 48.dp)
-                            ) {
-                                Text("➕ تسجيل إنتاج اليوم", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                            }
-                            OutlinedButton(
-                                onClick = { showPieceTypesDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, EmeraldGreen),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                            ) {
-                                Text("✂️ أسعار القطع", color = EmeraldGreen, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+                onManagePiecesClick = { showPieceTypesDialog = true },
+                onAddPieceWorkClick = {
+                    addTxInitialType = "PIECE_WORK"
+                    showAddTxDialog = true
                 }
-            }
+            )
 
             // --- ACTIVE LEAVE / WORK PAUSED BANNER ---
             val activeLeave = LeaveUtils.getCurrentlyActiveLeave(leavesState)
@@ -1576,7 +1501,8 @@ fun WelcomeSection(
     settings: SalarySettings,
     onPrintPdfClick: () -> Unit = {},
     onManageLeavesClick: () -> Unit = {},
-    onManagePiecesClick: () -> Unit = {}
+    onManagePiecesClick: () -> Unit = {},
+    onAddPieceWorkClick: () -> Unit = {}
 ) {
     val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ar"))
     val dateString = sdf.format(Date())
@@ -1638,17 +1564,43 @@ fun WelcomeSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isPieceMode) {
+                    Button(
+                        onClick = onAddPieceWorkClick,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .heightIn(min = 48.dp)
+                            .testTag("add_piece_work_button")
+                    ) {
+                        Text(
+                            text = "➕ تسجيل إنتاج اليوم",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = onManagePiecesClick,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EarnedBlue),
-                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen),
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("manage_piece_prices_button")
                     ) {
-                        Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("القطع ✂️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            text = "✂️ أسعار القطع",
+                            color = EmeraldGreen,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 } else {
                     OutlinedButton(
@@ -1663,19 +1615,19 @@ fun WelcomeSection(
                         Spacer(Modifier.width(6.dp))
                         Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
-                }
 
-                OutlinedButton(
-                    onClick = onPrintPdfClick,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("طباعة الكشف 📋", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    OutlinedButton(
+                        onClick = onPrintPdfClick,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen),
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("طباعة الكشف 📋", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
         }
@@ -2668,7 +2620,7 @@ fun AddTransactionDialog(
     var selectedPieceType by remember(pieceTypes) {
         mutableStateOf(pieceTypes.firstOrNull())
     }
-    var pieceQuantityInput by remember { mutableStateOf("1") }
+    var pieceQuantityInput by remember { mutableStateOf("") }
 
     // Auto-fill note depending on type
     LaunchedEffect(selectedType) {
@@ -2922,31 +2874,6 @@ fun AddTransactionDialog(
                                 unfocusedTextColor = LocalAppColors.current.text
                             )
                         )
-
-                        // Quick quantity stepper chips
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(-1, 1, 5, 10).forEach { delta ->
-                                OutlinedButton(
-                                    onClick = {
-                                        val currQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
-                                        val nextQty = (currQty + delta).coerceAtLeast(1.0)
-                                        pieceQuantityInput = if (nextQty % 1.0 == 0.0) nextQty.toInt().toString() else nextQty.toString()
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(0.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                ) {
-                                    Text(
-                                        text = if (delta > 0) "+$delta" else "$delta",
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (delta > 0) EmeraldGreen else CrimsonRed
-                                    )
-                                }
-                            }
-                        }
 
                         // Live calculation preview card
                         val activePiece = selectedPieceType
