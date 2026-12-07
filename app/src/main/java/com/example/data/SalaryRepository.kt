@@ -65,8 +65,11 @@ class SalaryRepository(
         pieceTypeDao.updatePieceType(pieceType)
     }
 
+    suspend fun getPieceTypeByIdDirect(id: Int): PieceType? =
+        pieceTypeDao.getPieceTypeByIdDirect(id)
+
     suspend fun deletePieceTypeById(id: Int) {
-        pieceTypeDao.deletePieceTypeById(id)
+        pieceTypeDao.softDeletePieceTypeById(id)
     }
 
     suspend fun deleteAllPieceTypes() {
@@ -90,8 +93,11 @@ class SalaryRepository(
         leaveDao.updateLeave(leave)
     }
 
+    suspend fun getLeaveByIdDirect(id: Int): LeaveRecord? =
+        leaveDao.getLeaveByIdDirect(id)
+
     suspend fun deleteLeaveById(id: Int) {
-        leaveDao.deleteLeaveById(id)
+        leaveDao.softDeleteLeaveById(id)
     }
 
     suspend fun deleteAllLeaves() {
@@ -111,8 +117,11 @@ class SalaryRepository(
         salaryHistoryDao.insertSalaryHistory(history)
     }
 
+    suspend fun getSalaryHistoryByIdDirect(id: Int): SalaryHistory? =
+        salaryHistoryDao.getSalaryHistoryByIdDirect(id)
+
     suspend fun deleteSalaryHistoryById(id: Int) {
-        salaryHistoryDao.deleteSalaryHistoryById(id)
+        salaryHistoryDao.softDeleteSalaryHistoryById(id)
     }
 
     suspend fun seedInitialSalaryHistoryIfEmpty() {
@@ -215,11 +224,11 @@ class SalaryRepository(
     }
 
     suspend fun deleteTransaction(transaction: Transaction) {
-        transactionDao.deleteTransaction(transaction)
+        transactionDao.softDeleteTransactionById(transaction.id)
     }
 
     suspend fun deleteTransactionById(id: Int) {
-        transactionDao.deleteTransactionById(id)
+        transactionDao.softDeleteTransactionById(id)
     }
 
     suspend fun deleteAllTransactions() {

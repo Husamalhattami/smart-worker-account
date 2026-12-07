@@ -8,7 +8,18 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [SalarySettings::class, Transaction::class, CurrencyItem::class, SalaryHistory::class, LeaveRecord::class, PieceType::class], version = 14, exportSchema = false)
+@Database(
+    entities = [
+        SalarySettings::class,
+        Transaction::class,
+        CurrencyItem::class,
+        SalaryHistory::class,
+        LeaveRecord::class,
+        PieceType::class
+    ],
+    version = 15,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun salaryDao(): SalaryDao
     abstract fun transactionDao(): TransactionDao
@@ -26,6 +37,47 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(sql)
             } catch (e: Exception) {
                 Log.w("AppDatabase", "SQL execution skipped or column already exists: $sql", e)
+            }
+        }
+
+        private fun sqlRandomUuidExpr(): String =
+            "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))"
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val uuidExpr = sqlRandomUuidExpr()
+
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
+                safeExecSQL(db, "UPDATE salary_settings SET updatedAt = (strftime('%s','now') * 1000) WHERE updatedAt = 0")
+
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "UPDATE transactions SET clientUuid = $uuidExpr WHERE clientUuid = '' OR clientUuid IS NULL")
+                safeExecSQL(db, "UPDATE transactions SET updatedAt = CASE WHEN timestamp > 0 THEN timestamp ELSE (strftime('%s','now') * 1000) END WHERE updatedAt = 0")
+
+                safeExecSQL(db, "ALTER TABLE salary_histories ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE salary_histories ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE salary_histories ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
+                safeExecSQL(db, "ALTER TABLE salary_histories ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "UPDATE salary_histories SET clientUuid = $uuidExpr WHERE clientUuid = '' OR clientUuid IS NULL")
+                safeExecSQL(db, "UPDATE salary_histories SET updatedAt = CASE WHEN effectiveStartDate > 0 THEN effectiveStartDate ELSE (strftime('%s','now') * 1000) END WHERE updatedAt = 0")
+
+                safeExecSQL(db, "ALTER TABLE leave_records ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE leave_records ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE leave_records ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
+                safeExecSQL(db, "ALTER TABLE leave_records ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "UPDATE leave_records SET clientUuid = $uuidExpr WHERE clientUuid = '' OR clientUuid IS NULL")
+                safeExecSQL(db, "UPDATE leave_records SET updatedAt = CASE WHEN createdAt > 0 THEN createdAt ELSE (strftime('%s','now') * 1000) END WHERE updatedAt = 0")
+
+                safeExecSQL(db, "ALTER TABLE piece_types ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE piece_types ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE piece_types ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
+                safeExecSQL(db, "ALTER TABLE piece_types ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "UPDATE piece_types SET clientUuid = $uuidExpr WHERE clientUuid = '' OR clientUuid IS NULL")
+                safeExecSQL(db, "UPDATE piece_types SET updatedAt = CASE WHEN createdAt > 0 THEN createdAt ELSE (strftime('%s','now') * 1000) END WHERE updatedAt = 0")
             }
         }
 
@@ -97,6 +149,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_8 = object : Migration(2, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) = MIGRATION_1_8.migrate(db)
+        }
+
+        val MIGRATION_3_8 = object : Migration(3, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) = MIGRATION_1_8.migrate(db)
+        }
+
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN openingBalance REAL NOT NULL DEFAULT 0.0")
@@ -123,6 +183,23 @@ abstract class AppDatabase : RoomDatabase() {
                 safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN appLanguage TEXT NOT NULL DEFAULT 'ar'")
             }
         }
+
+        val ALL_MIGRATIONS = arrayOf(
+            MIGRATION_1_8,
+            MIGRATION_2_8,
+            MIGRATION_3_8,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7,
+            MIGRATION_7_8,
+            MIGRATION_8_9,
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12,
+            MIGRATION_12_13,
+            MIGRATION_13_14,
+            MIGRATION_14_15
+        )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()
 
@@ -160,27 +237,13 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
             return instancesMap.getOrPut(key) {
-                try {
-                    Room.databaseBuilder(
-                        context.applicationContext,
-                        AppDatabase::class.java,
-                        key
-                    )
-                    .addMigrations(MIGRATION_1_8, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
-                    .fallbackToDestructiveMigration()
-                    .fallbackToDestructiveMigrationOnDowngrade()
+                Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    key
+                )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .build()
-                } catch (e: Exception) {
-                    Log.e("AppDatabase", "Failed to build database for $key with migrations, rebuilding destructively", e)
-                    Room.databaseBuilder(
-                        context.applicationContext,
-                        AppDatabase::class.java,
-                        key
-                    )
-                    .fallbackToDestructiveMigration()
-                    .fallbackToDestructiveMigrationOnDowngrade()
-                    .build()
-                }
             }
         }
 

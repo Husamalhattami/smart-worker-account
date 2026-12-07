@@ -723,17 +723,18 @@ object PdfPrintHelper {
 
             if (isSummaryOnly) {
                 // Summary-Only Monthly Totals Table (6 cols for Piece mode without Absence, 7 cols for Monthly mode)
+                // Reversed RTL order (right-to-left): الرصيد المتبقي -> المستحقات -> [الغيابات] -> السحبيات -> الصرفيات -> البيان -> الشهر/الفترة
                 if (isPieceMode) {
                     append("""
                         <table style="width: 100%;">
                             <thead>
                                 <tr>
-                                    <th style="width: 14%;">الشهر / الفترة</th>
-                                    <th style="width: 36%;">البيان وتفاصيل الإنتاج</th>
-                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">إجمالي الصرفيات (-)</th>
-                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">إجمالي السحبيات (-)</th>
-                                    <th style="width: 13%; background-color: #047857; color: #ffffff;">إجمالي المستحقات (+)</th>
                                     <th style="width: 13%; background-color: #0f172a; color: #ffffff;">الرصيد المتبقي</th>
+                                    <th style="width: 13%; background-color: #047857; color: #ffffff;">إجمالي المستحقات (+)</th>
+                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">إجمالي السحبيات (-)</th>
+                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">إجمالي الصرفيات (-)</th>
+                                    <th style="width: 36%;">البيان وتفاصيل الإنتاج</th>
+                                    <th style="width: 14%;">الشهر / الفترة</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -743,13 +744,13 @@ object PdfPrintHelper {
                         <table style="width: 100%;">
                             <thead>
                                 <tr>
-                                    <th style="width: 15%;">الشهر / الفترة</th>
-                                    <th style="width: 24%;">البيان / أيام العمل</th>
-                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">إجمالي الصرفيات (-)</th>
-                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">إجمالي السحبيات (-)</th>
-                                    <th style="width: 12%; background-color: #b91c1c; color: #ffffff;">الغيابات (-)</th>
-                                    <th style="width: 12%; background-color: #047857; color: #ffffff;">إجمالي المستحقات (+)</th>
                                     <th style="width: 13%; background-color: #0f172a; color: #ffffff;">الرصيد المتبقي</th>
+                                    <th style="width: 12%; background-color: #047857; color: #ffffff;">إجمالي المستحقات (+)</th>
+                                    <th style="width: 12%; background-color: #b91c1c; color: #ffffff;">الغيابات (-)</th>
+                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">إجمالي السحبيات (-)</th>
+                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">إجمالي الصرفيات (-)</th>
+                                    <th style="width: 24%;">البيان / أيام العمل</th>
+                                    <th style="width: 15%;">الشهر / الفترة</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -757,17 +758,18 @@ object PdfPrintHelper {
                 }
             } else {
                 // Detailed Table Header (6 cols for Piece mode without Absence, 7 cols for Monthly mode)
+                // Reversed RTL order (right-to-left): الرصيد المتبقي -> المستحقات -> [الغيابات] -> السحبيات -> الصرفيات -> البيان -> التاريخ
                 if (isPieceMode) {
                     append("""
                         <table style="width: 100%;">
                             <thead>
                                 <tr>
-                                    <th style="width: 12%;">التاريخ</th>
-                                    <th style="width: 36%;">البيان وتفاصيل الإنتاج</th>
-                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">الصرفيات (-)</th>
-                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">السحبيات (-)</th>
-                                    <th style="width: 14%; background-color: #047857; color: #ffffff;">المستحقات (+)</th>
                                     <th style="width: 14%; background-color: #0f172a; color: #ffffff;">الرصيد المتبقي</th>
+                                    <th style="width: 14%; background-color: #047857; color: #ffffff;">المستحقات (+)</th>
+                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">السحبيات (-)</th>
+                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">الصرفيات (-)</th>
+                                    <th style="width: 36%;">البيان وتفاصيل الإنتاج</th>
+                                    <th style="width: 12%;">التاريخ</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -777,13 +779,13 @@ object PdfPrintHelper {
                         <table style="width: 100%;">
                             <thead>
                                 <tr>
-                                    <th style="width: 12%;">التاريخ</th>
-                                    <th style="width: 27%;">البيان / الملاحظة</th>
-                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">الصرفيات (-)</th>
-                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">السحبيات (-)</th>
-                                    <th style="width: 12%; background-color: #b91c1c; color: #ffffff;">الغيابات (-)</th>
-                                    <th style="width: 12%; background-color: #047857; color: #ffffff;">المستحقات (+)</th>
                                     <th style="width: 13%; background-color: #0f172a; color: #ffffff;">الرصيد المتبقي</th>
+                                    <th style="width: 12%; background-color: #047857; color: #ffffff;">المستحقات (+)</th>
+                                    <th style="width: 12%; background-color: #b91c1c; color: #ffffff;">الغيابات (-)</th>
+                                    <th style="width: 12%; background-color: #d97706; color: #ffffff;">السحبيات (-)</th>
+                                    <th style="width: 12%; background-color: #1e40af; color: #ffffff;">الصرفيات (-)</th>
+                                    <th style="width: 27%;">البيان / الملاحظة</th>
+                                    <th style="width: 12%;">التاريخ</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -804,13 +806,13 @@ object PdfPrintHelper {
                 val absenceOpeningCell = if (!isPieceMode) "<td>-</td>" else ""
                 append("""
                     <tr style="background-color: #f1f5f9; font-weight: bold;">
-                        <td>$reportStartDateStr</td>
-                        <td style="text-align: right; padding-right: 6px;">$note</td>
-                        <td>-</td>
-                        <td>$drawCell</td>
-                        $absenceOpeningCell
-                        <td>$earnedCell</td>
                         <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                        <td>$earnedCell</td>
+                        $absenceOpeningCell
+                        <td>$drawCell</td>
+                        <td>-</td>
+                        <td style="text-align: right; padding-right: 6px;">$note</td>
+                        <td>$reportStartDateStr</td>
                     </tr>
                 """.trimIndent())
             }
@@ -856,13 +858,13 @@ object PdfPrintHelper {
                         }
                         append("""
                             <tr>
-                                <td style="font-weight: bold;">$sMonthKey</td>
-                                <td style="text-align: right; padding-right: 6px; font-weight: bold;">$noteDesc</td>
-                                <td style="color: #1d4ed8;">-${fmtInt(sMonthSpendings)} $currency</td>
-                                <td style="color: #b45309;">-${fmtInt(sMonthDraws)} $currency</td>
-                                $absSummaryCell
-                                <td style="color: #047857; font-weight: bold;">+${fmtInt(sMonthEarned)} $currency</td>
                                 <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
+                                <td style="color: #047857; font-weight: bold;">+${fmtInt(sMonthEarned)} $currency</td>
+                                $absSummaryCell
+                                <td style="color: #b45309;">-${fmtInt(sMonthDraws)} $currency</td>
+                                <td style="color: #1d4ed8;">-${fmtInt(sMonthSpendings)} $currency</td>
+                                <td style="text-align: right; padding-right: 6px; font-weight: bold;">$noteDesc</td>
+                                <td style="font-weight: bold;">$sMonthKey</td>
                             </tr>
                         """.trimIndent())
                     }
@@ -1044,11 +1046,11 @@ object PdfPrintHelper {
                             val leaveNoTxColspan = if (isPieceMode) 4 else 5
                             append("""
                                 <tr style="background-color: #f1f5f9; border-top: 1.5px solid #cbd5e1; border-bottom: 1.5px solid #cbd5e1; font-weight: bold;">
-                                    <td style="color: #475569; font-size: 8.5px;">$lStartStr إلى $lEndStr</td>
+                                    <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
                                     <td colspan="$leaveNoTxColspan" style="text-align: right; padding-right: 8px; color: #475569; font-size: 9.5px;">
                                         🏖️ فترة إجازة رسمية $reasonText ($daysCount يوم) - لا توجد مستحقات يومية أو مسحوبات
                                     </td>
-                                    <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                    <td style="color: #475569; font-size: 8.5px;">$lStartStr إلى $lEndStr</td>
                                 </tr>
                             """.trimIndent())
 
@@ -1068,10 +1070,10 @@ object PdfPrintHelper {
                             val leaveStartColspan = if (isPieceMode) 5 else 6
                             append("""
                                 <tr style="background-color: #f8fafc; border-top: 1.5px dashed #94a3b8; font-weight: bold;">
-                                    <td style="color: #64748b; font-size: 8.5px;">$lStartStr</td>
                                     <td colspan="$leaveStartColspan" style="text-align: right; padding-right: 8px; color: #64748b; font-size: 9.5px;">
                                         🏖️ بداية فترة إجازة $reasonText من $lStartStr إلى $lEndStr [الأجر اليومي والصرفيات التلقائية متوقفة]
                                     </td>
+                                    <td style="color: #64748b; font-size: 8.5px;">$lStartStr</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -1121,12 +1123,12 @@ object PdfPrintHelper {
                             // Monthly Subtotal Summary Row
                             append("""
                                 <tr style="background-color: #f0fdf4; border-top: 1.5px solid #059669; border-bottom: 1.5px solid #059669; font-weight: bold;">
-                                    <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$monthTitleHtml</td>
-                                    <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
-                                    <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
-                                    $monthFifthCell
-                                    <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
+                                    <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
+                                    $monthFifthCell
+                                    <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
+                                    <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
+                                    <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$monthTitleHtml</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -1163,13 +1165,13 @@ object PdfPrintHelper {
 
                             append("""
                                 <tr>
-                                    <td>$formattedDate</td>
-                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
-                                    <td>-</td>
-                                    <td>-</td>
-                                    <td>-</td>
-                                    <td><span style="color: #047857; font-weight: bold;">+${dayDailyWage.toInt()} $currency</span></td>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currency</span></td>
+                                    <td>-</td>
+                                    <td>-</td>
+                                    <td>-</td>
+                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
+                                    <td>$formattedDate</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -1292,13 +1294,13 @@ object PdfPrintHelper {
 
                             append("""
                                 <tr style="$rowStyle">
-                                    <td>$formattedDate</td>
-                                    <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
-                                    <td>$spendingCell</td>
-                                    <td>$drawCell</td>
-                                    $absTdCell
-                                    <td>$earnedCell</td>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                    <td>$earnedCell</td>
+                                    $absTdCell
+                                    <td>$drawCell</td>
+                                    <td>$spendingCell</td>
+                                    <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
+                                    <td>$formattedDate</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -1311,13 +1313,13 @@ object PdfPrintHelper {
 
                             append("""
                                 <tr>
-                                    <td>$formattedDate</td>
-                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
-                                    <td>-</td>
-                                    <td>-</td>
-                                    $absDailyCell
-                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currency</span></td>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currency</span></td>
+                                    $absDailyCell
+                                    <td>-</td>
+                                    <td>-</td>
+                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
+                                    <td>$formattedDate</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -1328,10 +1330,10 @@ object PdfPrintHelper {
                         val leaveEndColspan = if (isPieceMode) 5 else 6
                         append("""
                             <tr style="background-color: #f8fafc; border-bottom: 1.5px dashed #94a3b8; font-weight: bold;">
-                                <td style="color: #64748b; font-size: 8.5px;">${LeaveUtils.formatLeaveDate(currentLeave.endDate)}</td>
                                 <td colspan="$leaveEndColspan" style="text-align: right; padding-right: 8px; color: #64748b; font-size: 9.5px;">
                                     🏖️ نهاية فترة الإجازة - استئناف احتساب العمل والأجر اليومي
                                 </td>
+                                <td style="color: #64748b; font-size: 8.5px;">${LeaveUtils.formatLeaveDate(currentLeave.endDate)}</td>
                             </tr>
                         """.trimIndent())
                     }
@@ -1356,12 +1358,12 @@ object PdfPrintHelper {
                     // Final Month Summary Row
                     append("""
                         <tr style="background-color: #f0fdf4; border-top: 1.5px solid #059669; border-bottom: 1.5px solid #059669; font-weight: bold;">
-                            <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$finalMonthTitleHtml</td>
-                            <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
-                            <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
-                            $finalMonthFifthCell
-                            <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
                             <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
+                            <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
+                            $finalMonthFifthCell
+                            <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
+                            <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
+                            <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$finalMonthTitleHtml</td>
                         </tr>
                     """.trimIndent())
                 }
@@ -1433,13 +1435,13 @@ object PdfPrintHelper {
                     val absFilteredCell = if (!isPieceMode) "<td>$absenceCell</td>" else ""
                     append("""
                         <tr>
-                            <td>$formattedDate</td>
-                            <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
-                            <td>$spendingCell</td>
-                            <td>$drawCell</td>
-                            $absFilteredCell
-                            <td>$earnedCell</td>
                             <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                            <td>$earnedCell</td>
+                            $absFilteredCell
+                            <td>$drawCell</td>
+                            <td>$spendingCell</td>
+                            <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
+                            <td>$formattedDate</td>
                         </tr>
                     """.trimIndent())
                 }
@@ -1478,12 +1480,12 @@ object PdfPrintHelper {
 
             append("""
                 <tr style="$finalRowClass font-size: 10.5px; font-weight: bold;">
-                    <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 6px;">$finalRowTitle</td>
-                    <td style="color: #1d4ed8;">-${fmtInt(periodSpendings)} $currency</td>
-                    <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currency</td>
-                    $footerFifthCell
-                    <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currency</td>
                     $finalBalanceCell
+                    <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currency</td>
+                    $footerFifthCell
+                    <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currency</td>
+                    <td style="color: #1d4ed8;">-${fmtInt(periodSpendings)} $currency</td>
+                    <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 6px;">$finalRowTitle</td>
                 </tr>
             """.trimIndent())
 

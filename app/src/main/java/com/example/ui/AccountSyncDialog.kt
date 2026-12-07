@@ -1,0 +1,239 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.sync.AccountStatus
+import com.example.sync.LocalAccountEntity
+import com.example.sync.SyncManager
+import com.example.ui.theme.EarnedBlue
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.LossRed
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun AccountSyncDialog(
+    account: LocalAccountEntity?,
+    pendingCount: Int,
+    isSyncing: Boolean,
+    onSyncNow: () -> Unit,
+    onSaveProfile: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(account)
+    val remainingDays = SyncManager.remainingTrialOrAccessDays(account)
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+
+    var displayNameInput by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
+    var contactInput by remember(account?.contactInfo) { mutableStateOf(account?.contactInfo.orEmpty()) }
+
+    val statusColor = when (effectiveStatus) {
+        AccountStatus.ACTIVE -> EmeraldGreen
+        AccountStatus.TRIAL -> EarnedBlue
+        AccountStatus.EXPIRED -> Color(0xFFF59E0B)
+        AccountStatus.SUSPENDED -> LossRed
+        else -> EmeraldGreen
+    }
+
+    val statusArabic = when (effectiveStatus) {
+        AccountStatus.ACTIVE -> "مفعّل (نشط)"
+        AccountStatus.TRIAL -> "فترة مجانية ($remainingDays يوم متبقي)"
+        AccountStatus.EXPIRED -> "منتهي الصلاحية"
+        AccountStatus.SUSPENDED -> "موقوف مؤقتاً"
+        else -> effectiveStatus
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 540.dp)
+                .testTag("account_sync_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (account?.accountLinked == true) Icons.Default.CloudDone else Icons.Default.CloudQueue,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "الحساب والمزامنة السحابية",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalAppColors.current.text
+                            )
+                            Text(
+                                text = if (account?.accountLinked == true) "مرتبط بالسحابة (يعمل دون إنترنت)" else "حساب محلي بانتظار أول اتصال",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                // Status & Trial Summary Card
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = statusColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = statusColor, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "حالة الحساب: $statusArabic",
+                                fontWeight = FontWeight.Bold,
+                                color = statusColor,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        if (account != null) {
+                            Text(
+                                text = "تاريخ بدء التجربة: ${dayFmt.format(Date(account.trialStartedAt))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                            Text(
+                                text = "ساري حتى تاريخ: ${dayFmt.format(Date(account.accessUntil))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.text
+                            )
+                            Text(
+                                text = "العمليات بالانتظار (sync_queue): $pendingCount عملية",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (pendingCount > 0) Color(0xFFF59E0B) else EmeraldGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "آخر مزامنة: ${account.lastSyncAt?.let { dateFmt.format(Date(it)) } ?: "لم تتم بعد"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                            Text(
+                                text = "معرف الحساب المحلي: ${account.localUserId.take(12)}...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                            Text(
+                                text = "معرف الجهاز: ${account.deviceId.take(12)}... • v${account.appVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                    }
+                }
+
+                // Optional Profile Details
+                OutlinedTextField(
+                    value = displayNameInput,
+                    onValueChange = { displayNameInput = it },
+                    label = { Text("الاسم (اختياري)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_profile_name_input")
+                )
+
+                OutlinedTextField(
+                    value = contactInput,
+                    onValueChange = { contactInput = it },
+                    label = { Text("رقم الهاتف أو البريد الإلكتروني (اختياري)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_profile_contact_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSaveProfile(displayNameInput, contactInput) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_cloud_profile_button")
+                    ) {
+                        Text("حفظ البيانات")
+                    }
+
+                    Button(
+                        onClick = onSyncNow,
+                        enabled = !isSyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("manual_sync_now_button")
+                    ) {
+                        if (isSyncing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("مزامنة الآن")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

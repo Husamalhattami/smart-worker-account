@@ -17,14 +17,23 @@ interface SalaryDao {
 
 @Dao
 interface TransactionDao {
-    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    @Query("SELECT * FROM transactions WHERE isDeleted = 0 ORDER BY timestamp DESC")
     fun getAllTransactions(): Flow<List<Transaction>>
 
-    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    @Query("SELECT * FROM transactions WHERE isDeleted = 0 ORDER BY timestamp DESC")
     suspend fun getAllTransactionsDirect(): List<Transaction>
 
+    @Query("SELECT * FROM transactions WHERE syncState != 'SYNCED'")
+    suspend fun getUnsyncedTransactions(): List<Transaction>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTransaction(transaction: Transaction)
+    suspend fun insertTransaction(transaction: Transaction): Long
+
+    @Query("UPDATE transactions SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
+    suspend fun softDeleteTransactionById(id: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE transactions SET syncState = 'SYNCED' WHERE clientUuid IN (:clientUuids)")
+    suspend fun markTransactionsSynced(clientUuids: List<String>)
 
     @Delete
     suspend fun deleteTransaction(transaction: Transaction)
@@ -59,14 +68,20 @@ interface CurrencyDao {
 
 @Dao
 interface SalaryHistoryDao {
-    @Query("SELECT * FROM salary_histories ORDER BY effectiveStartDate ASC")
+    @Query("SELECT * FROM salary_histories WHERE isDeleted = 0 ORDER BY effectiveStartDate ASC")
     fun getAllSalaryHistories(): Flow<List<SalaryHistory>>
 
-    @Query("SELECT * FROM salary_histories ORDER BY effectiveStartDate ASC")
+    @Query("SELECT * FROM salary_histories WHERE isDeleted = 0 ORDER BY effectiveStartDate ASC")
     suspend fun getAllSalaryHistoriesDirect(): List<SalaryHistory>
 
+    @Query("SELECT * FROM salary_histories WHERE id = :id LIMIT 1")
+    suspend fun getSalaryHistoryByIdDirect(id: Int): SalaryHistory?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertSalaryHistory(history: SalaryHistory)
+    suspend fun insertSalaryHistory(history: SalaryHistory): Long
+
+    @Query("UPDATE salary_histories SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
+    suspend fun softDeleteSalaryHistoryById(id: Int, updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM salary_histories WHERE id = :id")
     suspend fun deleteSalaryHistoryById(id: Int)
@@ -77,17 +92,23 @@ interface SalaryHistoryDao {
 
 @Dao
 interface LeaveDao {
-    @Query("SELECT * FROM leave_records ORDER BY startDate DESC")
+    @Query("SELECT * FROM leave_records WHERE isDeleted = 0 ORDER BY startDate DESC")
     fun getAllLeaves(): Flow<List<LeaveRecord>>
 
-    @Query("SELECT * FROM leave_records ORDER BY startDate DESC")
+    @Query("SELECT * FROM leave_records WHERE isDeleted = 0 ORDER BY startDate DESC")
     suspend fun getAllLeavesDirect(): List<LeaveRecord>
 
+    @Query("SELECT * FROM leave_records WHERE id = :id LIMIT 1")
+    suspend fun getLeaveByIdDirect(id: Int): LeaveRecord?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertLeave(leave: LeaveRecord)
+    suspend fun insertLeave(leave: LeaveRecord): Long
 
     @Update
     suspend fun updateLeave(leave: LeaveRecord)
+
+    @Query("UPDATE leave_records SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
+    suspend fun softDeleteLeaveById(id: Int, updatedAt: Long = System.currentTimeMillis())
 
     @Delete
     suspend fun deleteLeave(leave: LeaveRecord)
@@ -101,17 +122,23 @@ interface LeaveDao {
 
 @Dao
 interface PieceTypeDao {
-    @Query("SELECT * FROM piece_types ORDER BY createdAt ASC")
+    @Query("SELECT * FROM piece_types WHERE isDeleted = 0 ORDER BY createdAt ASC")
     fun getAllPieceTypes(): Flow<List<PieceType>>
 
-    @Query("SELECT * FROM piece_types ORDER BY createdAt ASC")
+    @Query("SELECT * FROM piece_types WHERE isDeleted = 0 ORDER BY createdAt ASC")
     suspend fun getAllPieceTypesDirect(): List<PieceType>
 
+    @Query("SELECT * FROM piece_types WHERE id = :id LIMIT 1")
+    suspend fun getPieceTypeByIdDirect(id: Int): PieceType?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPieceType(pieceType: PieceType)
+    suspend fun insertPieceType(pieceType: PieceType): Long
 
     @Update
     suspend fun updatePieceType(pieceType: PieceType)
+
+    @Query("UPDATE piece_types SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
+    suspend fun softDeletePieceTypeById(id: Int, updatedAt: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM piece_types WHERE id = :id")
     suspend fun deletePieceTypeById(id: Int)

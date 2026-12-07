@@ -19,6 +19,7 @@ android {
     targetSdk = 35
     versionCode = 131
     versionName = "1.3.1"
+    buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -116,6 +117,8 @@ dependencies {
   // implementation(libs.play.services.location)
   implementation(libs.play.services.ads)
   implementation(libs.retrofit)
+  implementation(libs.androidx.work.runtime.ktx)
+  testImplementation(libs.androidx.work.testing)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

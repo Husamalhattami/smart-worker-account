@@ -2,6 +2,7 @@ package com.example.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import java.util.UUID
 
 @Entity(tableName = "salary_settings")
 data class SalarySettings(
@@ -28,7 +29,9 @@ data class SalarySettings(
     val isWorkPaused: Boolean = false,
     val themeMode: String = "DARK",
     val appLanguage: String = "ar",
-    val workMode: String = "MONTHLY" // "MONTHLY" (بالشهر) or "PIECE" (بالقطعة)
+    val workMode: String = "MONTHLY", // "MONTHLY" (بالشهر) or "PIECE" (بالقطعة)
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING"
 )
 
 @Entity(tableName = "transactions")
@@ -41,7 +44,11 @@ data class Transaction(
     val voiceText: String? = null,
     val pieceName: String? = null,
     val pieceQuantity: Double = 0.0,
-    val pieceUnitPrice: Double = 0.0
+    val pieceUnitPrice: Double = 0.0,
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
 )
 
 @Entity(tableName = "currencies")
@@ -59,7 +66,11 @@ data class SalaryHistory(
     val monthlySalary: Double,
     val dailyRate: Double = monthlySalary / 30.0,
     val effectiveStartDate: Long,
-    val note: String = ""
+    val note: String = "",
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
 )
 
 @Entity(tableName = "leave_records")
@@ -68,7 +79,11 @@ data class LeaveRecord(
     val startDate: Long,
     val endDate: Long? = null, // null means ongoing/open leave (عدها لم تنتهي)
     val reason: String = "إجازة",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
 )
 
 @Entity(tableName = "piece_types")
@@ -76,5 +91,9 @@ data class PieceType(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,
     val unitPrice: Double,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
 )

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.util.Log
 import com.example.data.AppDatabase
 import com.example.data.SalarySettings
+import com.example.sync.SyncManager
+import com.example.sync.SyncScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -13,7 +15,8 @@ import kotlinx.coroutines.launch
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            Log.d("BootReceiver", "Device rebooted, rescheduling daily reminder.")
+            Log.d("BootReceiver", "Device rebooted, rescheduling daily reminder and offline sync.")
+            val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val db = AppDatabase.getDatabase(context)
@@ -26,8 +29,13 @@ class BootReceiver : BroadcastReceiver() {
                         )
                         Log.d("BootReceiver", "Rescheduled daily reminder for ${settings.dailyReminderHour}:${settings.dailyReminderMinute}")
                     }
+                    SyncManager.ensureInitializedOffline(context)
+                    SyncScheduler.scheduleOneTimeSync(context)
+                    SyncScheduler.schedulePeriodicSync(context)
                 } catch (e: Exception) {
-                    Log.e("BootReceiver", "Failed to reschedule alarm on boot", e)
+                    Log.e("BootReceiver", "Failed to reschedule alarm/sync on boot", e)
+                } finally {
+                    pendingResult.finish()
                 }
             }
         }

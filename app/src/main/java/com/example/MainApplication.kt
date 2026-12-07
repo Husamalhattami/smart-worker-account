@@ -2,13 +2,21 @@ package com.example
 
 import android.app.Application
 import android.util.Log
+import com.example.sync.SyncManager
+import com.example.sync.SyncScheduler
 import com.example.util.AdMobManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class MainApplication : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         Log.d("MainApplication", "========================================")
-        Log.d("MainApplication", "🚀 Initializing Application & AdMob SDK...")
+        Log.d("MainApplication", "🚀 Initializing Application, AdMob SDK & Offline Sync...")
         Log.d("MainApplication", "========================================")
 
         try {
@@ -16,6 +24,16 @@ class MainApplication : Application() {
             Log.d("MainApplication", "✅ AdMob SDK initialized successfully from MainApplication.")
         } catch (e: Exception) {
             Log.e("MainApplication", "❌ Error initializing AdMob SDK: ${e.message}", e)
+        }
+
+        appScope.launch {
+            try {
+                SyncManager.ensureInitializedOffline(this@MainApplication)
+                SyncScheduler.scheduleOneTimeSync(this@MainApplication)
+                SyncScheduler.schedulePeriodicSync(this@MainApplication)
+            } catch (e: Exception) {
+                Log.e("MainApplication", "❌ Error initializing offline account/sync", e)
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.*
+import com.example.sync.*
 import com.example.util.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -200,6 +201,43 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _updateInfo = MutableStateFlow(UpdateInfo())
     val updateInfo: StateFlow<UpdateInfo> = _updateInfo.asStateFlow()
 
+    val localAccountState: StateFlow<LocalAccountEntity?> = SyncManager.observeAccount(application)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val pendingSyncCount: StateFlow<Int> = SyncManager.observePendingCount(application)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    private val _isSyncingNow = MutableStateFlow(false)
+    val isSyncingNow: StateFlow<Boolean> = _isSyncingNow.asStateFlow()
+
+    fun triggerManualSync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isSyncingNow.value = true
+            try {
+                when (val res = SyncManager.syncNow(getApplication())) {
+                    is SyncRunResult.Success -> {
+                        _userNotice.tryEmit("☁️ تمت المزامنة بنجاح (${res.syncedEventsCount} عملية)")
+                    }
+                    is SyncRunResult.DeferredConfigMissing -> {
+                        _userNotice.tryEmit("⚠️ ${res.message}")
+                    }
+                    is SyncRunResult.RetryLater -> {
+                        _userNotice.tryEmit("⏳ تعذرت المزامنة حالياً، محفوظة للإرسال التلقائي عند توفر الشبكة")
+                    }
+                }
+            } finally {
+                _isSyncingNow.value = false
+            }
+        }
+    }
+
+    fun updateCloudProfileIdentity(displayName: String, contactInfo: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SyncManager.updateProfileIdentity(getApplication(), displayName, contactInfo)
+            _userNotice.tryEmit("✅ تم حفظ بيانات الحساب وجدولتها للمزامنة")
+        }
+    }
+
     private val _speechInputText = MutableStateFlow("")
     val speechInputText: StateFlow<String> = _speechInputText.asStateFlow()
 
@@ -277,6 +315,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 repairSettlementBalancesIfNeeded(repository)
+                SyncManager.ensureInitializedOffline(getApplication())
+                SyncScheduler.scheduleOneTimeSync(getApplication())
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error checking/initializing default settings", e)
             }
@@ -393,15 +433,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     workMode = workMode
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
+                SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
                 if (workMode == "PIECE" && initialPieces.isNotEmpty()) {
                     initialPieces.forEach { (pieceName, unitPrice) ->
                         if (pieceName.isNotBlank() && unitPrice > 0.0) {
-                            newRepo.insertPieceType(
-                                PieceType(
-                                    name = pieceName.trim(),
-                                    unitPrice = unitPrice
-                                )
+                            val piece = PieceType(
+                                name = pieceName.trim(),
+                                unitPrice = unitPrice
                             )
+                            newRepo.insertPieceType(piece)
+                            SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
                         }
                     }
                 }
@@ -485,6 +526,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 logoutUser()
             }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
         }
     }
 
@@ -1030,6 +1074,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد"
             )
             repository.insertTransaction(settlementTx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
 
             // 2. Next period starts at start of next day
             val nextPeriodStartMs = calCutoffMidnight.apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
@@ -1042,9 +1087,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 isWorkPaused = false,
                 priorAbsenceCount = 0,
                 priorSpendingsAmount = 0.0,
-                priorDrawsAmount = 0.0
+                priorDrawsAmount = 0.0,
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
             )
             repository.insertOrUpdateSalarySettings(updated)
+            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
             repairSettlementBalancesIfNeeded(repository)
             _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${netSettlementBalance.toInt()} ريال) بنجاح")
             speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
@@ -1234,6 +1282,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 reason = reason.ifBlank { "إجازة" }
             )
             repository.insertLeave(leave)
+            SyncManager.enqueueLeave(getApplication(), activeUser.value, leave)
             _userNotice.tryEmit("🏖️ تم حفظ فترة الإجازة بنجاح")
             speakOutText("تم تسجيل الإجازة بنجاح")
         }
@@ -1252,8 +1301,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     set(Calendar.MILLISECOND, 999)
                 }.timeInMillis
 
-                val updated = target.copy(endDate = endMidnight)
+                val updated = target.copy(
+                    endDate = endMidnight,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                )
                 repository.updateLeave(updated)
+                SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
                 _userNotice.tryEmit("▶️ تم إنهاء الإجازة واعتماد تاريخ العودة")
                 speakOutText("تم إنهاء الإجازة واستئناف احتساب العمل")
             }
@@ -1262,14 +1316,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteLeavePeriod(leaveId: Int) {
         viewModelScope.launch {
+            val existing = repository.getLeaveByIdDirect(leaveId)
             repository.deleteLeaveById(leaveId)
+            if (existing != null) {
+                SyncManager.enqueueLeave(getApplication(), activeUser.value, existing, "DELETE")
+            }
             _userNotice.tryEmit("🗑️ تم حذف فترة الإجازة")
         }
     }
 
     fun updateLeavePeriod(leave: LeaveRecord) {
         viewModelScope.launch {
-            repository.updateLeave(leave)
+            val updated = leave.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+            repository.updateLeave(updated)
+            SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
             _userNotice.tryEmit("✏️ تم تحديث فترة الإجازة")
         }
     }
@@ -1327,6 +1387,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${resolvedSalary.toInt()} (الراتب السابق: ${current.monthlySalary.toInt()})"
                 )
                 repository.insertTransaction(settlementTx)
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
 
                 finalPriorAbsences = 0
                 finalPriorSpendings = 0.0
@@ -1355,9 +1416,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 isWorkPaused = isWorkPaused,
                 themeMode = themeMode,
                 appLanguage = appLanguage,
-                workMode = resolvedWorkMode
+                workMode = resolvedWorkMode,
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
             )
             repository.insertOrUpdateSalarySettings(updated)
+            val targetWorkerForSync = employeeName.ifBlank { activeUser.value }
+            SyncManager.enqueueWorkerSettings(getApplication(), targetWorkerForSync, updated)
 
             if (resolvedWorkMode != "PIECE") {
                 val calMidnight = Calendar.getInstance().apply {
@@ -1367,28 +1432,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     set(Calendar.SECOND, 0)
                     set(Calendar.MILLISECOND, 0)
                 }
-                repository.insertSalaryHistory(
-                    SalaryHistory(
-                        monthlySalary = resolvedSalary,
-                        dailyRate = resolvedSalary / 30.0,
-                        effectiveStartDate = calMidnight.timeInMillis,
-                        note = "تحديث إعدادات الراتب"
-                    )
+                val newHistory = SalaryHistory(
+                    monthlySalary = resolvedSalary,
+                    dailyRate = resolvedSalary / 30.0,
+                    effectiveStartDate = calMidnight.timeInMillis,
+                    note = "تحديث إعدادات الراتب"
                 )
+                repository.insertSalaryHistory(newHistory)
+                SyncManager.enqueueSalaryHistory(getApplication(), targetWorkerForSync, newHistory)
             }
 
             // Ensure initial OPENING_BALANCE transaction is recorded if non-zero and no prior settlement/opening exists
             val existingTx = repository.getAllTransactionsDirect()
             val hasOpeningOrSettlement = existingTx.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
             if (!hasOpeningOrSettlement && Math.abs(finalOpeningBalance) > 0.001) {
-                repository.insertTransaction(
-                    Transaction(
-                        type = "OPENING_BALANCE",
-                        amount = finalOpeningBalance,
-                        timestamp = finalStartDate,
-                        voiceText = if (finalOpeningBalance >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
-                    )
+                val openingTx = Transaction(
+                    type = "OPENING_BALANCE",
+                    amount = finalOpeningBalance,
+                    timestamp = finalStartDate,
+                    voiceText = if (finalOpeningBalance >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
                 )
+                repository.insertTransaction(openingTx)
+                SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, openingTx)
             }
 
             if (employeeName.isNotBlank()) {
@@ -1415,7 +1480,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val trimmedName = name.trim()
         if (trimmedName.isBlank() || unitPrice <= 0.0) return
         viewModelScope.launch {
-            repository.insertPieceType(PieceType(name = trimmedName, unitPrice = unitPrice))
+            val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
+            repository.insertPieceType(pieceType)
+            SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
             _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
             speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
         }
@@ -1424,14 +1491,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun updatePieceType(pieceType: PieceType) {
         if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
         viewModelScope.launch {
-            repository.updatePieceType(pieceType.copy(name = pieceType.name.trim()))
-            _userNotice.tryEmit("✏️ تم تحديث سعر القطعة: ${pieceType.name}")
+            val updated = pieceType.copy(
+                name = pieceType.name.trim(),
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
+            )
+            repository.updatePieceType(updated)
+            SyncManager.enqueuePieceType(getApplication(), activeUser.value, updated)
+            _userNotice.tryEmit("✏️ تم تحديث سعر القطعة: ${updated.name}")
         }
     }
 
     fun deletePieceType(id: Int) {
         viewModelScope.launch {
+            val existing = repository.getPieceTypeByIdDirect(id)
             repository.deletePieceTypeById(id)
+            if (existing != null) {
+                SyncManager.enqueuePieceType(getApplication(), activeUser.value, existing, "DELETE")
+            }
             _userNotice.tryEmit("🗑️ تم حذف صنف القطعة")
         }
     }
@@ -1458,12 +1535,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 pieceUnitPrice = pieceType.unitPrice
             )
             repository.insertTransaction(tx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
 
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, null, tx)
                 if (adjusted != currentSettings) {
                     repository.insertOrUpdateSalarySettings(adjusted)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
                 }
             }
 
@@ -1486,12 +1565,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = text
             )
             repository.insertTransaction(tx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, null, tx)
                 if (adjusted != currentSettings) {
                     repository.insertOrUpdateSalarySettings(adjusted)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
                 }
             }
             
@@ -1651,12 +1732,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             repository.deleteTransaction(tx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx, "DELETE")
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, tx, null)
                 if (adjusted != currentSettings) {
                     repository.insertOrUpdateSalarySettings(adjusted)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
                 }
             }
 
@@ -1676,13 +1759,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
-            repository.insertTransaction(tx)
+            val updatedTx = tx.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+            repository.insertTransaction(updatedTx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, updatedTx)
 
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null && oldTx != null) {
-                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, oldTx, tx)
+                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, oldTx, updatedTx)
                 if (adjusted != currentSettings) {
                     repository.insertOrUpdateSalarySettings(adjusted)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
                 }
             }
 
@@ -1870,6 +1956,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 if (listToInsert.isNotEmpty()) {
                     for (tx in listToInsert) {
                         uDb.transactionDao().insertTransaction(tx)
+                        SyncManager.enqueueTransaction(getApplication(), workerName, tx)
                     }
                     if (workerName == activeUser.value && settings.voiceEnabled) {
                         speakOutText("تمت إضافة الصرفيات التلقائية المتأخرة")
@@ -2222,17 +2309,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 note = note.trim()
             )
             repository.insertSalaryHistory(history)
+            SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, history)
             
             // Also update current salary settings if this is the newest rate
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val histories = repository.getAllSalaryHistoriesDirect()
             val latestHistory = histories.maxByOrNull { it.effectiveStartDate }
             if (latestHistory != null && latestHistory.effectiveStartDate >= currentSettings.startWorkDate) {
-                repository.insertOrUpdateSalarySettings(
-                    currentSettings.copy(
-                        monthlySalary = latestHistory.monthlySalary
-                    )
+                val updatedSettings = currentSettings.copy(
+                    monthlySalary = latestHistory.monthlySalary,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
                 )
+                repository.insertOrUpdateSalarySettings(updatedSettings)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
             }
             _userNotice.tryEmit("✅ تم حفظ سجل الراتب للفيئة المالية المحدد")
         }
@@ -2240,7 +2330,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteSalaryHistory(id: Int) {
         viewModelScope.launch {
+            val existing = repository.getSalaryHistoryByIdDirect(id)
             repository.deleteSalaryHistoryById(id)
+            if (existing != null) {
+                SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
+            }
             _userNotice.tryEmit("🗑️ تم حذف سجل الراتب")
         }
     }
