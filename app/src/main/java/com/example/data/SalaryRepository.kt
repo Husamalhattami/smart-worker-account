@@ -9,7 +9,8 @@ class SalaryRepository(
     private val transactionDao: TransactionDao,
     private val currencyDao: CurrencyDao,
     private val salaryHistoryDao: SalaryHistoryDao,
-    private val leaveDao: LeaveDao
+    private val leaveDao: LeaveDao,
+    private val pieceTypeDao: PieceTypeDao
 ) {
     val salarySettings: Flow<SalarySettings?> = salaryDao.getSalarySettings()
         .catch { e ->
@@ -40,6 +41,37 @@ class SalaryRepository(
             Log.e("SalaryRepository", "Error reading leaves", e)
             emit(emptyList())
         }
+
+    val allPieceTypes: Flow<List<PieceType>> = pieceTypeDao.getAllPieceTypes()
+        .catch { e ->
+            Log.e("SalaryRepository", "Error reading piece types", e)
+            emit(emptyList())
+        }
+
+    suspend fun getAllPieceTypesDirect(): List<PieceType> {
+        return try {
+            pieceTypeDao.getAllPieceTypesDirect()
+        } catch (e: Exception) {
+            Log.e("SalaryRepository", "Error getting piece types direct", e)
+            emptyList()
+        }
+    }
+
+    suspend fun insertPieceType(pieceType: PieceType) {
+        pieceTypeDao.insertPieceType(pieceType)
+    }
+
+    suspend fun updatePieceType(pieceType: PieceType) {
+        pieceTypeDao.updatePieceType(pieceType)
+    }
+
+    suspend fun deletePieceTypeById(id: Int) {
+        pieceTypeDao.deletePieceTypeById(id)
+    }
+
+    suspend fun deleteAllPieceTypes() {
+        pieceTypeDao.deleteAllPieceTypes()
+    }
 
     suspend fun getAllLeavesDirect(): List<LeaveRecord> {
         return try {
@@ -87,6 +119,7 @@ class SalaryRepository(
         try {
             if (salaryHistoryDao.getAllSalaryHistoriesDirect().isNotEmpty()) return
             val settings = salaryDao.getSalarySettingsDirect() ?: SalarySettings()
+            if (settings.workMode == "PIECE") return
             val txs = transactionDao.getAllTransactionsDirect()
 
             val calAug1 = java.util.Calendar.getInstance().apply {

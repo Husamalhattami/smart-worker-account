@@ -27,17 +27,21 @@ data class SalarySettings(
     val isSpendingDeductedFromSalary: Boolean = true,
     val isWorkPaused: Boolean = false,
     val themeMode: String = "DARK",
-    val appLanguage: String = "ar"
+    val appLanguage: String = "ar",
+    val workMode: String = "MONTHLY" // "MONTHLY" (بالشهر) or "PIECE" (بالقطعة)
 )
 
 @Entity(tableName = "transactions")
 data class Transaction(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
-    val type: String, // "SPENDING" (صرفة), "DRAW" (سحبية), "ABSENCE" (غياب), "DEPOSIT" (إيداع/دفعة للحساب)
+    val type: String, // "SPENDING" (صرفة), "DRAW" (سحبية), "ABSENCE" (غياب), "DEPOSIT" (إيداع/دفعة للحساب), "PIECE_WORK" (إنتاج بالقطعة)
     val amount: Double,
     val timestamp: Long = System.currentTimeMillis(),
     val voiceNotePath: String? = null,
-    val voiceText: String? = null
+    val voiceText: String? = null,
+    val pieceName: String? = null,
+    val pieceQuantity: Double = 0.0,
+    val pieceUnitPrice: Double = 0.0
 )
 
 @Entity(tableName = "currencies")
@@ -64,5 +68,13 @@ data class LeaveRecord(
     val startDate: Long,
     val endDate: Long? = null, // null means ongoing/open leave (عدها لم تنتهي)
     val reason: String = "إجازة",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "piece_types")
+data class PieceType(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val name: String,
+    val unitPrice: Double,
     val createdAt: Long = System.currentTimeMillis()
 )

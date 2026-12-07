@@ -8,13 +8,14 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [SalarySettings::class, Transaction::class, CurrencyItem::class, SalaryHistory::class, LeaveRecord::class], version = 13, exportSchema = false)
+@Database(entities = [SalarySettings::class, Transaction::class, CurrencyItem::class, SalaryHistory::class, LeaveRecord::class, PieceType::class], version = 14, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun salaryDao(): SalaryDao
     abstract fun transactionDao(): TransactionDao
     abstract fun currencyDao(): CurrencyDao
     abstract fun salaryHistoryDao(): SalaryHistoryDao
     abstract fun leaveDao(): LeaveDao
+    abstract fun pieceTypeDao(): PieceTypeDao
 
     companion object {
         @Volatile
@@ -25,6 +26,19 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL(sql)
             } catch (e: Exception) {
                 Log.w("AppDatabase", "SQL execution skipped or column already exists: $sql", e)
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN workMode TEXT NOT NULL DEFAULT 'MONTHLY'")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceName TEXT")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceQuantity REAL NOT NULL DEFAULT 0.0")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceUnitPrice REAL NOT NULL DEFAULT 0.0")
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `piece_types` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `unitPrice` REAL NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
             }
         }
 
@@ -152,7 +166,7 @@ abstract class AppDatabase : RoomDatabase() {
                         AppDatabase::class.java,
                         key
                     )
-                    .addMigrations(MIGRATION_1_8, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                    .addMigrations(MIGRATION_1_8, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .fallbackToDestructiveMigration()
                     .fallbackToDestructiveMigrationOnDowngrade()
                     .build()

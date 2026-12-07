@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.util.AbsenceUtils
 import com.example.util.LeaveUtils
 import com.example.data.LeaveRecord
+import com.example.data.PieceType
 
 import android.Manifest
 import android.content.Context
@@ -128,6 +129,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val updateInfoState by viewModel.updateInfo.collectAsState()
     val salaryHistoriesState by viewModel.salaryHistoriesState.collectAsState()
     val leavesState by viewModel.leavesState.collectAsState()
+    val pieceTypesState by viewModel.pieceTypesState.collectAsState()
     LaunchedEffect(Unit) {
         viewModel.userNotice.collect { notice ->
             Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
@@ -142,9 +144,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showUserSettingsDialog by remember { mutableStateOf(false) }
     var showSalaryHistoryDialog by remember { mutableStateOf(false) }
     var showLeaveManagementDialog by remember { mutableStateOf(false) }
+    var showPieceTypesDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showGuideDialog by remember { mutableStateOf(false) }
     var showAddTxDialog by remember { mutableStateOf(false) }
+    var addTxInitialType by remember { mutableStateOf<String?>(null) }
     var showPdfOptionsDialog by remember { mutableStateOf(false) }
     var showSettleConfirmDialog by remember { mutableStateOf(false) }
     var showWorkerAccountsDialog by remember { mutableStateOf(false) }
@@ -501,7 +505,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
                 viewModel.loginUser(userName)
             },
-            onRegister = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance, rememberAlways ->
+            onRegister = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance, rememberAlways, workMode, initialPieces ->
                 userRequestedAccountSwitch = false
                 hasGreeted = false
                 if (rememberAlways) {
@@ -518,7 +522,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     dailyReminderEnabled = dailyReminderEnabled,
                     dailyReminderHour = dailyReminderHour,
                     dailyReminderMinute = dailyReminderMinute,
-                    openingBalance = openingBalance
+                    openingBalance = openingBalance,
+                    workMode = workMode,
+                    initialPieces = initialPieces
                 )
             },
             onDeleteUser = { userName ->
@@ -606,7 +612,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         floatingActionButtonPosition = FabPosition.End,
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { showAddTxDialog = true },
+                onClick = {
+                    addTxInitialType = null
+                    showAddTxDialog = true
+                },
                 containerColor = EmeraldGreen,
                 contentColor = Color.White,
                 shape = CircleShape,
@@ -650,8 +659,77 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             WelcomeSection(
                 settings = settingsState ?: SalarySettings(),
                 onPrintPdfClick = { showPdfOptionsDialog = true },
-                onManageLeavesClick = { showLeaveManagementDialog = true }
+                onManageLeavesClick = { showLeaveManagementDialog = true },
+                onManagePiecesClick = { showPieceTypesDialog = true }
             )
+
+            // --- PIECE-RATE MODE SUMMARY / SETUP BANNER ---
+            if (settingsState?.workMode == "PIECE") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "🧵 نظام الشغل بالقطعة (${pieceTypesState.size} أصناف مسجلة)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGreen
+                            )
+                            Text(
+                                text = "الغيابات ملغاة",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                        if (pieceTypesState.isEmpty()) {
+                            Text(
+                                text = "أضف أسماء القطع وأسعارها للبدء في تسجيل الإنتاج وحساب المستحقات مباشرة.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    addTxInitialType = "PIECE_WORK"
+                                    showAddTxDialog = true
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1.2f).heightIn(min = 48.dp)
+                            ) {
+                                Text("➕ تسجيل إنتاج اليوم", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = { showPieceTypesDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, EmeraldGreen),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("✂️ أسعار القطع", color = EmeraldGreen, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
 
             // --- ACTIVE LEAVE / WORK PAUSED BANNER ---
             val activeLeave = LeaveUtils.getCurrentlyActiveLeave(leavesState)
@@ -801,6 +879,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 isListening = isListening,
                 isRecording = isRecordingVoice,
                 speechInput = speechInputText,
+                isPieceMode = settingsState?.workMode == "PIECE",
                 onRecordClick = {
                     if (hasRecordPermission) {
                         if (isRecordingVoice) {
@@ -844,6 +923,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     AdMobManager.showInterstitial(activity) {
                         viewModel.addTransaction("ABSENCE", 12.0, null, "غياب يوم كامل")
                     }
+                },
+                onPieceWorkClick = {
+                    addTxInitialType = "PIECE_WORK"
+                    showAddTxDialog = true
                 }
             )
 
@@ -961,6 +1044,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onManageLeaves = {
                 showMainMenuDialog = false
                 showLeaveManagementDialog = true
+            },
+            onOpenPieceTypes = {
+                showMainMenuDialog = false
+                AdMobManager.showInterstitial(activity) {
+                    showPieceTypesDialog = true
+                }
             }
         )
     }
@@ -998,7 +1087,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 hasGreeted = false
                 viewModel.loginUser(userName)
             },
-            onRegister = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance ->
+            onRegister = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance, workMode, initialPieces ->
                 showWorkerAccountsDialog = false
                 hasGreeted = false
                 viewModel.registerNewUserAccount(
@@ -1010,7 +1099,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     dailyReminderEnabled = dailyReminderEnabled,
                     dailyReminderHour = dailyReminderHour,
                     dailyReminderMinute = dailyReminderMinute,
-                    openingBalance = openingBalance
+                    openingBalance = openingBalance,
+                    workMode = workMode,
+                    initialPieces = initialPieces
                 )
             },
             onDeleteUser = { userName ->
@@ -1278,8 +1369,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onOpenSalaryHistory = {
                 showSalaryHistoryDialog = true
             },
+            onOpenPieceTypes = {
+                showPieceTypesDialog = true
+            },
             onDismiss = { showUserSettingsDialog = false },
-            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws ->
+            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws, workMode ->
                 AdMobManager.showInterstitial(activity) {
                     val curr = settingsState ?: SalarySettings()
                     viewModel.updateSalarySettings(
@@ -1303,7 +1397,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         isSpendingDeductedFromSalary = isSpendingDeductedFromSalary,
                         isWorkPaused = isWorkPaused,
                         themeMode = curr.themeMode,
-                        appLanguage = curr.appLanguage
+                        appLanguage = curr.appLanguage,
+                        workMode = workMode
                     )
                 }
                 showUserSettingsDialog = false
@@ -1370,12 +1465,42 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     if (showAddTxDialog) {
         AddTransactionDialog(
             settings = settingsState ?: SalarySettings(),
+            pieceTypes = pieceTypesState,
+            initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
             onSave = { type, amount, note, timestamp ->
                 AdMobManager.showInterstitial(activity) {
                     viewModel.addTransaction(type, amount, null, note, timestamp)
                 }
                 showAddTxDialog = false
+            },
+            onSavePieceWork = { pieceType, quantity, note, timestamp ->
+                AdMobManager.showInterstitial(activity) {
+                    viewModel.addPieceWorkTransaction(pieceType, quantity, note, timestamp)
+                }
+                showAddTxDialog = false
+            },
+            onOpenManagePieces = {
+                showAddTxDialog = false
+                showPieceTypesDialog = true
+            }
+        )
+    }
+
+    // --- PIECE TYPES MANAGEMENT DIALOG ---
+    if (showPieceTypesDialog) {
+        PieceTypesDialog(
+            pieceTypes = pieceTypesState,
+            currency = (settingsState ?: SalarySettings()).currency,
+            onDismiss = { showPieceTypesDialog = false },
+            onAddPieceType = { name, unitPrice ->
+                viewModel.addPieceType(name, unitPrice)
+            },
+            onUpdatePieceType = { pieceType ->
+                viewModel.updatePieceType(pieceType)
+            },
+            onDeletePieceType = { id ->
+                viewModel.deletePieceType(id)
             }
         )
     }
@@ -1438,10 +1563,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 fun WelcomeSection(
     settings: SalarySettings,
     onPrintPdfClick: () -> Unit = {},
-    onManageLeavesClick: () -> Unit = {}
+    onManageLeavesClick: () -> Unit = {},
+    onManagePiecesClick: () -> Unit = {}
 ) {
     val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ar"))
     val dateString = sdf.format(Date())
+    val isPieceMode = settings.workMode == "PIECE"
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1472,36 +1599,58 @@ fun WelcomeSection(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "تاريخ اليوم:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalAppColors.current.textSub,
-                        fontWeight = FontWeight.Bold
+                        text = dateString,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
                     )
                 }
 
-                Text(
-                    text = dateString,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = LocalAppColors.current.text
-                )
+                Surface(
+                    color = (if (isPieceMode) EmeraldGreen else EarnedBlue).copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, (if (isPieceMode) EmeraldGreen else EarnedBlue).copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = if (isPieceMode) "🧵 بالقطعة" else "📅 بالشهر",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isPieceMode) EmeraldGreen else EarnedBlue,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onManageLeavesClick,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberOrange),
-                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f)),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                if (isPieceMode) {
+                    OutlinedButton(
+                        onClick = onManagePiecesClick,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EarnedBlue),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("القطع ✂️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onManageLeavesClick,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberOrange),
+                        border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
 
                 OutlinedButton(
@@ -1510,11 +1659,11 @@ fun WelcomeSection(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen),
                     border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("طباعة الكشف 📋", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Text("طباعة الكشف 📋", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }
@@ -1734,25 +1883,49 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Earned Salary (Blue)
-            StatCard(
-                title = "الراتب المستحق",
-                value = "${metrics.earnedSalary.toInt()}",
-                unit = currency,
-                color = EarnedBlue,
-                icon = Icons.Default.CheckCircle,
-                modifier = Modifier.weight(1f)
-            )
-            // Absence days (Grey)
-            val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
-            StatCard(
-                title = "أيام الغياب",
-                value = absenceValueStr,
-                unit = "يوم غياب",
-                color = Color.Gray,
-                icon = Icons.Default.Cancel,
-                modifier = Modifier.weight(1f)
-            )
+            if (metrics.workMode == "PIECE") {
+                StatCard(
+                    title = "أجر القطع المستحق",
+                    value = "${metrics.earnedSalary.toInt()}",
+                    unit = currency,
+                    color = EarnedBlue,
+                    icon = Icons.Default.CheckCircle,
+                    modifier = Modifier.weight(1f)
+                )
+                val piecesStr = if (metrics.totalPiecesProduced % 1.0 == 0.0) {
+                    "${metrics.totalPiecesProduced.toInt()}"
+                } else {
+                    String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
+                }
+                StatCard(
+                    title = "إجمالي القطع المنتجة",
+                    value = piecesStr,
+                    unit = "قطعة",
+                    color = EmeraldGreen,
+                    icon = Icons.Default.ContentCut,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                // Earned Salary (Blue)
+                StatCard(
+                    title = "الراتب المستحق",
+                    value = "${metrics.earnedSalary.toInt()}",
+                    unit = currency,
+                    color = EarnedBlue,
+                    icon = Icons.Default.CheckCircle,
+                    modifier = Modifier.weight(1f)
+                )
+                // Absence days (Grey)
+                val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
+                StatCard(
+                    title = "أيام الغياب",
+                    value = absenceValueStr,
+                    unit = "يوم غياب",
+                    color = Color.Gray,
+                    icon = Icons.Default.Cancel,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
 
         Row(
@@ -1873,6 +2046,7 @@ fun VoiceInputSection(
     isListening: Boolean,
     isRecording: Boolean,
     speechInput: String,
+    isPieceMode: Boolean = false,
     onRecordClick: () -> Unit
 ) {
     Card(
@@ -1891,7 +2065,11 @@ fun VoiceInputSection(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (isRecording) "جاري التسجيل... تكلم الآن" else "تكلم لتسجيل صرفية، سحبية، أو غياب",
+                text = when {
+                    isRecording -> "جاري التسجيل... تكلم الآن"
+                    isPieceMode -> "تكلم لتسجيل صرفية أو سحبية"
+                    else -> "تكلم لتسجيل صرفية، سحبية، أو غياب"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = LocalAppColors.current.text,
                 fontWeight = FontWeight.Bold,
@@ -1941,11 +2119,13 @@ fun VoiceInputSection(
 fun QuickActionsSection(
     settings: SalarySettings,
     onSpendingClick: (Double) -> Unit,
-    onAbsenceClick: () -> Unit
+    onAbsenceClick: () -> Unit,
+    onPieceWorkClick: () -> Unit = {}
 ) {
     val cur = settings.currency
     val standardSpending = settings.standardSpendingAmount
-    
+    val isPieceMode = settings.workMode == "PIECE"
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1973,14 +2153,25 @@ fun QuickActionsSection(
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
-                QuickActionCard(
-                    title = "تسجيل غياب يوم كامل",
-                    amountText = "١٢ ساعة غياب",
-                    accentColor = Color(0xFF6B7280),
-                    icon = Icons.Default.EventBusy,
-                    onClick = onAbsenceClick,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (isPieceMode) {
+                    QuickActionCard(
+                        title = "تسجيل إنتاج قطع ✂️",
+                        amountText = "إدخال كمية",
+                        accentColor = EmeraldGreen,
+                        icon = Icons.Default.ContentCut,
+                        onClick = onPieceWorkClick,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    QuickActionCard(
+                        title = "تسجيل غياب يوم كامل",
+                        amountText = "١٢ ساعة غياب",
+                        accentColor = Color(0xFF6B7280),
+                        icon = Icons.Default.EventBusy,
+                        onClick = onAbsenceClick,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }
@@ -2131,6 +2322,7 @@ fun TransactionItem(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
@@ -2141,9 +2333,16 @@ fun TransactionItem(
         "DRAW" -> Icons.Default.AccountBalanceWallet
         "ABSENCE" -> Icons.Default.EventBusy
         "DEPOSIT" -> Icons.Default.Paid
+        "PIECE_WORK" -> Icons.Default.ContentCut
         "OPENING_BALANCE" -> Icons.Default.AccountBalance
         "SETTLEMENT" -> Icons.Default.Lock
         else -> Icons.Default.CheckCircle
+    }
+
+    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
+        transaction.pieceQuantity.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
     }
 
     val typeLabel = when (transaction.type) {
@@ -2151,6 +2350,11 @@ fun TransactionItem(
         "DRAW" -> "سحبية"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع للحساب"
+        "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
+            "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
+        } else {
+            "إنتاج بالقطعة"
+        }
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية حساب (تدوير له)" else "تصفية حساب (تدوير عليه)"
         else -> "عملية"
@@ -2164,6 +2368,7 @@ fun TransactionItem(
         "SPENDING" -> "-${transaction.amount.toInt()} $currency"
         "DRAW" -> "-${transaction.amount.toInt()} $currency"
         "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
+        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
         else -> "${transaction.amount.toInt()} $currency"
@@ -2332,17 +2537,34 @@ fun ReportActionSection(
 @Composable
 fun AddTransactionDialog(
     settings: SalarySettings,
+    pieceTypes: List<PieceType> = emptyList(),
+    initialType: String? = null,
     onDismiss: () -> Unit,
-    onSave: (type: String, amount: Double, note: String, timestamp: Long) -> Unit
+    onSave: (type: String, amount: Double, note: String, timestamp: Long) -> Unit,
+    onSavePieceWork: (pieceType: PieceType, quantity: Double, note: String, timestamp: Long) -> Unit = { _, _, _, _ -> },
+    onOpenManagePieces: () -> Unit = {}
 ) {
-    var selectedType by remember { mutableStateOf("DRAW") } // DRAW, SPENDING, ABSENCE, DEPOSIT
-    var amountInput by remember(selectedType) { 
+    val isPieceMode = settings.workMode == "PIECE"
+    var selectedType by remember(isPieceMode, initialType) {
+        mutableStateOf(
+            when {
+                initialType != null -> initialType
+                isPieceMode -> "PIECE_WORK"
+                else -> "DRAW"
+            }
+        )
+    }
+    var amountInput by remember(selectedType) {
         mutableStateOf(
             if (selectedType == "SPENDING") settings.standardSpendingAmount.toInt().toString() else ""
-        ) 
+        )
     }
     var noteInput by remember { mutableStateOf("") }
-    
+    var selectedPieceType by remember(pieceTypes) {
+        mutableStateOf(pieceTypes.firstOrNull())
+    }
+    var pieceQuantityInput by remember { mutableStateOf("1") }
+
     // Auto-fill note depending on type
     LaunchedEffect(selectedType) {
         if (selectedType == "SPENDING") {
@@ -2353,7 +2575,7 @@ fun AddTransactionDialog(
             noteInput = ""
         }
     }
-    
+
     // Absence variables
     var absenceIsFullDay by remember { mutableStateOf(true) }
     var absenceHoursInput by remember { mutableStateOf("2") } // Default 2 hours
@@ -2376,7 +2598,7 @@ fun AddTransactionDialog(
             }
         )
     }
-    
+
     DisposableEffect(Unit) {
         onDispose {
             dialogSpeechHelper.destroy()
@@ -2387,7 +2609,7 @@ fun AddTransactionDialog(
     val calendar = remember { Calendar.getInstance() }
     var transactionDate by remember { mutableStateOf(calendar.timeInMillis) }
     val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
-    
+
     val datePickerDialog = remember {
         android.app.DatePickerDialog(
             context,
@@ -2441,18 +2663,27 @@ fun AddTransactionDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val types = listOf(
-                        Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
-                        Triple("ABSENCE", "غياب", Color.Gray),
-                        Triple("SPENDING", "صرفة", CrimsonRed),
-                        Triple("DRAW", "سحبية", AmberOrange)
-                    )
+                    val types = if (isPieceMode) {
+                        listOf(
+                            Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("SPENDING", "صرفة", CrimsonRed),
+                            Triple("DRAW", "سحبية", AmberOrange),
+                            Triple("PIECE_WORK", "إنتاج قطع", EmeraldGreen)
+                        )
+                    } else {
+                        listOf(
+                            Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
+                            Triple("ABSENCE", "غياب", Color.Gray),
+                            Triple("SPENDING", "صرفة", CrimsonRed),
+                            Triple("DRAW", "سحبية", AmberOrange)
+                        )
+                    }
                     types.forEach { (type, label, color) ->
                         val isSelected = selectedType == type
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .height(48.dp)
                                 .background(
                                     if (isSelected) color else color.copy(alpha = 0.1f),
                                     shape = RoundedCornerShape(10.dp)
@@ -2481,7 +2712,207 @@ fun AddTransactionDialog(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                if (selectedType != "ABSENCE") {
+                if (selectedType == "PIECE_WORK") {
+                    if (pieceTypes.isEmpty()) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.12f)),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "لم يتم إضافة أي أصناف أو أسعار قطع بعد.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onOpenManagePieces,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text("➕ إضافة أصناف وأسعار القطع الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = onOpenManagePieces) {
+                                Text("⚙️ تعديل الأسعار", color = EarnedBlue, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                text = "اختر نوع / اسم القطعة:",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LocalAppColors.current.textSub,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            pieceTypes.forEach { piece ->
+                                val isSel = selectedPieceType?.id == piece.id
+                                Surface(
+                                    onClick = { selectedPieceType = piece },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSel) EmeraldGreen else LocalAppColors.current.bg,
+                                    border = BorderStroke(1.5.dp, if (isSel) EmeraldGreen else LocalAppColors.current.border),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = piece.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) Color.White else LocalAppColors.current.text
+                                        )
+                                        Text(
+                                            text = "(${piece.unitPrice.toInt()} ${settings.currency})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isSel) Color.White.copy(alpha = 0.9f) else EmeraldGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "عدد القطع المنتجة:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LocalAppColors.current.textSub
+                        )
+                        OutlinedTextField(
+                            value = pieceQuantityInput,
+                            onValueChange = { pieceQuantityInput = it },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = LocalAppColors.current.text, fontWeight = FontWeight.Bold),
+                            placeholder = { Text("أدخل عدد القطع...", color = LocalAppColors.current.textMuted) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldGreen,
+                                unfocusedBorderColor = LocalAppColors.current.border,
+                                focusedTextColor = LocalAppColors.current.text,
+                                unfocusedTextColor = LocalAppColors.current.text
+                            )
+                        )
+
+                        // Quick quantity stepper chips
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(-1, 1, 5, 10).forEach { delta ->
+                                OutlinedButton(
+                                    onClick = {
+                                        val currQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
+                                        val nextQty = (currQty + delta).coerceAtLeast(1.0)
+                                        pieceQuantityInput = if (nextQty % 1.0 == 0.0) nextQty.toInt().toString() else nextQty.toString()
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text(
+                                        text = if (delta > 0) "+$delta" else "$delta",
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (delta > 0) EmeraldGreen else CrimsonRed
+                                    )
+                                }
+                            }
+                        }
+
+                        // Live calculation preview card
+                        val activePiece = selectedPieceType
+                        val parsedQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
+                        val calculatedTotal = if (activePiece != null && parsedQty > 0) parsedQty * activePiece.unitPrice else 0.0
+                        if (activePiece != null) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.14f)),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, EmeraldGreen)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val qtyShow = if (parsedQty % 1.0 == 0.0) parsedQty.toInt().toString() else String.format(Locale.US, "%.1f", parsedQty)
+                                    Text(
+                                        text = "$qtyShow قطعة × ${activePiece.unitPrice.toInt()} ${settings.currency}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LocalAppColors.current.textSub,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "الإجمالي المستحق: +${calculatedTotal.toInt()} ${settings.currency}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGreen
+                                    )
+                                }
+                            }
+                        }
+
+                        // Optional Note
+                        Text(
+                            text = "ملاحظة (اختياري):",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LocalAppColors.current.textSub
+                        )
+                        OutlinedTextField(
+                            value = noteInput,
+                            onValueChange = { noteInput = it },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                            placeholder = { Text("مثال: طلبية زبون، إنتاج مسائي...", color = LocalAppColors.current.textMuted) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        if (isListeningForNote) dialogSpeechHelper.stopListening() else dialogSpeechHelper.startListening()
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isListeningForNote) Icons.Default.Mic else Icons.Default.MicNone,
+                                        contentDescription = "تحدث لكتابة الملاحظة",
+                                        tint = if (isListeningForNote) CrimsonRed else LocalAppColors.current.textSub,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldGreen,
+                                unfocusedBorderColor = LocalAppColors.current.border,
+                                focusedTextColor = LocalAppColors.current.text,
+                                unfocusedTextColor = LocalAppColors.current.text
+                            )
+                        )
+                    }
+                } else if (selectedType != "ABSENCE") {
                     // Amount Field
                     Text(
                         text = when (selectedType) {
@@ -2572,7 +3003,7 @@ fun AddTransactionDialog(
                             unfocusedTextColor = LocalAppColors.current.text
                         )
                     )
-                    
+
                     AnimatedVisibility(visible = isListeningForNote) {
                         Text(
                             text = "جاري الاستماع... تكلم الآن 🎤",
@@ -2708,7 +3139,7 @@ fun AddTransactionDialog(
                             unfocusedTextColor = LocalAppColors.current.text
                         )
                     )
-                    
+
                     AnimatedVisibility(visible = isListeningForNote) {
                         Text(
                             text = "جاري الاستماع... تكلم الآن 🎤",
@@ -2760,14 +3191,24 @@ fun AddTransactionDialog(
                         onClick = onDismiss,
                         colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
                         border = BorderStroke(1.dp, LocalAppColors.current.border),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Text("إلغاء", color = LocalAppColors.current.textSub)
                     }
 
                     Button(
                         onClick = {
-                            if (selectedType == "ABSENCE") {
+                            if (selectedType == "PIECE_WORK") {
+                                val piece = selectedPieceType
+                                val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
+                                if (piece == null) {
+                                    Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
+                                } else if (qty <= 0.0) {
+                                    Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    onSavePieceWork(piece, qty, noteInput, transactionDate)
+                                }
+                            } else if (selectedType == "ABSENCE") {
                                 val hrs = if (absenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(absenceHoursInput)
                                 val descText = AbsenceUtils.formatAbsenceHoursDescription(hrs)
                                 val note = if (noteInput.isBlank()) {
@@ -2795,12 +3236,17 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "PIECE_WORK" -> EmeraldGreen
                                 else -> Color.Gray
                             }
                         ),
-                        modifier = Modifier.weight(1.5f)
+                        modifier = Modifier.weight(1.5f).heightIn(min = 48.dp)
                     ) {
-                        Text("حفظ العملية", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (selectedType == "PIECE_WORK") "حفظ الإنتاج ✂️" else "حفظ العملية",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -3325,14 +3771,25 @@ fun PdfOptionsDialog(
                     color = LocalAppColors.current.text
                 )
 
-                val filterOptions = listOf(
-                    "ALL" to "📋 جميع العمليات (شامل)",
-                    "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
-                    "DRAW" to "💰 السحبيات (السلف المالية) فقط",
-                    "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
-                    "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
-                    "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
-                )
+                val filterOptions = if (settings.workMode == "PIECE") {
+                    listOf(
+                        "ALL" to "📋 جميع العمليات (شامل)",
+                        "PIECE_WORK" to "🧵 إنتاج وأجور القطع فقط",
+                        "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
+                        "DRAW" to "💰 السحبيات (السلف المالية) فقط",
+                        "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
+                    )
+                } else {
+                    listOf(
+                        "ALL" to "📋 جميع العمليات (شامل)",
+                        "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
+                        "DRAW" to "💰 السحبيات (السلف المالية) فقط",
+                        "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
+                        "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
+                    )
+                }
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -3545,6 +4002,7 @@ fun UserSettingsDialog(
     onAddCustomCurrency: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteCurrency: ((CurrencyItem) -> Unit)? = null,
     onOpenSalaryHistory: (() -> Unit)? = null,
+    onOpenPieceTypes: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         employeeName: String,
@@ -3558,9 +4016,11 @@ fun UserSettingsDialog(
         openingBalance: Double,
         priorAbsences: Int,
         priorSpendings: Double,
-        priorDraws: Double
+        priorDraws: Double,
+        workMode: String
     ) -> Unit
 ) {
+    var workMode by remember { mutableStateOf(currentSettings.workMode) }
     var employeeNameInput by remember { mutableStateOf(currentSettings.employeeName) }
     var salaryInput by remember { mutableStateOf(if (currentSettings.monthlySalary == 0.0) "" else currentSettings.monthlySalary.toInt().toString()) }
     var currencyInput by remember { mutableStateOf(currentSettings.currency) }
@@ -3606,6 +4066,39 @@ fun UserSettingsDialog(
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
 
+                // Work Mode Selection
+                Text(
+                    text = "نظام حساب العمل:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalAppColors.current.textSub,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = workMode == "MONTHLY",
+                        onClick = { workMode = "MONTHLY" },
+                        label = { Text("📅 راتب شهري", fontWeight = if (workMode == "MONTHLY") FontWeight.Bold else FontWeight.Normal) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = EarnedBlue,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = workMode == "PIECE",
+                        onClick = { workMode = "PIECE" },
+                        label = { Text("🧵 بالقطعة / الإنتاج", fontWeight = if (workMode == "PIECE") FontWeight.Bold else FontWeight.Normal) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = EmeraldGreen,
+                            selectedLabelColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    )
+                }
+
                 // Employee Name
                 Text(
                     text = "اسم المستخدم:",
@@ -3626,39 +4119,76 @@ fun UserSettingsDialog(
                     )
                 )
 
-                // Salary Field
-                Text(
-                    text = "الراتب الشهري الأساسي:",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalAppColors.current.textSub
-                )
-                OutlinedTextField(
-                    value = salaryInput,
-                    onValueChange = { salaryInput = it },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    placeholder = { Text("ادخل الراتب الشهري", color = Color.Gray) },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = EmeraldGreen,
-                        unfocusedBorderColor = LocalAppColors.current.border,
-                        focusedTextColor = LocalAppColors.current.text,
-                        unfocusedTextColor = LocalAppColors.current.text
-                    )
-                )
-
-                if (onOpenSalaryHistory != null) {
-                    OutlinedButton(
-                        onClick = { onOpenSalaryHistory.invoke() },
+                if (workMode == "PIECE") {
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, EmeraldGreen),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen)
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
                     ) {
-                        Text(
-                            text = "📅 سجل وتحديثات الراتب (حسب التاريخ والشهور)",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.End
+                        ) {
+                            Text(
+                                text = "🧵 نظام القطعة مفعل: الأجر يُحسب حسب عدد القطع المنتجة وسعر كل صنف، ولا يُحسب راتب شهري أو غياب.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                            if (onOpenPieceTypes != null) {
+                                OutlinedButton(
+                                    onClick = { onOpenPieceTypes.invoke() },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, EmeraldGreen),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen)
+                                ) {
+                                    Text(
+                                        text = "✂️ إدارة أصناف وأسعار القطع",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Salary Field
+                    Text(
+                        text = "الراتب الشهري الأساسي:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.textSub
+                    )
+                    OutlinedTextField(
+                        value = salaryInput,
+                        onValueChange = { salaryInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text("ادخل الراتب الشهري", color = Color.Gray) },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = EmeraldGreen,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
                         )
+                    )
+
+                    if (onOpenSalaryHistory != null) {
+                        OutlinedButton(
+                            onClick = { onOpenSalaryHistory.invoke() },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, EmeraldGreen),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen)
+                        ) {
+                            Text(
+                                text = "📅 سجل وتحديثات الراتب (حسب التاريخ والشهور)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
                 }
 
@@ -3951,25 +4481,27 @@ fun UserSettingsDialog(
                     )
                 )
 
-                // Prior Absence count
-                Text(
-                    text = "عدد أيام الغياب السابقة (أيام):",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalAppColors.current.textSub
-                )
-                OutlinedTextField(
-                    value = priorAbsencesInput,
-                    onValueChange = { priorAbsencesInput = it },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = EmeraldGreen,
-                        unfocusedBorderColor = LocalAppColors.current.border,
-                        focusedTextColor = LocalAppColors.current.text,
-                        unfocusedTextColor = LocalAppColors.current.text
+                if (workMode != "PIECE") {
+                    // Prior Absence count
+                    Text(
+                        text = "عدد أيام الغياب السابقة (أيام):",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.textSub
                     )
-                )
+                    OutlinedTextField(
+                        value = priorAbsencesInput,
+                        onValueChange = { priorAbsencesInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = EmeraldGreen,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
+                        )
+                    )
+                }
 
                 // Prior Spendings amount
                 Text(
@@ -4027,9 +4559,9 @@ fun UserSettingsDialog(
 
                     Button(
                         onClick = {
-                            val salary = salaryInput.toDoubleOrNull() ?: 0.0
+                            val salary = if (workMode == "PIECE") 0.0 else (salaryInput.toDoubleOrNull() ?: 0.0)
                             val standardSpending = standardSpendingInput.toDoubleOrNull() ?: 2000.0
-                            val priorAbsences = priorAbsencesInput.toIntOrNull() ?: 0
+                            val priorAbsences = if (workMode == "PIECE") 0 else (priorAbsencesInput.toIntOrNull() ?: 0)
                             val priorSpendings = priorSpendingsInput.toDoubleOrNull() ?: 0.0
                             val priorDraws = priorDrawsInput.toDoubleOrNull() ?: 0.0
                             val currencyVal = if (currencyInput.isBlank()) "ريال يمني" else currencyInput.trim()
@@ -4049,7 +4581,8 @@ fun UserSettingsDialog(
                                 openingBalance,
                                 priorAbsences,
                                 priorSpendings,
-                                priorDraws
+                                priorDraws,
+                                workMode
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
@@ -4481,6 +5014,19 @@ fun EditTransactionDialog(
             }
         )
     }
+    val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
+    var pieceQtyInput by remember {
+        mutableStateOf(
+            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
+            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
+        )
+    }
+    var piecePriceInput by remember {
+        mutableStateOf(
+            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
+            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
+        )
+    }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -4492,6 +5038,7 @@ fun EditTransactionDialog(
         "DRAW" -> "سحبية / سلفة"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع / دفعة للحساب"
+        "PIECE_WORK" -> "إنتاج بالقطعة (${transaction.pieceName ?: ""})"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية وإقفال حساب (تدوير له)" else "تصفية وإقفال حساب (تدوير عليه)"
         else -> "عملية"
@@ -4502,6 +5049,7 @@ fun EditTransactionDialog(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
@@ -4576,50 +5124,101 @@ fun EditTransactionDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 horizontalAlignment = Alignment.End
             ) {
-                // Input label
-                val inputLabel = when (transaction.type) {
-                    "ABSENCE" -> "مدة الغياب بالساعات والدقائق (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):"
-                    "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
-                    else -> "المبلغ ($currency):"
-                }
-
-                Text(
-                    text = inputLabel,
-                    color = LocalAppColors.current.textSub,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Right,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = amountInput,
-                    onValueChange = { amountInput = it },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                    placeholder = {
-                        if (transaction.type == "ABSENCE") {
-                            Text("مثال: 1.50 أو 1.25 أو 1.45", color = LocalAppColors.current.textMuted)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = typeColor,
-                        unfocusedBorderColor = LocalAppColors.current.border,
-                        focusedTextColor = LocalAppColors.current.text,
-                        unfocusedTextColor = LocalAppColors.current.text
+                if (isStructuredPieceTx) {
+                    Text(
+                        text = "عدد القطع المنتجة:",
+                        color = LocalAppColors.current.textSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Right,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                )
-
-                if (transaction.type == "ABSENCE" && amountInput.isNotBlank()) {
-                    val calcHrs = AbsenceUtils.parseAbsenceHours(amountInput)
-                    if (calcHrs > 0) {
-                        Text(
-                            text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = EmeraldGreen,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 2.dp)
+                    OutlinedTextField(
+                        value = pieceQtyInput,
+                        onValueChange = { pieceQtyInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = typeColor,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
                         )
+                    )
+                    Text(
+                        text = "سعر القطعة الواحدة ($currency):",
+                        color = LocalAppColors.current.textSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Right,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = piecePriceInput,
+                        onValueChange = { piecePriceInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = typeColor,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
+                        )
+                    )
+                    val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
+                    val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                    Text(
+                        text = "💡 الإجمالي الجديد: ${(newQty * newPrice).toInt()} $currency",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = EmeraldGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                } else {
+                    // Input label
+                    val inputLabel = when (transaction.type) {
+                        "ABSENCE" -> "مدة الغياب بالساعات والدقائق (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):"
+                        "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                        else -> "المبلغ ($currency):"
+                    }
+
+                    Text(
+                        text = inputLabel,
+                        color = LocalAppColors.current.textSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Right,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        placeholder = {
+                            if (transaction.type == "ABSENCE") {
+                                Text("مثال: 1.50 أو 1.25 أو 1.45", color = LocalAppColors.current.textMuted)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = typeColor,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
+                        )
+                    )
+
+                    if (transaction.type == "ABSENCE" && amountInput.isNotBlank()) {
+                        val calcHrs = AbsenceUtils.parseAbsenceHours(amountInput)
+                        if (calcHrs > 0) {
+                            Text(
+                                text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                     }
                 }
 
@@ -4655,15 +5254,26 @@ fun EditTransactionDialog(
                 // Save Button
                 Button(
                     onClick = {
-                        val parsedVal = if (transaction.type == "ABSENCE") {
-                            AbsenceUtils.parseAbsenceHours(amountInput)
+                        val updatedTx = if (isStructuredPieceTx) {
+                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
+                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            transaction.copy(
+                                amount = newQty * newPrice,
+                                pieceQuantity = newQty,
+                                pieceUnitPrice = newPrice,
+                                voiceText = voiceTextInput.ifBlank { null }
+                            )
                         } else {
-                            amountInput.toDoubleOrNull() ?: transaction.amount
+                            val parsedVal = if (transaction.type == "ABSENCE") {
+                                AbsenceUtils.parseAbsenceHours(amountInput)
+                            } else {
+                                amountInput.toDoubleOrNull() ?: transaction.amount
+                            }
+                            transaction.copy(
+                                amount = parsedVal,
+                                voiceText = voiceTextInput.ifBlank { null }
+                            )
                         }
-                        val updatedTx = transaction.copy(
-                            amount = parsedVal,
-                            voiceText = voiceTextInput.ifBlank { null }
-                        )
                         onSave(updatedTx)
                         onDismiss()
                     },
@@ -4942,7 +5552,7 @@ fun WorkerAccountsDialog(
     onToggleAlwaysOpen: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onLogin: (String) -> Unit,
-    onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double) -> Unit,
+    onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, String, List<Pair<String, Double>>) -> Unit,
     onDeleteUser: (String) -> Unit,
     onPrintBalancesReport: () -> Unit = {}
 ) {
@@ -4951,7 +5561,11 @@ fun WorkerAccountsDialog(
     var userToDelete by remember { mutableStateOf<String?>(null) }
 
     var nameInput by remember { mutableStateOf("") }
+    var workMode by remember { mutableStateOf("MONTHLY") }
     var salaryInput by remember { mutableStateOf("") }
+    var pieceNameInput by remember { mutableStateOf("") }
+    var piecePriceInput by remember { mutableStateOf("") }
+    val initialPieces = remember { mutableStateListOf<Pair<String, Double>>() }
     var currencyInput by remember { mutableStateOf("ريال يمني") }
     var standardSpendingInput by remember { mutableStateOf("2000") }
     var isOpeningBalanceCredit by remember { mutableStateOf(true) }
@@ -5347,20 +5961,112 @@ fun WorkerAccountsDialog(
                                 )
                             )
 
-                            Text("الراتب الشهري الأساسي:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
-                            OutlinedTextField(
-                                value = salaryInput,
-                                onValueChange = { salaryInput = it },
-                                placeholder = { Text("ادخل الراتب الشهري", color = LocalAppColors.current.textMuted) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                                singleLine = true,
+                            Text("نظام العمل:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = EmeraldGreen,
-                                    unfocusedBorderColor = LocalAppColors.current.border
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = workMode == "MONTHLY",
+                                    onClick = { workMode = "MONTHLY" },
+                                    label = { Text("📅 بالشهر", fontWeight = if (workMode == "MONTHLY") FontWeight.Bold else FontWeight.Normal) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = EarnedBlue,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f)
                                 )
-                            )
+                                FilterChip(
+                                    selected = workMode == "PIECE",
+                                    onClick = { workMode = "PIECE" },
+                                    label = { Text("🧵 بالقطعة", fontWeight = if (workMode == "PIECE") FontWeight.Bold else FontWeight.Normal) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = EmeraldGreen,
+                                        selectedLabelColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (workMode == "PIECE") {
+                                Text("أصناف وأسعار القطع (اختياري - يمكن إضافتها لاحقاً):", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedTextField(
+                                        value = piecePriceInput,
+                                        onValueChange = { piecePriceInput = it },
+                                        placeholder = { Text("السعر", color = LocalAppColors.current.textMuted) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(0.9f)
+                                    )
+                                    OutlinedTextField(
+                                        value = pieceNameInput,
+                                        onValueChange = { pieceNameInput = it },
+                                        placeholder = { Text("اسم القطعة", color = LocalAppColors.current.textMuted) },
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1.3f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val pPrice = piecePriceInput.toDoubleOrNull() ?: 0.0
+                                            if (pieceNameInput.isNotBlank() && pPrice > 0.0) {
+                                                initialPieces.add(pieceNameInput.trim() to pPrice)
+                                                pieceNameInput = ""
+                                                piecePriceInput = ""
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(EmeraldGreen, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = "إضافة قطعة", tint = Color.White)
+                                    }
+                                }
+                                initialPieces.forEachIndexed { idx, (pName, pPrice) ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(EmeraldGreen.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { initialPieces.removeAt(idx) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "حذف", tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                                        }
+                                        Text(
+                                            text = "$pName — ${pPrice.toInt()} $currencyInput",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text("الراتب الشهري الأساسي:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                                OutlinedTextField(
+                                    value = salaryInput,
+                                    onValueChange = { salaryInput = it },
+                                    placeholder = { Text("ادخل الراتب الشهري", color = LocalAppColors.current.textMuted) },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = EmeraldGreen,
+                                        unfocusedBorderColor = LocalAppColors.current.border
+                                    )
+                                )
+                            }
 
                             Text("العملة الرئيسية:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
                             OutlinedTextField(
@@ -5482,11 +6188,11 @@ fun WorkerAccountsDialog(
                                         Toast.makeText(context, "الرجاء إدخال اسم العامل", Toast.LENGTH_SHORT).show()
                                         return@Button
                                     }
-                                    val sal = salaryInput.toDoubleOrNull() ?: 0.0
+                                    val sal = if (workMode == "PIECE") 0.0 else (salaryInput.toDoubleOrNull() ?: 0.0)
                                     val stdSpend = standardSpendingInput.toDoubleOrNull() ?: 2000.0
                                     val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                                     val opBal = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
-                                    
+
                                     onRegister(
                                         nameInput.trim(),
                                         sal,
@@ -5496,7 +6202,9 @@ fun WorkerAccountsDialog(
                                         dailyReminderEnabled,
                                         dailyReminderHour,
                                         dailyReminderMinute,
-                                        opBal
+                                        opBal,
+                                        workMode,
+                                        initialPieces.toList()
                                     )
                                     Toast.makeText(context, "✅ تم إنشاء حساب العامل (${nameInput.trim()}) والتبديل إليه بنجاح!", Toast.LENGTH_LONG).show()
                                 },
@@ -6074,14 +6782,18 @@ fun WelcomeLoginScreen(
     alwaysOpenDefaultAccount: Boolean = false,
     onToggleAlwaysOpen: ((Boolean, String?) -> Unit)? = null,
     onLogin: (String, Boolean) -> Unit,
-    onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, Boolean) -> Unit,
+    onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, Boolean, String, List<Pair<String, Double>>) -> Unit,
     onDeleteUser: (String) -> Unit,
     onPrintBalancesReport: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var rememberChoice by remember(alwaysOpenDefaultAccount) { mutableStateOf(alwaysOpenDefaultAccount) }
     var nameInput by remember { mutableStateOf("") }
+    var workMode by remember { mutableStateOf("MONTHLY") }
     var salaryInput by remember { mutableStateOf("") }
+    var pieceNameInput by remember { mutableStateOf("") }
+    var piecePriceInput by remember { mutableStateOf("") }
+    val initialPieces = remember { mutableStateListOf<Pair<String, Double>>() }
     var currencyInput by remember { mutableStateOf("ريال يمني") }
     var standardSpendingInput by remember { mutableStateOf("2000") }
     var isOpeningBalanceCredit by remember { mutableStateOf(true) }
@@ -6323,27 +7035,129 @@ fun WelcomeLoginScreen(
                         )
                     )
                     
-                    // Monthly Salary
+                    // Work Mode Selector
                     Text(
-                        text = "الراتب الشهري الأساسي:",
+                        text = "نظام حساب العامل:",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
+                        color = LocalAppColors.current.textSub,
+                        fontWeight = FontWeight.Bold
                     )
-                    OutlinedTextField(
-                        value = salaryInput,
-                        onValueChange = { salaryInput = it },
-                        placeholder = { Text("ادخل الراتب الشهري", color = LocalAppColors.current.textMuted) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        singleLine = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = EmeraldGreen,
-                            unfocusedBorderColor = LocalAppColors.current.border,
-                            focusedTextColor = LocalAppColors.current.text,
-                            unfocusedTextColor = LocalAppColors.current.text
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = workMode == "MONTHLY",
+                            onClick = { workMode = "MONTHLY" },
+                            label = { Text("📅 راتب شهري", fontWeight = if (workMode == "MONTHLY") FontWeight.Bold else FontWeight.Normal) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = EarnedBlue,
+                                selectedLabelColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         )
-                    )
+                        FilterChip(
+                            selected = workMode == "PIECE",
+                            onClick = { workMode = "PIECE" },
+                            label = { Text("🧵 بالقطعة / الإنتاج", fontWeight = if (workMode == "PIECE") FontWeight.Bold else FontWeight.Normal) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = EmeraldGreen,
+                                selectedLabelColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        )
+                    }
+
+                    if (workMode == "PIECE") {
+                        Text(
+                            text = "إضافة أصناف وأسعار القطع (اختياري الآن أو من الإعدادات لاحقاً):",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = piecePriceInput,
+                                onValueChange = { piecePriceInput = it },
+                                placeholder = { Text("السعر", color = LocalAppColors.current.textMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
+                                singleLine = true,
+                                modifier = Modifier.weight(0.9f)
+                            )
+                            OutlinedTextField(
+                                value = pieceNameInput,
+                                onValueChange = { pieceNameInput = it },
+                                placeholder = { Text("اسم القطعة (مثال: ثوب)", color = LocalAppColors.current.textMuted) },
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
+                                singleLine = true,
+                                modifier = Modifier.weight(1.3f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    val pPrice = piecePriceInput.toDoubleOrNull() ?: 0.0
+                                    if (pieceNameInput.isNotBlank() && pPrice > 0.0) {
+                                        initialPieces.add(pieceNameInput.trim() to pPrice)
+                                        pieceNameInput = ""
+                                        piecePriceInput = ""
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(EmeraldGreen, RoundedCornerShape(10.dp))
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "إضافة قطعة", tint = Color.White)
+                            }
+                        }
+                        initialPieces.forEachIndexed { idx, (pName, pPrice) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(EmeraldGreen.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { initialPieces.removeAt(idx) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                                }
+                                Text(
+                                    text = "$pName — ${pPrice.toInt()} $currencyInput",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                            }
+                        }
+                    } else {
+                        // Monthly Salary
+                        Text(
+                            text = "الراتب الشهري الأساسي:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LocalAppColors.current.textSub
+                        )
+                        OutlinedTextField(
+                            value = salaryInput,
+                            onValueChange = { salaryInput = it },
+                            placeholder = { Text("ادخل الراتب الشهري", color = LocalAppColors.current.textMuted) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldGreen,
+                                unfocusedBorderColor = LocalAppColors.current.border,
+                                focusedTextColor = LocalAppColors.current.text,
+                                unfocusedTextColor = LocalAppColors.current.text
+                            )
+                        )
+                    }
                     
                     // Currency
                     Text(
@@ -6544,15 +7358,15 @@ fun WelcomeLoginScreen(
                 onClick = {
                     if (nameInput.trim().isBlank()) {
                         Toast.makeText(context, "الرجاء إدخال اسم المستخدم للبدء", Toast.LENGTH_LONG).show()
-                    } else if (salaryInput.trim().isBlank() || salaryInput.toDoubleOrNull() == null) {
+                    } else if (workMode != "PIECE" && (salaryInput.trim().isBlank() || salaryInput.toDoubleOrNull() == null)) {
                         Toast.makeText(context, "الرجاء إدخال الراتب الشهري الأساسي", Toast.LENGTH_LONG).show()
                     } else {
-                        val salary = salaryInput.toDoubleOrNull() ?: 0.0
+                        val salary = if (workMode == "PIECE") 0.0 else (salaryInput.toDoubleOrNull() ?: 0.0)
                         val standardSpending = standardSpendingInput.toDoubleOrNull() ?: 2000.0
                         val currency = if (currencyInput.isBlank()) "ريال يمني" else currencyInput.trim()
                         val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                         val openingBalance = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
-                        
+
                         onRegister(
                             nameInput.trim(),
                             salary,
@@ -6563,7 +7377,9 @@ fun WelcomeLoginScreen(
                             dailyReminderHour,
                             dailyReminderMinute,
                             openingBalance,
-                            rememberChoice
+                            rememberChoice,
+                            workMode,
+                            initialPieces.toList()
                         )
                     }
                 },
@@ -6857,7 +7673,8 @@ fun MainMenuDialog(
     onSwitchWorker: () -> Unit = {},
     onPrintBalancesReport: () -> Unit = {},
     onSettleAccount: () -> Unit = {},
-    onManageLeaves: () -> Unit = {}
+    onManageLeaves: () -> Unit = {},
+    onOpenPieceTypes: () -> Unit = {}
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
@@ -7024,6 +7841,14 @@ fun MainMenuDialog(
                                 icon = Icons.Default.BeachAccess,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onManageLeaves() }
+                            )
+                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                            MenuOptionCard(
+                                title = "✂️ أصناف وأسعار القطع",
+                                subtitle = "إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة",
+                                icon = Icons.Default.ContentCut,
+                                color = EmeraldGreen,
+                                onClick = { dismissWithAnimation(); onOpenPieceTypes() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
@@ -7794,9 +8619,9 @@ fun AppGuideDialog(
                         )
 
                         val steps = listOf(
-                            "1️⃣ ضبط الحساب" to "من (إعدادات المستخدم) أدخل اسمك، راتبك، عملتك، تاريخ بدء العمل، وحدد هل الصرفة مخصومة من الراتب أم لا.",
-                            "2️⃣ تسجيل العمليات" to "اضغط على زر (+) في الشاشة الرئيسية لإضافة صرفية يومية، سحبية (سلفة)، أو غياب بالأرقام أو بالأمر الصوتي.",
-                            "3️⃣ الحساب والخصم الآلي" to "يقوم التطبيق باحتساب المستحق اليومي، الخصومات، والصفاية المتبقية لك فوراً بنظام حسابي دقيق.",
+                            "1️⃣ ضبط الحساب" to "من (إعدادات المستخدم) اختر نظام العمل (راتب شهري أو بالقطعة)، العملة، وتاريخ بدء العمل.",
+                            "2️⃣ نظام الشغل بالقطعة 🧵" to "أضف أسماء القطع وأسعارها، وعند الإنتاج أدخل عدد القطع ليتم احتساب الأجر فوراً (بدون غيابات).",
+                            "3️⃣ تسجيل العمليات" to "اضغط على زر (+) في الشاشة الرئيسية لإضافة صرفية، سحبية، غياب، أو إنتاج قطع.",
                             "4️⃣ التقارير وتصدير الكشف" to "من شاشة الكشف يمكنك معاينة أو طباعة كشف حساب PDF أو مشاركته نصياً عبر واتساب.",
                             "5️⃣ الأمان والنسخ الاحتياطي" to "احمِ بياناتك برمز PIN أو البصمة، وأجرِ نسخاً احتياطياً لبياناتك بانتظام لاستعادتها في أي وقت."
                         )
@@ -8916,5 +9741,242 @@ fun LeaveManagementDialog(
                 }
             }
         )
+    }
+}
+
+@Composable
+fun PieceTypesDialog(
+    pieceTypes: List<PieceType>,
+    currency: String,
+    onDismiss: () -> Unit,
+    onAddPieceType: (name: String, unitPrice: Double) -> Unit,
+    onUpdatePieceType: (PieceType) -> Unit,
+    onDeletePieceType: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    var newName by remember { mutableStateOf("") }
+    var newPrice by remember { mutableStateOf("") }
+    var editingPiece by remember { mutableStateOf<PieceType?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editPrice by remember { mutableStateOf("") }
+
+    if (editingPiece != null) {
+        val target = editingPiece!!
+        AlertDialog(
+            onDismissRequest = { editingPiece = null },
+            title = {
+                Text("✏️ تعديل صنف القطعة", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.End) {
+                    Text("اسم القطعة:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("سعر القطعة ($currency):", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                    OutlinedTextField(
+                        value = editPrice,
+                        onValueChange = { editPrice = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsed = editPrice.toDoubleOrNull() ?: 0.0
+                        if (editName.isNotBlank() && parsed > 0.0) {
+                            onUpdatePieceType(target.copy(name = editName.trim(), unitPrice = parsed))
+                            editingPiece = null
+                        } else {
+                            Toast.makeText(context, "الرجاء إدخال اسم وسعر صحيح", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen)
+                ) {
+                    Text("حفظ التعديل", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingPiece = null }) {
+                    Text("إلغاء", color = LocalAppColors.current.textSub)
+                }
+            },
+            containerColor = LocalAppColors.current.surface
+        )
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(6.dp),
+            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.ContentCut, contentDescription = null, tint = EmeraldGreen)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "✂️ أصناف وأسعار القطع",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                Text(
+                    text = "إضافة قطعة جديدة للنظام:",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldGreen
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newPrice,
+                        onValueChange = { newPrice = it },
+                        placeholder = { Text("السعر ($currency)", color = LocalAppColors.current.textMuted) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = { Text("اسم القطعة (مثال: ثوب)", color = LocalAppColors.current.textMuted) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier.weight(1.4f)
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val priceVal = newPrice.toDoubleOrNull() ?: 0.0
+                        if (newName.isBlank() || priceVal <= 0.0) {
+                            Toast.makeText(context, "أدخل اسم القطعة وسعرها بشكل صحيح", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onAddPieceType(newName.trim(), priceVal)
+                            newName = ""
+                            newPrice = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("إضافة الصنف للقائمة", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
+
+                Text(
+                    text = "الأصناف المسجلة (${pieceTypes.size}):",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text
+                )
+
+                if (pieceTypes.isEmpty()) {
+                    Text(
+                        text = "لا توجد قطع مسجلة حتى الآن.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.textMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pieceTypes.forEach { piece ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, LocalAppColors.current.border)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(
+                                            onClick = { onDeletePieceType(piece.id) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "حذف الصنف", tint = CrimsonRed)
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                editingPiece = piece
+                                                editName = piece.name
+                                                editPrice = if (piece.unitPrice % 1.0 == 0.0) piece.unitPrice.toInt().toString() else piece.unitPrice.toString()
+                                            },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "تعديل السعر", tint = EarnedBlue)
+                                        }
+                                    }
+                                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = piece.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                        Text(
+                                            text = "سعر القطعة: ${piece.unitPrice.toInt()} $currency",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = EmeraldGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("إغلاق", color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }

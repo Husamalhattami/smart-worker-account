@@ -30,7 +30,9 @@ data class SalaryMetrics(
     val totalDeposits: Double = 0.0,
     val earnedSalary: Double = 0.0,
     val netBalance: Double = 0.0,
-    val openingBalance: Double = 0.0
+    val openingBalance: Double = 0.0,
+    val totalPiecesProduced: Double = 0.0,
+    val workMode: String = "MONTHLY"
 )
 
 data class AppSecurityState(
@@ -45,7 +47,8 @@ data class WorkerBalanceItem(
     val monthlySalary: Double,
     val startWorkDate: Long,
     val netBalance: Double,
-    val statusText: String
+    val statusText: String,
+    val workMode: String = "MONTHLY"
 )
 
 data class UpdateInfo(
@@ -106,7 +109,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun getRepoForUser(userName: String?): SalaryRepository {
         val userDb = AppDatabase.getDatabaseForUser(getApplication(), userName)
-        return SalaryRepository(userDb.salaryDao(), userDb.transactionDao(), userDb.currencyDao(), userDb.salaryHistoryDao(), userDb.leaveDao())
+        return SalaryRepository(
+            userDb.salaryDao(),
+            userDb.transactionDao(),
+            userDb.currencyDao(),
+            userDb.salaryHistoryDao(),
+            userDb.leaveDao(),
+            userDb.pieceTypeDao()
+        )
     }
 
     private val currentRepoFlow = MutableStateFlow<SalaryRepository>(
@@ -145,6 +155,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     val leavesState: StateFlow<List<LeaveRecord>> = currentRepoFlow
         .flatMapLatest { it.allLeaves }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val pieceTypesState: StateFlow<List<PieceType>> = currentRepoFlow
+        .flatMapLatest { it.allPieceTypes }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val metrics: StateFlow<SalaryMetrics>
@@ -312,7 +326,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         dailyReminderEnabled: Boolean,
         dailyReminderHour: Int,
         dailyReminderMinute: Int,
-        openingBalance: Double
+        openingBalance: Double,
+        workMode: String = "MONTHLY",
+        initialPieces: List<Pair<String, Double>> = emptyList()
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) return
@@ -340,9 +356,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 newRepo.seedDefaultCurrenciesIfEmpty()
                 val current = newRepo.getSalarySettingsDirect() ?: SalarySettings(id = 1)
+                val effectiveSalary = if (workMode == "PIECE") 0.0 else salary
                 val newSettings = current.copy(
                     id = 1,
-                    monthlySalary = salary,
+                    monthlySalary = effectiveSalary,
                     startWorkDate = startDate,
                     currency = currency,
                     standardSpendingAmount = standardSpending,
@@ -354,9 +371,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     dailyReminderMinute = dailyReminderMinute,
                     employeeName = trimmedName,
                     voiceEnabled = true,
-                    openingBalance = openingBalance
+                    openingBalance = openingBalance,
+                    workMode = workMode
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
+                if (workMode == "PIECE" && initialPieces.isNotEmpty()) {
+                    initialPieces.forEach { (pieceName, unitPrice) ->
+                        if (pieceName.isNotBlank() && unitPrice > 0.0) {
+                            newRepo.insertPieceType(
+                                PieceType(
+                                    name = pieceName.trim(),
+                                    unitPrice = unitPrice
+                                )
+                            )
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
             }
@@ -494,7 +524,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         monthlySalary = uSettings.monthlySalary,
                         startWorkDate = uSettings.startWorkDate,
                         netBalance = balance,
-                        statusText = status
+                        statusText = status,
+                        workMode = uSettings.workMode
                     )
                 )
             } catch (e: Exception) {
@@ -585,46 +616,50 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         var totalEarned = 0.0
         var absenceDeduction = 0.0
 
-        while (calcCal.timeInMillis <= cutoffMidnightMs) {
-            val dayMs = calcCal.timeInMillis
-            val inLeave = LeaveUtils.isDayInLeave(dayMs, leaves)
+        if (settings.workMode == "PIECE") {
+            totalEarned = activeTxs.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+        } else {
+            while (calcCal.timeInMillis <= cutoffMidnightMs) {
+                val dayMs = calcCal.timeInMillis
+                val inLeave = LeaveUtils.isDayInLeave(dayMs, leaves)
 
-            if (!inLeave && (effectiveWorkStop == null || dayMs <= effectiveWorkStop)) {
-                val activeHist = salaryHistories.filter { hist ->
-                    val hMidnight = Calendar.getInstance().apply {
-                        timeInMillis = hist.effectiveStartDate
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    hMidnight <= dayMs
-                }.maxByOrNull { it.effectiveStartDate }
+                if (!inLeave && (effectiveWorkStop == null || dayMs <= effectiveWorkStop)) {
+                    val activeHist = salaryHistories.filter { hist ->
+                        val hMidnight = Calendar.getInstance().apply {
+                            timeInMillis = hist.effectiveStartDate
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        hMidnight <= dayMs
+                    }.maxByOrNull { it.effectiveStartDate }
 
-                val dayDailyRate = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
-                totalEarned += dayDailyRate
+                    val dayDailyRate = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
+                    totalEarned += dayDailyRate
 
-                val dayAbsTxs = activeTxs.filter { tx ->
-                    val txCal = Calendar.getInstance().apply {
-                        timeInMillis = tx.timestamp
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
+                    val dayAbsTxs = activeTxs.filter { tx ->
+                        val txCal = Calendar.getInstance().apply {
+                            timeInMillis = tx.timestamp
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
                     }
-                    txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
+                    for (tx in dayAbsTxs) {
+                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        absenceDeduction += absHours * (dayDailyRate / 12.0)
+                    }
                 }
-                for (tx in dayAbsTxs) {
-                    val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                    absenceDeduction += absHours * (dayDailyRate / 12.0)
-                }
+                calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
-            calcCal.add(Calendar.DAY_OF_YEAR, 1)
-        }
 
-        if (priorSettlement == null && settings.priorAbsenceCount > 0) {
-            val currentDailyRate = if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0
-            absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+            if (priorSettlement == null && settings.priorAbsenceCount > 0) {
+                val currentDailyRate = if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0
+                absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+            }
         }
 
         val priorSpendings = if (priorSettlement == null) settings.priorSpendingsAmount else 0.0
@@ -680,47 +715,74 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             diffInDays + 1
         }
 
-        // Calculate gross earned day-by-day based on active SalaryHistory for each day, excluding leave days
+        val isPieceMode = settings.workMode == "PIECE"
+        val activeTxList = txList.filter { it.timestamp >= activePeriodStart && it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE" }
+        val pieceWorkTxs = activeTxList.filter { it.type == "PIECE_WORK" }
+        val totalPiecesProduced = pieceWorkTxs.sumOf { it.pieceQuantity }
+
         var grossEarned = 0.0
         var totalLeaveDays = 0
-        for (d in 0 until elapsedDays) {
-            val dayMs = calStartMidnight.timeInMillis + (d * 86400000L)
-            if (LeaveUtils.isDayInLeave(dayMs, leaves)) {
-                totalLeaveDays++
-            } else {
-                val activeHist = salaryHistories.filter { it.effectiveStartDate <= dayMs }
-                    .maxByOrNull { it.effectiveStartDate }
-                val dayRate = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
-                grossEarned += dayRate
+        var currentDailyRate = 0.0
+        var absenceCount = 0.0
+        var absenceDeduction = 0.0
+
+        if (!isPieceMode) {
+            // Calculate gross earned day-by-day based on active SalaryHistory for each day, excluding leave days
+            for (d in 0 until elapsedDays) {
+                val dayMs = calStartMidnight.timeInMillis + (d * 86400000L)
+                if (LeaveUtils.isDayInLeave(dayMs, leaves)) {
+                    totalLeaveDays++
+                } else {
+                    val activeHist = salaryHistories.filter { it.effectiveStartDate <= dayMs }
+                        .maxByOrNull { it.effectiveStartDate }
+                    val dayRate = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
+                    grossEarned += dayRate
+                }
             }
+
+            currentDailyRate = salaryHistories.filter { it.effectiveStartDate <= calendarNow.timeInMillis }
+                .maxByOrNull { it.effectiveStartDate }?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
+            val currentHourlyRate = currentDailyRate / 12.0
+
+            val totalAbsenceHours = activeTxList.filter { it.type == "ABSENCE" }.sumOf {
+                if (it.amount <= 0.0) 12.0 else it.amount
+            } + (settings.priorAbsenceCount * 12.0)
+
+            absenceDeduction = activeTxList.filter { it.type == "ABSENCE" }.sumOf { tx ->
+                val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                val txHist = salaryHistories.filter { it.effectiveStartDate <= tx.timestamp }
+                    .maxByOrNull { it.effectiveStartDate }
+                val txRate = txHist?.dailyRate ?: currentDailyRate
+                txHours * (txRate / 12.0)
+            } + (settings.priorAbsenceCount * 12.0 * currentHourlyRate)
+
+            absenceCount = totalAbsenceHours / 12.0
         }
 
-        val activeTxList = txList.filter { it.timestamp >= activePeriodStart && it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE" }
-
-        val currentDailyRate = salaryHistories.filter { it.effectiveStartDate <= calendarNow.timeInMillis }
-            .maxByOrNull { it.effectiveStartDate }?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
-        val currentHourlyRate = currentDailyRate / 12.0
-
-        val totalAbsenceHours = activeTxList.filter { it.type == "ABSENCE" }.sumOf { 
-            if (it.amount <= 0.0) 12.0 else it.amount 
-        } + (settings.priorAbsenceCount * 12.0)
-
-        val absenceDeduction = activeTxList.filter { it.type == "ABSENCE" }.sumOf { tx ->
-            val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-            val txHist = salaryHistories.filter { it.effectiveStartDate <= tx.timestamp }
-                .maxByOrNull { it.effectiveStartDate }
-            val txRate = txHist?.dailyRate ?: currentDailyRate
-            txHours * (txRate / 12.0)
-        } + (settings.priorAbsenceCount * 12.0 * currentHourlyRate)
-
-        val absenceCount = totalAbsenceHours / 12.0
         val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
         val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
-        val workedDays = maxOf(0.0, elapsedDays.toDouble() - totalLeaveDays.toDouble() - absenceCount)
-        
-        val earnedSalary = maxOf(0.0, grossEarned - absenceDeduction)
-        
+
+        val workedDays = if (isPieceMode) {
+            pieceWorkTxs.map { tx ->
+                Calendar.getInstance().apply {
+                    timeInMillis = tx.timestamp
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }.distinct().size.toDouble()
+        } else {
+            maxOf(0.0, elapsedDays.toDouble() - totalLeaveDays.toDouble() - absenceCount)
+        }
+
+        val earnedSalary = if (isPieceMode) {
+            pieceWorkTxs.sumOf { it.amount }
+        } else {
+            maxOf(0.0, grossEarned - absenceDeduction)
+        }
+
         val netBalance = if (settings.isSpendingDeductedFromSalary) {
             earnedSalary + settings.openingBalance + totalDeposits - totalSpendings - totalDraws
         } else {
@@ -738,7 +800,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             totalDeposits = totalDeposits,
             earnedSalary = earnedSalary,
             netBalance = netBalance,
-            openingBalance = settings.openingBalance
+            openingBalance = settings.openingBalance,
+            totalPiecesProduced = totalPiecesProduced,
+            workMode = settings.workMode
         )
     }
 
@@ -754,9 +818,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val txTime = newTx?.timestamp ?: oldTx?.timestamp ?: return currentSettings
         if (txTime < currentSettings.startWorkDate) {
             val oldEffect = when (oldTx?.type) {
-                "DEPOSIT" -> + (oldTx.amount)
+                "DEPOSIT", "PIECE_WORK" -> + (oldTx.amount)
                 "SPENDING", "DRAW" -> - (oldTx.amount)
-                "ABSENCE" -> {
+                "ABSENCE" -> if (currentSettings.workMode == "PIECE") 0.0 else {
                     val hrs = if (oldTx.amount <= 0.0) 12.0 else oldTx.amount
                     - (hrs * hourlyRate)
                 }
@@ -764,9 +828,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val newEffect = when (newTx?.type) {
-                "DEPOSIT" -> + (newTx.amount)
+                "DEPOSIT", "PIECE_WORK" -> + (newTx.amount)
                 "SPENDING", "DRAW" -> - (newTx.amount)
-                "ABSENCE" -> {
+                "ABSENCE" -> if (currentSettings.workMode == "PIECE") 0.0 else {
                     val hrs = if (newTx.amount <= 0.0) 12.0 else newTx.amount
                     - (hrs * hourlyRate)
                 }
@@ -837,48 +901,53 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
             val cutoffMidnightMs = calCutoffMidnight.timeInMillis
 
-            // Iterate day by day to calculate gross earned salary and absence deductions accurately using salaryHistories
-            while (calcCal.timeInMillis <= cutoffMidnightMs) {
-                val dayMs = calcCal.timeInMillis
-                val inLeave = LeaveUtils.isDayInLeave(dayMs, leaves)
-                val activeHist = salaryHistories.filter { hist ->
-                    val hMidnight = Calendar.getInstance().apply {
-                        timeInMillis = hist.effectiveStartDate
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    hMidnight <= dayMs
-                }.maxByOrNull { it.effectiveStartDate }
+            if (currentSettings.workMode == "PIECE") {
+                totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+                absenceDeduction = 0.0
+            } else {
+                // Iterate day by day to calculate gross earned salary and absence deductions accurately using salaryHistories
+                while (calcCal.timeInMillis <= cutoffMidnightMs) {
+                    val dayMs = calcCal.timeInMillis
+                    val inLeave = LeaveUtils.isDayInLeave(dayMs, leaves)
+                    val activeHist = salaryHistories.filter { hist ->
+                        val hMidnight = Calendar.getInstance().apply {
+                            timeInMillis = hist.effectiveStartDate
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        hMidnight <= dayMs
+                    }.maxByOrNull { it.effectiveStartDate }
 
-                val dayRate = activeHist?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
-                if (!inLeave) {
-                    totalEarnedSalary += dayRate
-                }
-
-                val dayAbsTxs = activeTxList.filter { tx ->
-                    val txCal = Calendar.getInstance().apply {
-                        timeInMillis = tx.timestamp
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
+                    val dayRate = activeHist?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
+                    if (!inLeave) {
+                        totalEarnedSalary += dayRate
                     }
-                    txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
-                }
-                for (tx in dayAbsTxs) {
-                    val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                    absenceDeduction += absHours * (dayRate / 12.0)
+
+                    val dayAbsTxs = activeTxList.filter { tx ->
+                        val txCal = Calendar.getInstance().apply {
+                            timeInMillis = tx.timestamp
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
+                    }
+                    for (tx in dayAbsTxs) {
+                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        absenceDeduction += absHours * (dayRate / 12.0)
+                    }
+
+                    calcCal.add(Calendar.DAY_OF_YEAR, 1)
                 }
 
-                calcCal.add(Calendar.DAY_OF_YEAR, 1)
-            }
-
-            if (currentSettings.priorAbsenceCount > 0) {
-                val currentDailyRate = salaryHistories.filter { it.effectiveStartDate <= calCutoffEnd.timeInMillis }
-                    .maxByOrNull { it.effectiveStartDate }?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
-                absenceDeduction += currentSettings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                if (currentSettings.priorAbsenceCount > 0) {
+                    val currentDailyRate = salaryHistories.filter { it.effectiveStartDate <= calCutoffEnd.timeInMillis }
+                        .maxByOrNull { it.effectiveStartDate }?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
+                    absenceDeduction += currentSettings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                }
             }
 
             val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + currentSettings.priorSpendingsAmount
@@ -979,38 +1048,43 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 set(Calendar.MILLISECOND, 0)
             }
 
-            while (calcCal.timeInMillis <= calCutoffMidnight.timeInMillis) {
-                val dayMs = calcCal.timeInMillis
-                val activeHist = salaryHistories.filter { hist ->
-                    val hMidnight = Calendar.getInstance().apply {
-                        timeInMillis = hist.effectiveStartDate
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    hMidnight <= dayMs
-                }.maxByOrNull { it.effectiveStartDate }
+            if (currentSettings.workMode == "PIECE") {
+                periodEarned = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+                periodAbsenceDeduction = 0.0
+            } else {
+                while (calcCal.timeInMillis <= calCutoffMidnight.timeInMillis) {
+                    val dayMs = calcCal.timeInMillis
+                    val activeHist = salaryHistories.filter { hist ->
+                        val hMidnight = Calendar.getInstance().apply {
+                            timeInMillis = hist.effectiveStartDate
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        hMidnight <= dayMs
+                    }.maxByOrNull { it.effectiveStartDate }
 
-                val dayRate = activeHist?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
-                periodEarned += dayRate
+                    val dayRate = activeHist?.dailyRate ?: (if (currentSettings.monthlySalary > 0) currentSettings.monthlySalary / 30.0 else 5000.0)
+                    periodEarned += dayRate
 
-                val dayAbsTxs = activeTxList.filter { tx ->
-                    val txCal = Calendar.getInstance().apply {
-                        timeInMillis = tx.timestamp
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
+                    val dayAbsTxs = activeTxList.filter { tx ->
+                        val txCal = Calendar.getInstance().apply {
+                            timeInMillis = tx.timestamp
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
                     }
-                    txCal.timeInMillis == dayMs && tx.type == "ABSENCE"
-                }
-                for (tx in dayAbsTxs) {
-                    val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                    periodAbsenceDeduction += absHours * (dayRate / 12.0)
-                }
+                    for (tx in dayAbsTxs) {
+                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        periodAbsenceDeduction += absHours * (dayRate / 12.0)
+                    }
 
-                calcCal.add(Calendar.DAY_OF_YEAR, 1)
+                    calcCal.add(Calendar.DAY_OF_YEAR, 1)
+                }
             }
 
             val periodSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount }
@@ -1163,40 +1237,45 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         isSpendingDeductedFromSalary: Boolean = true,
         isWorkPaused: Boolean = false,
         themeMode: String = "DARK",
-        appLanguage: String = "ar"
+        appLanguage: String = "ar",
+        workMode: String? = null
     ) {
         viewModelScope.launch {
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
-            
+            val resolvedWorkMode = workMode ?: current.workMode
+            val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
+
             // Check if monthly salary rate changed or user explicitly reset start date
             var finalOpeningBalance = openingBalance
             var finalStartDate = startDate
-            var finalPriorAbsences = priorAbsences
+            var finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
             var finalPriorSpendings = priorSpendings
             var finalPriorDraws = priorDraws
-            
-            if (current.monthlySalary > 0.0 && salary != current.monthlySalary && startDate == current.startWorkDate) {
+
+            if (resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
+                current.monthlySalary > 0.0 && resolvedSalary != current.monthlySalary && startDate == current.startWorkDate
+            ) {
                 val txList = repository.getAllTransactionsDirect()
                 val oldMetrics = calculateSalaryMetrics(current, txList)
                 // Lock in net balance under old rate into opening balance & create settlement transaction
                 finalOpeningBalance = oldMetrics.netBalance
                 finalStartDate = System.currentTimeMillis()
-                
+
                 val settlementTx = Transaction(
                     type = "SETTLEMENT",
                     amount = oldMetrics.netBalance,
                     timestamp = finalStartDate,
-                    voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${salary.toInt()} (الراتب السابق: ${current.monthlySalary.toInt()})"
+                    voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${resolvedSalary.toInt()} (الراتب السابق: ${current.monthlySalary.toInt()})"
                 )
                 repository.insertTransaction(settlementTx)
-                
+
                 finalPriorAbsences = 0
                 finalPriorSpendings = 0.0
                 finalPriorDraws = 0.0
             }
 
             val updated = current.copy(
-                monthlySalary = salary,
+                monthlySalary = resolvedSalary,
                 startWorkDate = finalStartDate,
                 currency = currency,
                 standardSpendingAmount = standardSpending,
@@ -1216,25 +1295,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 isSpendingDeductedFromSalary = isSpendingDeductedFromSalary,
                 isWorkPaused = isWorkPaused,
                 themeMode = themeMode,
-                appLanguage = appLanguage
+                appLanguage = appLanguage,
+                workMode = resolvedWorkMode
             )
             repository.insertOrUpdateSalarySettings(updated)
 
-            val calMidnight = Calendar.getInstance().apply {
-                timeInMillis = finalStartDate
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            repository.insertSalaryHistory(
-                SalaryHistory(
-                    monthlySalary = salary,
-                    dailyRate = salary / 30.0,
-                    effectiveStartDate = calMidnight.timeInMillis,
-                    note = "تحديث إعدادات الراتب"
+            if (resolvedWorkMode != "PIECE") {
+                val calMidnight = Calendar.getInstance().apply {
+                    timeInMillis = finalStartDate
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                repository.insertSalaryHistory(
+                    SalaryHistory(
+                        monthlySalary = resolvedSalary,
+                        dailyRate = resolvedSalary / 30.0,
+                        effectiveStartDate = calMidnight.timeInMillis,
+                        note = "تحديث إعدادات الراتب"
+                    )
                 )
-            )
+            }
 
             // Ensure initial OPENING_BALANCE transaction is recorded if non-zero and no prior settlement/opening exists
             val existingTx = repository.getAllTransactionsDirect()
@@ -1253,7 +1335,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (employeeName.isNotBlank()) {
                 loginUser(employeeName)
             }
-            
+
             // Re-schedule or cancel alarm based on settings change
             if (dailyReminderEnabled) {
                 ReminderHelper.scheduleDailyReminder(
@@ -1264,8 +1346,73 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 ReminderHelper.cancelDailyReminder(getApplication())
             }
-            
-            speakOutText("تم تحديث إعدادات الراتب والتنبيه الصوتي اليومي بنجاح")
+
+            speakOutText("تم تحديث الإعدادات والتنبيه الصوتي اليومي بنجاح")
+        }
+    }
+
+    // Piece Types & Piece Work Operations
+    fun addPieceType(name: String, unitPrice: Double) {
+        val trimmedName = name.trim()
+        if (trimmedName.isBlank() || unitPrice <= 0.0) return
+        viewModelScope.launch {
+            repository.insertPieceType(PieceType(name = trimmedName, unitPrice = unitPrice))
+            _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
+            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
+        }
+    }
+
+    fun updatePieceType(pieceType: PieceType) {
+        if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
+        viewModelScope.launch {
+            repository.updatePieceType(pieceType.copy(name = pieceType.name.trim()))
+            _userNotice.tryEmit("✏️ تم تحديث سعر القطعة: ${pieceType.name}")
+        }
+    }
+
+    fun deletePieceType(id: Int) {
+        viewModelScope.launch {
+            repository.deletePieceTypeById(id)
+            _userNotice.tryEmit("🗑️ تم حذف صنف القطعة")
+        }
+    }
+
+    fun addPieceWorkTransaction(
+        pieceType: PieceType,
+        quantity: Double,
+        note: String? = null,
+        customTimestamp: Long? = null
+    ) {
+        if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
+        viewModelScope.launch {
+            val totalAmount = quantity * pieceType.unitPrice
+            val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
+            val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${pieceType.unitPrice.toInt()} للقطعة)"
+            val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
+            val tx = Transaction(
+                type = "PIECE_WORK",
+                amount = totalAmount,
+                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                voiceText = finalNote,
+                pieceName = pieceType.name,
+                pieceQuantity = quantity,
+                pieceUnitPrice = pieceType.unitPrice
+            )
+            repository.insertTransaction(tx)
+
+            val currentSettings = repository.getSalarySettingsDirect()
+            if (currentSettings != null) {
+                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, null, tx)
+                if (adjusted != currentSettings) {
+                    repository.insertOrUpdateSalarySettings(adjusted)
+                }
+            }
+
+            val cur = settings.value?.currency ?: "ريال يمني"
+            val amountInWords = ArabicNumbersToWords.convert(totalAmount.toInt())
+            val announceText = "تم تسجيل إنتاج $qtyDisplay ${pieceType.name} بمبلغ $amountInWords $cur"
+            _userNotice.tryEmit("✅ $announceText")
+            speakOutText(announceText)
         }
     }
 
@@ -1400,13 +1547,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             ""
         }
         
-        val absenceCountText = if (m.absenceCount % 1.0 == 0.0) {
-            ArabicNumbersToWords.convert(m.absenceCount.toInt()) + " أيام"
+        val text = if (s.workMode == "PIECE") {
+            val piecesWords = ArabicNumbersToWords.convert(m.totalPiecesProduced.toInt())
+            "$balanceSpeech. ${openingStr}ومستحقاتك من الشغل بالقطعة حتى اليوم هي $earnedStr $cur بإجمالي $piecesWords قطعة. وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur."
         } else {
-            String.format(Locale.US, "%.1f", m.absenceCount) + " أيام"
+            val absenceCountText = if (m.absenceCount % 1.0 == 0.0) {
+                ArabicNumbersToWords.convert(m.absenceCount.toInt()) + " أيام"
+            } else {
+                String.format(Locale.US, "%.1f", m.absenceCount) + " أيام"
+            }
+            "$balanceSpeech. ${openingStr}وراتبك المستحق حتى اليوم هو $earnedStr $cur. وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur. وغبت $absenceCountText."
         }
-        
-        val text = "$balanceSpeech. ${openingStr}وراتبك المستحق حتى اليوم هو $earnedStr $cur. وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur. وغبت $absenceCountText."
         speakOutText(text)
     }
 
@@ -1486,6 +1637,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val user = activeUser.value
             sharedPrefs.edit().remove("deleted_spending_dates_${user ?: "default"}").apply()
             repository.deleteAllTransactions()
+            repository.deleteAllPieceTypes()
             repository.insertOrUpdateSalarySettings(SalarySettings())
             speakOutText("تم تصفير جميع البيانات والبدء من جديد")
         }
@@ -1497,15 +1649,43 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val cur = s.currency
         val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
         val startDateStr = sdf.format(Date(s.startWorkDate))
-        
+
         val actualWorkedDays = m.workedDays
         val avgSpendingPerDay = if (actualWorkedDays > 0) m.totalSpendings / actualWorkedDays else 0.0
         val avgDrawsPerDay = if (actualWorkedDays > 0) m.totalDraws / actualWorkedDays else 0.0
         val dailySalaryRate = m.dailyRate
         val employeeName = if (s.employeeName.isBlank()) "حسام الحطامي" else s.employeeName
-        
+
         val openingBalanceLine = if (s.openingBalance != 0.0) "\n            💰 رصيد افتتاحي (حساب سابق): ${s.openingBalance.toInt()} $cur" else ""
-        
+
+        if (s.workMode == "PIECE") {
+            val totalPiecesStr = if (m.totalPiecesProduced % 1.0 == 0.0) m.totalPiecesProduced.toInt().toString() else String.format(Locale.US, "%.1f", m.totalPiecesProduced)
+            return """
+            📊 *تقرير الحساب المالي (نظام القطعة) للموظف: $employeeName* 📊
+            
+            📅 تاريخ بدء العمل: $startDateStr
+            ✂️ نظام الحساب: بالقطعة (حسب الإنتاج)
+            💰 مستحقات الإنتاج حتى اليوم: ${m.earnedSalary.toInt()} $cur$openingBalanceLine
+            🧵 إجمالي القطع المنتجة: $totalPiecesStr قطعة
+            🛠️ أيام الإنتاج المسجلة: ${actualWorkedDays.toInt()} أيام
+            
+            ------------------------
+            💸 *التفاصيل المالية:*
+            🍔 إجمالي المصروفات اليومية: ${m.totalSpendings.toInt()} $cur
+            💸 إجمالي السحبيات (سلفيات): ${m.totalDraws.toInt()} $cur
+            
+            ========================
+            ${when {
+                m.netBalance > 0.001 -> "💵 *المبلغ المتبقي الصافي له: ${m.netBalance.toInt()} $cur*"
+                m.netBalance < -0.001 -> "⚠️ *المبلغ المطلوب سداده عليه (سلف ومسحوبات فائضة): ${Math.abs(m.netBalance.toInt())} $cur*"
+                else -> "⚖️ *الحساب مصفر ومتطابق تماماً (0 $cur)*"
+            }}
+            ========================
+            
+            تم التصدير بواسطة تطبيق حساب العامل الذكي 📱
+        """.trimIndent()
+        }
+
         return """
             📊 *تقرير الحساب المالي للموظف: $employeeName* 📊
             
@@ -1765,6 +1945,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val s = repository.getSalarySettingsDirect() ?: SalarySettings()
         val txs = repository.getAllTransactionsDirect()
+        val pieceTypes = repository.getAllPieceTypesDirect()
 
         val settingsObj = JSONObject().apply {
             put("id", s.id)
@@ -1789,6 +1970,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             put("isSpendingDeductedFromSalary", s.isSpendingDeductedFromSalary)
             put("themeMode", s.themeMode)
             put("appLanguage", s.appLanguage)
+            put("workMode", s.workMode)
         }
 
         val txArray = JSONArray()
@@ -1800,16 +1982,31 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 put("timestamp", tx.timestamp)
                 put("voiceNotePath", tx.voiceNotePath ?: "")
                 put("voiceText", tx.voiceText ?: "")
+                put("pieceName", tx.pieceName ?: "")
+                put("pieceQuantity", tx.pieceQuantity)
+                put("pieceUnitPrice", tx.pieceUnitPrice)
             }
             txArray.put(obj)
         }
 
+        val pieceArray = JSONArray()
+        for (p in pieceTypes) {
+            val pObj = JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("unitPrice", p.unitPrice)
+                put("createdAt", p.createdAt)
+            }
+            pieceArray.put(pObj)
+        }
+
         val root = JSONObject().apply {
-            put("version", 1)
+            put("version", 2)
             put("appName", "SmartWorkerAccount")
             put("exportDate", System.currentTimeMillis())
             put("settings", settingsObj)
             put("transactions", txArray)
+            put("pieceTypes", pieceArray)
         }
 
         root.toString(2)
@@ -1864,7 +2061,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                     isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
                     themeMode = sObj.optString("themeMode", "DARK"),
-                    appLanguage = sObj.optString("appLanguage", "ar")
+                    appLanguage = sObj.optString("appLanguage", "ar"),
+                    workMode = sObj.optString("workMode", "MONTHLY")
                 )
                 targetRepo.insertOrUpdateSalarySettings(restoredSettings)
 
@@ -1875,15 +2073,39 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         val obj = txArray.getJSONObject(i)
                         val vNote = obj.optString("voiceNotePath", obj.optString("audioNotePath", ""))
                         val vText = obj.optString("voiceText", obj.optString("note", ""))
+                        val pName = obj.optString("pieceName", "")
                         val tx = Transaction(
                             id = 0,
                             type = obj.optString("type", "SPENDING"),
                             amount = obj.optDouble("amount", 0.0),
                             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
                             voiceNotePath = if (vNote.isBlank()) null else vNote,
-                            voiceText = if (vText.isBlank()) null else vText
+                            voiceText = if (vText.isBlank()) null else vText,
+                            pieceName = if (pName.isBlank()) null else pName,
+                            pieceQuantity = obj.optDouble("pieceQuantity", 0.0),
+                            pieceUnitPrice = obj.optDouble("pieceUnitPrice", 0.0)
                         )
                         targetRepo.insertTransaction(tx)
+                    }
+                }
+
+                if (root.has("pieceTypes")) {
+                    val pieceArray = root.getJSONArray("pieceTypes")
+                    targetRepo.deleteAllPieceTypes()
+                    for (i in 0 until pieceArray.length()) {
+                        val pObj = pieceArray.getJSONObject(i)
+                        val pName = pObj.optString("name", "").trim()
+                        val pPrice = pObj.optDouble("unitPrice", 0.0)
+                        if (pName.isNotEmpty() && pPrice > 0.0) {
+                            targetRepo.insertPieceType(
+                                PieceType(
+                                    id = 0,
+                                    name = pName,
+                                    unitPrice = pPrice,
+                                    createdAt = pObj.optLong("createdAt", System.currentTimeMillis())
+                                )
+                            )
+                        }
                     }
                 }
             }

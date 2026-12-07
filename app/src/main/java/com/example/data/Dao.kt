@@ -98,3 +98,24 @@ interface LeaveDao {
     @Query("DELETE FROM leave_records")
     suspend fun deleteAllLeaves()
 }
+
+@Dao
+interface PieceTypeDao {
+    @Query("SELECT * FROM piece_types ORDER BY createdAt ASC")
+    fun getAllPieceTypes(): Flow<List<PieceType>>
+
+    @Query("SELECT * FROM piece_types ORDER BY createdAt ASC")
+    suspend fun getAllPieceTypesDirect(): List<PieceType>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPieceType(pieceType: PieceType)
+
+    @Update
+    suspend fun updatePieceType(pieceType: PieceType)
+
+    @Query("DELETE FROM piece_types WHERE id = :id")
+    suspend fun deletePieceTypeById(id: Int)
+
+    @Query("DELETE FROM piece_types")
+    suspend fun deleteAllPieceTypes()
+}
