@@ -8,8 +8,13 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** Local-first sync coordinator. Events are durably queued locally and can be dispatched later. */
+sealed interface SyncRunResult {
+    data class Success(val syncedEventsCount: Int, val pendingEventsCount: Int = 0) : SyncRunResult
+    data class DeferredConfigMissing(val message: String) : SyncRunResult
+    data class RetryLater(val message: String = "retry") : SyncRunResult
+}
+
 object SyncManager {
-    data class SyncResult(val syncedEventsCount: Int, val pendingEventsCount: Int)
 
     private fun db(context: Context) = SyncDatabase.getInstance(context)
 
@@ -45,12 +50,12 @@ object SyncManager {
     fun observeAccount(context: Context): Flow<LocalAccountEntity?> = db(context).syncDao().observeAccount()
     fun observePendingCount(context: Context): Flow<Int> = db(context).syncDao().observePendingCount()
 
-    suspend fun syncNow(context: Context): SyncResult {
+    suspend fun syncNow(context: Context): SyncRunResult {
         ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         val pending = dao.getPendingCountDirect()
         // Network dispatch is deliberately deferred until the authenticated server endpoint is configured.
-        return SyncResult(syncedEventsCount = 0, pendingEventsCount = pending)
+        return SyncRunResult.Success(syncedEventsCount = 0, pendingEventsCount = pending)
     }
 
     suspend fun updateProfileIdentity(context: Context, displayName: String, contactInfo: String) {

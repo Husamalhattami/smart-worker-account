@@ -25,7 +25,7 @@ import com.example.sync.LocalAccountEntity
 import com.example.sync.SyncManager
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.LossRed
+import com.example.ui.theme.CrimsonRed
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +51,7 @@ fun AccountSyncDialog(
         AccountStatus.ACTIVE -> EmeraldGreen
         AccountStatus.TRIAL -> EarnedBlue
         AccountStatus.EXPIRED -> Color(0xFFF59E0B)
-        AccountStatus.SUSPENDED -> LossRed
+        AccountStatus.SUSPENDED -> CrimsonRed
         else -> EmeraldGreen
     }
 
