@@ -6,7 +6,7 @@ on:
     branches: [ main ]
 
 permissions:
-  contents: read
+  contents: write
 
 defaults:
   run:
@@ -51,3 +51,12 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish direct APK download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.3.1-build.${{ github.run_number }}
+          name: Smart Worker Account v1.3.1 build ${{ github.run_number }}
+          body: Automated debug APK built from commit ${{ github.sha }}.
+          prerelease: true
+          files: app/build/outputs/apk/debug/*.apk
