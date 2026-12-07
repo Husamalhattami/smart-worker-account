@@ -84,6 +84,7 @@ import com.example.util.AdMobManager
 import com.example.util.AdMobBanner
 import com.example.util.LanguageStrings
 import com.example.util.PdfPrintHelper
+import com.example.viewmodel.PieceProductionSummary
 import com.example.viewmodel.SalaryMetrics
 import com.example.viewmodel.SalaryViewModel
 import com.example.viewmodel.AppSecurityState
@@ -699,6 +700,17 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 text = "أضف أسماء القطع وأسعارها للبدء في تسجيل الإنتاج وحساب المستحقات مباشرة.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textSub
+                            )
+                        } else if (metricsState.pieceTypeSummaries.isNotEmpty()) {
+                            val quickSummaryText = metricsState.pieceTypeSummaries.joinToString(" • ") { item ->
+                                val qStr = if (item.totalQuantity % 1.0 == 0.0) item.totalQuantity.toInt().toString() else String.format(Locale.US, "%.1f", item.totalQuantity)
+                                "${item.pieceName}: $qStr قطعة"
+                            }
+                            Text(
+                                text = "📦 ملخص الإنتاج: $quickSummaryText",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LocalAppColors.current.text
                             )
                         }
                         Row(
@@ -1959,12 +1971,105 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             ) {
                 StatCard(
                     title = "إيداعات ودفعات للحساب",
-                    value = "+${metrics.totalDeposits.toInt()}",
+                    value = "+${String.format(Locale.US, "%,d", metrics.totalDeposits.toInt())}",
                     unit = currency,
                     color = DepositBlue,
                     icon = Icons.Default.Paid,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        if (metrics.workMode == "PIECE" && metrics.pieceTypeSummaries.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("piece_type_breakdown_card"),
+                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val totalPiecesFormatted = if (metrics.totalPiecesProduced % 1.0 == 0.0) {
+                            metrics.totalPiecesProduced.toInt().toString()
+                        } else {
+                            String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
+                        }
+                        Text(
+                            text = "🧵 تقرير الإنتاج حسب نوع القطعة",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                        Surface(
+                            color = EmeraldGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "$totalPiecesFormatted قطعة",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGreen,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f))
+
+                    metrics.pieceTypeSummaries.forEach { item: PieceProductionSummary ->
+                        val qtyStr = if (item.totalQuantity % 1.0 == 0.0) {
+                            item.totalQuantity.toInt().toString()
+                        } else {
+                            String.format(Locale.US, "%.1f", item.totalQuantity)
+                        }
+                        val priceStr = if (item.unitPrice > 0.0) "${String.format(Locale.US, "%,d", item.unitPrice.toInt())} $currency" else "-"
+                        val earnedStr = "+${String.format(Locale.US, "%,d", item.totalEarned.toInt())} $currency"
+                        Surface(
+                            color = LocalAppColors.current.bg,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, LocalAppColors.current.border.copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.pieceName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = "الكمية: $qtyStr قطعة × السعر: $priceStr",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LocalAppColors.current.textSub
+                                    )
+                                }
+                                Text(
+                                    text = earnedStr,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldGreen
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -3645,7 +3750,7 @@ fun PdfOptionsDialog(
     var showEndDatePicker by remember { mutableStateOf(false) }
 
     var showTotalSummary by remember { mutableStateOf(true) }
-    var balanceDisplayMode by remember { mutableStateOf("AFTER_EACH_TX") } // "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
+    var balanceDisplayMode by remember { mutableStateOf("SUMMARY_ONLY") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
     var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
 
     Dialog(onDismissRequest = onDismiss) {
@@ -3830,72 +3935,64 @@ fun PdfOptionsDialog(
                     }
                 }
 
-                // 3. Balance Display Mode
+                // 3. Balance Display Mode & Summary Format
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
 
                 Text(
-                    text = "3. طريقة إظهار وحساب الرصيد المتبقي:",
+                    text = "3. صيغة الكشف وطريقة إظهار الرصيد المتبقي:",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = LocalAppColors.current.text
+                )
+
+                val balanceModes = listOf(
+                    "SUMMARY_ONLY" to "📊 كشف إجمالي مختصر (ملخص الإجماليات والشهور فقط)",
+                    "AFTER_EACH_TX" to "رصيد متتابع بعد كل عملية في الجدول",
+                    "END_OF_MONTH" to "تجميع وإقفال ملخص بنهاية كل شهر",
+                    "END_OF_REPORT" to "إظهار صافي الرصيد في أسفل التقرير فقط"
                 )
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { balanceDisplayMode = "AFTER_EACH_TX" }
-                    ) {
-                        RadioButton(
-                            selected = balanceDisplayMode == "AFTER_EACH_TX",
-                            onClick = { balanceDisplayMode = "AFTER_EACH_TX" },
-                            colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreen)
-                        )
-                        Text(
-                            text = "رصيد متتابع بعد كل عملية في الجدول",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalAppColors.current.text
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { balanceDisplayMode = "END_OF_MONTH" }
-                    ) {
-                        RadioButton(
-                            selected = balanceDisplayMode == "END_OF_MONTH",
-                            onClick = { balanceDisplayMode = "END_OF_MONTH" },
-                            colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreen)
-                        )
-                        Text(
-                            text = "تجميع وإقفال ملخص بنهاية كل شهر",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalAppColors.current.text
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { balanceDisplayMode = "END_OF_REPORT" }
+                    balanceModes.forEach { (modeKey, modeLabel) ->
+                        val isModeSelected = balanceDisplayMode == modeKey
+                        Surface(
+                            onClick = { balanceDisplayMode = modeKey },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("pdf_balance_mode_${modeKey.lowercase()}"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isModeSelected) EmeraldGreen.copy(alpha = 0.12f) else Color.Transparent,
+                            border = BorderStroke(
+                                width = if (isModeSelected) 1.5.dp else 0.5.dp,
+                                color = if (isModeSelected) EmeraldGreen else LocalAppColors.current.border.copy(alpha = 0.5f)
+                            )
                         ) {
-                        RadioButton(
-                            selected = balanceDisplayMode == "END_OF_REPORT",
-                            onClick = { balanceDisplayMode = "END_OF_REPORT" },
-                            colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreen)
-                        )
-                        Text(
-                            text = "إظهار صافي الرصيد في أسفل التقرير فقط",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalAppColors.current.text
-                        )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                RadioButton(
+                                    selected = isModeSelected,
+                                    onClick = { balanceDisplayMode = modeKey },
+                                    colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreen)
+                                )
+                                Text(
+                                    text = modeLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isModeSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isModeSelected) EmeraldGreen else LocalAppColors.current.text,
+                                    modifier = Modifier.weight(1f),
+                                    textAlign = TextAlign.End
+                                )
+                            }
+                        }
                     }
                 }
 

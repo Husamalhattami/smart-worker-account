@@ -19,6 +19,13 @@ import java.util.*
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class PieceProductionSummary(
+    val pieceName: String,
+    val totalQuantity: Double,
+    val unitPrice: Double,
+    val totalEarned: Double
+)
+
 data class SalaryMetrics(
     val daysInMonth: Int = 30,
     val dailyRate: Double = 100.0,
@@ -32,7 +39,8 @@ data class SalaryMetrics(
     val netBalance: Double = 0.0,
     val openingBalance: Double = 0.0,
     val totalPiecesProduced: Double = 0.0,
-    val workMode: String = "MONTHLY"
+    val workMode: String = "MONTHLY",
+    val pieceTypeSummaries: List<PieceProductionSummary> = emptyList()
 )
 
 data class AppSecurityState(
@@ -48,7 +56,17 @@ data class WorkerBalanceItem(
     val startWorkDate: Long,
     val netBalance: Double,
     val statusText: String,
-    val workMode: String = "MONTHLY"
+    val workMode: String = "MONTHLY",
+    val totalEarned: Double = 0.0,
+    val totalDeductions: Double = 0.0,
+    val totalPieces: Double = 0.0
+)
+
+private data class WorkerBalanceBreakdown(
+    val netBalance: Double,
+    val totalEarned: Double,
+    val totalDeductions: Double,
+    val totalPieces: Double
 )
 
 data class UpdateInfo(
@@ -509,7 +527,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val histories = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect()
                 val leaves = uDb.leaveDao().getAllLeavesDirect()
 
-                val balance = calculateWorkerBalanceAtCutoff(uSettings, txList, histories, leaves, effectiveCutoff)
+                val breakdown = calculateWorkerBalanceBreakdownAtCutoff(uSettings, txList, histories, leaves, effectiveCutoff)
+                val balance = breakdown.netBalance
 
                 val curr = if (uSettings.currency.isBlank()) "ريال" else uSettings.currency
                 val status = when {
@@ -525,7 +544,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         startWorkDate = uSettings.startWorkDate,
                         netBalance = balance,
                         statusText = status,
-                        workMode = uSettings.workMode
+                        workMode = uSettings.workMode,
+                        totalEarned = breakdown.totalEarned,
+                        totalDeductions = breakdown.totalDeductions,
+                        totalPieces = breakdown.totalPieces
                     )
                 )
             } catch (e: Exception) {
@@ -541,7 +563,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
         cutoffDateMs: Long
-    ): Double {
+    ): Double = calculateWorkerBalanceBreakdownAtCutoff(settings, txList, salaryHistories, leaves, cutoffDateMs).netBalance
+
+    private fun calculateWorkerBalanceBreakdownAtCutoff(
+        settings: SalarySettings,
+        txList: List<Transaction>,
+        salaryHistories: List<SalaryHistory>,
+        leaves: List<LeaveRecord> = emptyList(),
+        cutoffDateMs: Long
+    ): WorkerBalanceBreakdown {
         val calCutoffMidnight = Calendar.getInstance().apply {
             timeInMillis = cutoffDateMs
             set(Calendar.HOUR_OF_DAY, 0)
@@ -587,7 +617,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (baseStartMs > cutoffEndOfDayMs) {
-            return baseOpening
+            return WorkerBalanceBreakdown(
+                netBalance = baseOpening,
+                totalEarned = if (baseOpening > 0) baseOpening else 0.0,
+                totalDeductions = if (baseOpening < 0) Math.abs(baseOpening) else 0.0,
+                totalPieces = 0.0
+            )
         }
 
         val effectiveWorkStop = settings.stopWorkDate?.let { stopMs ->
@@ -614,10 +649,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         var totalEarned = 0.0
+        var totalPieces = 0.0
         var absenceDeduction = 0.0
 
         if (settings.workMode == "PIECE") {
-            totalEarned = activeTxs.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+            val pieceTxs = activeTxs.filter { it.type == "PIECE_WORK" }
+            totalEarned = pieceTxs.sumOf { it.amount }
+            totalPieces = pieceTxs.sumOf { it.pieceQuantity }
         } else {
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
                 val dayMs = calcCal.timeInMillis
@@ -670,11 +708,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val totalDeposits = activeTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
 
         val earnedSalary = maxOf(0.0, totalEarned - absenceDeduction)
-        return if (settings.isSpendingDeductedFromSalary) {
-            baseOpening + earnedSalary + totalDeposits - totalSpendings - totalDraws
-        } else {
-            baseOpening + earnedSalary + totalDeposits - totalDraws
-        }
+        val effectiveSpendings = if (settings.isSpendingDeductedFromSalary) totalSpendings else 0.0
+        val netBalance = baseOpening + earnedSalary + totalDeposits - effectiveSpendings - totalDraws
+        val totalCreditSide = totalEarned + totalDeposits + (if (baseOpening > 0) baseOpening else 0.0)
+        val effectiveAbsenceDed = minOf(absenceDeduction, totalEarned)
+        val totalDebitSide = effectiveSpendings + totalDraws + effectiveAbsenceDed + (if (baseOpening < 0) Math.abs(baseOpening) else 0.0)
+        return WorkerBalanceBreakdown(
+            netBalance = netBalance,
+            totalEarned = totalCreditSide,
+            totalDeductions = totalDebitSide,
+            totalPieces = totalPieces
+        )
     }
 
     private fun calculateSalaryMetrics(
@@ -789,6 +833,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             earnedSalary + settings.openingBalance + totalDeposits - totalDraws
         }
 
+        val pieceTypeSummaries = if (isPieceMode && pieceWorkTxs.isNotEmpty()) {
+            pieceWorkTxs.groupBy { it.pieceName?.takeIf { n -> n.isNotBlank() } ?: "بالقطعة" }
+                .map { (name, items) ->
+                    PieceProductionSummary(
+                        pieceName = name,
+                        totalQuantity = items.sumOf { it.pieceQuantity },
+                        unitPrice = items.lastOrNull()?.pieceUnitPrice ?: 0.0,
+                        totalEarned = items.sumOf { it.amount }
+                    )
+                }
+        } else {
+            emptyList()
+        }
+
         return SalaryMetrics(
             daysInMonth = 30,
             dailyRate = currentDailyRate,
@@ -802,7 +860,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             netBalance = netBalance,
             openingBalance = settings.openingBalance,
             totalPiecesProduced = totalPiecesProduced,
-            workMode = settings.workMode
+            workMode = settings.workMode,
+            pieceTypeSummaries = pieceTypeSummaries
         )
     }
 

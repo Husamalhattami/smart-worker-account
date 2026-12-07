@@ -88,7 +88,7 @@ object LeaveUtils {
     }
 
     fun formatLeaveDate(timestamp: Long): String {
-        val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+        val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         return sdf.format(Date(timestamp))
     }
 
