@@ -304,12 +304,6 @@ BEGIN
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
 
-    PERFORM set_config('app.trusted_rpc', 'on', true);
-
-    PERFORM set_config('app.trusted_rpc', 'on', true);
-
-    PERFORM set_config('app.trusted_rpc', 'on', true);
-
     IF p_device_id IS NULL OR length(trim(p_device_id)) = 0 THEN
         RAISE EXCEPTION 'device_id is required';
     END IF;

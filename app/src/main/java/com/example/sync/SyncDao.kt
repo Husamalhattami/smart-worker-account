@@ -64,4 +64,35 @@ interface SyncDao {
 
     @Query("DELETE FROM sync_queue WHERE status = 'SYNCED' AND syncedAt IS NOT NULL AND syncedAt < :olderThanMs")
     suspend fun pruneOldSyncedItems(olderThanMs: Long)
+
+    // --- Cached Subscription Plans & Payments ---
+    @Query("SELECT * FROM cached_subscription_plans ORDER BY price ASC")
+    fun observePlans(): Flow<List<CachedPlanEntity>>
+
+    @Query("SELECT * FROM cached_subscription_plans ORDER BY price ASC")
+    suspend fun getPlansDirect(): List<CachedPlanEntity>
+
+    @Query("DELETE FROM cached_subscription_plans")
+    suspend fun clearPlans()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlans(plans: List<CachedPlanEntity>)
+
+    @Query("SELECT * FROM cached_payments ORDER BY createdAt DESC")
+    fun observePayments(): Flow<List<CachedPaymentEntity>>
+
+    @Query("SELECT * FROM cached_payments ORDER BY createdAt DESC")
+    suspend fun getPaymentsDirect(): List<CachedPaymentEntity>
+
+    @Query("DELETE FROM cached_payments WHERE isSyncedToServer = 1")
+    suspend fun clearSyncedPayments()
+
+    @Query("DELETE FROM cached_payments WHERE clientUuid = :clientUuid AND isSyncedToServer = 0")
+    suspend fun deleteUnsyncedByClientUuid(clientUuid: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPayment(payment: CachedPaymentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPayments(payments: List<CachedPaymentEntity>)
 }

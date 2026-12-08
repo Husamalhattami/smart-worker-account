@@ -8,13 +8,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -23,9 +26,10 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.sync.AccountStatus
 import com.example.sync.LocalAccountEntity
 import com.example.sync.SyncManager
+import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.CrimsonRed
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,29 +41,39 @@ fun AccountSyncDialog(
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
+    onOpenAuth: () -> Unit = {},
+    onOpenPlans: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(account)
-    val remainingDays = SyncManager.remainingTrialOrAccessDays(account)
+    val context = LocalContext.current
+    val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(context, account)
+    val remainingDays = SyncManager.remainingTrialOrAccessDays(context, account)
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
     var displayNameInput by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
-    var contactInput by remember(account?.contactInfo) { mutableStateOf(account?.contactInfo.orEmpty()) }
+    var contactInput by remember(account?.contactInfo, account?.email, account?.phone) {
+        mutableStateOf(
+            account?.contactInfo?.ifBlank { account.email.ifBlank { account.phone } }.orEmpty()
+        )
+    }
 
     val statusColor = when (effectiveStatus) {
         AccountStatus.ACTIVE -> EmeraldGreen
         AccountStatus.TRIAL -> EarnedBlue
-        AccountStatus.EXPIRED -> Color(0xFFF59E0B)
-        AccountStatus.SUSPENDED -> CrimsonRed
+        AccountStatus.GRACE_PERIOD, AccountStatus.PENDING_PAYMENT -> AmberOrange
+        AccountStatus.EXPIRED, AccountStatus.SUSPENDED, AccountStatus.BLOCKED -> CrimsonRed
         else -> EmeraldGreen
     }
 
     val statusArabic = when (effectiveStatus) {
-        AccountStatus.ACTIVE -> "مفعّل (نشط)"
+        AccountStatus.ACTIVE -> "مفعّل ($remainingDays يوم متبقي)"
         AccountStatus.TRIAL -> "فترة مجانية ($remainingDays يوم متبقي)"
+        AccountStatus.GRACE_PERIOD -> "فترة سماح ($remainingDays يوم متبقي)"
+        AccountStatus.PENDING_PAYMENT -> "بانتظار تأكيد الدفع"
         AccountStatus.EXPIRED -> "منتهي الصلاحية"
         AccountStatus.SUSPENDED -> "موقوف مؤقتاً"
+        AccountStatus.BLOCKED -> "محظور"
         else -> effectiveStatus
     }
 
@@ -106,7 +120,13 @@ fun AccountSyncDialog(
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = if (account?.accountLinked == true) "مرتبط بالسحابة (يعمل دون إنترنت)" else "حساب محلي بانتظار أول اتصال",
+                                text = if (account?.isAuthenticatedUser == true) {
+                                    "حساب مركزي موثق (متزامن)"
+                                } else if (account?.accountLinked == true) {
+                                    "مرتبط بالسحابة (يعمل دون إنترنت)"
+                                } else {
+                                    "حساب محلي بانتظار أول اتصال"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textMuted
                             )
@@ -141,6 +161,19 @@ fun AccountSyncDialog(
                             )
                         }
                         if (account != null) {
+                            if (account.trialOperationsLimit > 0 && effectiveStatus == AccountStatus.TRIAL) {
+                                val used = account.trialOperationsUsed.coerceAtMost(account.trialOperationsLimit)
+                                Text(
+                                    text = "استهلاك العمليات التجريبية: $used من ${account.trialOperationsLimit}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.text
+                                )
+                                LinearProgressIndicator(
+                                    progress = { used.toFloat() / account.trialOperationsLimit.toFloat().coerceAtLeast(1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = statusColor
+                                )
+                            }
                             Text(
                                 text = "تاريخ بدء التجربة: ${dayFmt.format(Date(account.trialStartedAt))}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -154,7 +187,7 @@ fun AccountSyncDialog(
                             Text(
                                 text = "العمليات بالانتظار (sync_queue): $pendingCount عملية",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (pendingCount > 0) Color(0xFFF59E0B) else EmeraldGreen,
+                                color = if (pendingCount > 0) AmberOrange else EmeraldGreen,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
@@ -173,6 +206,36 @@ fun AccountSyncDialog(
                                 color = LocalAppColors.current.textMuted
                             )
                         }
+                    }
+                }
+
+                // Auth & Subscription Navigation Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenAuth,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_auth_from_sync_button")
+                    ) {
+                        Icon(Icons.Default.LockPerson, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("الحساب / استعادة")
+                    }
+
+                    FilledTonalButton(
+                        onClick = onOpenPlans,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_plans_from_sync_button")
+                    ) {
+                        Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("الباقات والاشتراك")
                     }
                 }
 

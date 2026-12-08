@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.salarycompanion.arifi"
     minSdk = 24
     targetSdk = 35
-    versionCode = 131
-    versionName = "1.3.1"
+    versionCode = 132
+    versionName = "1.3.2"
     buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

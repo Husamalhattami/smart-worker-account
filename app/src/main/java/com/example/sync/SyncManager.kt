@@ -1,102 +1,1121 @@
 package com.example.sync
 
 import android.content.Context
-import com.example.data.*
+import android.os.SystemClock
+import android.util.Log
 import com.example.BuildConfig
+import com.example.data.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.math.min
 
-/** Local-first sync coordinator. Events are durably queued locally and can be dispatched later. */
 sealed interface SyncRunResult {
     data class Success(val syncedEventsCount: Int, val pendingEventsCount: Int = 0) : SyncRunResult
     data class DeferredConfigMissing(val message: String) : SyncRunResult
     data class RetryLater(val message: String = "retry") : SyncRunResult
 }
 
+sealed interface AuthActionResult {
+    data class Success(val account: LocalAccountEntity, val recoveredWorkersCount: Int = 0) : AuthActionResult
+    data class Error(val message: String) : AuthActionResult
+}
+
+data class ManualPaymentSubmission(
+    val payment: CachedPaymentEntity,
+    val whatsAppUrl: String,
+    val queuedOffline: Boolean
+)
+
 object SyncManager {
+    private const val TAG = "SyncManager"
+    const val DEFAULT_TRIAL_DAYS = 30L
+    const val DEFAULT_TRIAL_OPS_LIMIT = 150
+    const val DEFAULT_GRACE_DAYS = 3
+    const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
+    const val DEFAULT_TRANSFER_INSTRUCTIONS =
+        "التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن."
+    private const val ONE_DAY_MS = 86_400_000L
+    private const val PREF_TIME_GUARD = "sync_time_guard_prefs"
+    private const val KEY_LAST_MONOTONIC_WALL_MS = "last_monotonic_wall_ms"
+    private const val KEY_LAST_MONOTONIC_ELAPSED_MS = "last_monotonic_elapsed_ms"
+
+    private val initMutex = Mutex()
+    private val syncMutex = Mutex()
+
+    @Volatile
+    private var transport: SupabaseTransport = SupabaseClient
+
+    @Volatile
+    private var wallClockProvider: () -> Long = { System.currentTimeMillis() }
+
+    @Volatile
+    private var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
+
+    internal fun setTestHooks(
+        testTransport: SupabaseTransport? = null,
+        wallClock: (() -> Long)? = null,
+        elapsedClock: (() -> Long)? = null
+    ) {
+        if (testTransport != null) transport = testTransport
+        if (wallClock != null) wallClockProvider = wallClock
+        if (elapsedClock != null) elapsedRealtimeProvider = elapsedClock
+    }
+
+    internal fun resetTestHooks() {
+        transport = SupabaseClient
+        wallClockProvider = { System.currentTimeMillis() }
+        elapsedRealtimeProvider = { SystemClock.elapsedRealtime() }
+    }
 
     private fun db(context: Context) = SyncDatabase.getInstance(context)
 
-    suspend fun ensureInitializedOffline(context: Context) {
+    fun observeAccount(context: Context): Flow<LocalAccountEntity?> = db(context).syncDao().observeAccount()
+    fun observePendingCount(context: Context): Flow<Int> = db(context).syncDao().observePendingCount()
+    fun observePlans(context: Context): Flow<List<CachedPlanEntity>> = db(context).syncDao().observePlans()
+    fun observePayments(context: Context): Flow<List<CachedPaymentEntity>> = db(context).syncDao().observePayments()
+
+    suspend fun getAccountDirect(context: Context): LocalAccountEntity? = db(context).syncDao().getAccountDirect()
+
+    /**
+     * Computes a tamper-resistant timestamp:
+     * Combines last verified server time + monotonic elapsed delta, preventing users from
+     * bypassing expiration by rewinding the Android system clock offline.
+     */
+    fun currentVerifiedUtcMs(context: Context, account: LocalAccountEntity?): Long {
+        val rawWallNow = wallClockProvider()
+        val elapsedNow = elapsedRealtimeProvider()
+        val prefs = context.applicationContext.getSharedPreferences(PREF_TIME_GUARD, Context.MODE_PRIVATE)
+        val savedWall = prefs.getLong(KEY_LAST_MONOTONIC_WALL_MS, 0L)
+        val savedElapsed = prefs.getLong(KEY_LAST_MONOTONIC_ELAPSED_MS, 0L)
+
+        var bestNow = rawWallNow
+        if (savedWall > 0L && elapsedNow >= savedElapsed) {
+            val monotonicAdvanced = savedWall + (elapsedNow - savedElapsed)
+            if (monotonicAdvanced > bestNow) {
+                bestNow = monotonicAdvanced
+            }
+        }
+        if (account != null) {
+            val serverAnchor = account.lastServerVerifiedAt
+            if (serverAnchor != null && account.lastElapsedRealtimeMs > 0L && elapsedNow >= account.lastElapsedRealtimeMs) {
+                val serverMonotonic = serverAnchor + (elapsedNow - account.lastElapsedRealtimeMs)
+                if (serverMonotonic > bestNow) bestNow = serverMonotonic
+            }
+            val wallWithOffset = rawWallNow + account.serverTimeOffsetMs
+            if (wallWithOffset > bestNow) bestNow = wallWithOffset
+            if (bestNow < account.createdAt) bestNow = account.createdAt
+        }
+
+        if (bestNow > savedWall || elapsedNow < savedElapsed) {
+            prefs.edit()
+                .putLong(KEY_LAST_MONOTONIC_WALL_MS, bestNow)
+                .putLong(KEY_LAST_MONOTONIC_ELAPSED_MS, elapsedNow)
+                .apply()
+        }
+        return bestNow
+    }
+
+    suspend fun ensureInitializedOffline(context: Context): LocalAccountEntity = initMutex.withLock {
         val dao = db(context).syncDao()
-        if (dao.getAccountDirect() == null) {
-            val now = System.currentTimeMillis()
+        val existing = dao.getAccountDirect()
+        val now = currentVerifiedUtcMs(context, existing)
+        val elapsedNow = elapsedRealtimeProvider()
+        val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+
+        val account = if (existing == null) {
             val localUserId = DeviceIdentityProvider.getOrCreateLocalUserId(context)
-            dao.upsertAccount(
-                LocalAccountEntity(
-                    localUserId = localUserId,
-                    deviceId = DeviceIdentityProvider.getOrCreateDeviceId(context),
-                    trialStartedAt = now,
-                    accessUntil = now + 14L * 24 * 60 * 60 * 1000,
-                    appVersion = BuildConfig.VERSION_NAME,
-                    createdAt = now
-                )
+            val trialEnd = now + DEFAULT_TRIAL_DAYS * ONE_DAY_MS
+            val graceEnd = trialEnd + DEFAULT_GRACE_DAYS * ONE_DAY_MS
+            val created = LocalAccountEntity(
+                localUserId = localUserId,
+                deviceId = meta.deviceId,
+                accountStatus = AccountStatus.TRIAL,
+                trialStartedAt = now,
+                trialEndsAt = trialEnd,
+                accessUntil = trialEnd,
+                trialOperationsLimit = DEFAULT_TRIAL_OPS_LIMIT,
+                trialOperationsUsed = 0,
+                graceDays = DEFAULT_GRACE_DAYS,
+                graceUntil = graceEnd,
+                canWrite = true,
+                lastElapsedRealtimeMs = elapsedNow,
+                appVersion = meta.appVersion,
+                createdAt = now
             )
+            dao.upsertAccount(created)
             dao.insertInstallEvent(
                 LocalInstallEventEntity(
                     installId = UUID.randomUUID().toString(),
                     localUserId = localUserId,
-                    deviceId = DeviceIdentityProvider.getOrCreateDeviceId(context),
-                    appVersion = BuildConfig.VERSION_NAME,
-                    versionCode = BuildConfig.VERSION_CODE,
+                    deviceId = meta.deviceId,
+                    appVersion = meta.appVersion,
+                    versionCode = meta.versionCode,
                     isUpgradedInstall = false,
                     installedAt = now
                 )
             )
+            created
+        } else {
+            // Track app upgrade install events idempotently without ever resetting trial dates
+            val lastVersion = dao.getFirstInstallEvent()?.appVersion
+            if (lastVersion != null && existing.appVersion != meta.appVersion) {
+                dao.insertInstallEvent(
+                    LocalInstallEventEntity(
+                        installId = UUID.randomUUID().toString(),
+                        localUserId = existing.localUserId,
+                        deviceId = meta.deviceId,
+                        appVersion = meta.appVersion,
+                        versionCode = meta.versionCode,
+                        isUpgradedInstall = true,
+                        installedAt = now
+                    )
+                )
+                val updated = existing.copy(appVersion = meta.appVersion)
+                dao.upsertAccount(updated)
+                updated
+            } else {
+                existing
+            }
+        }
+
+        if (!account.initialBackfillDone) {
+            backfillExistingWorkersToQueue(context, dao, account)
+        }
+        account
+    }
+
+    private suspend fun backfillExistingWorkersToQueue(
+        context: Context,
+        dao: SyncDao,
+        account: LocalAccountEntity
+    ) {
+        try {
+            val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+            val users = prefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+            val active = prefs.getString("active_user", null)
+            if (!active.isNullOrBlank()) users.add(active)
+
+            val workerKeys: List<String?> = if (users.isEmpty()) listOf(null) else users.toList()
+            for (workerKey in workerKeys) {
+                val workerDb = AppDatabase.getDatabaseForUser(context, workerKey)
+                val settings = workerDb.salaryDao().getSalarySettingsDirect()
+                val normalizedKey = workerKey?.trim().orEmpty().ifBlank {
+                    settings?.employeeName?.trim().orEmpty().ifBlank { "default" }
+                }
+                if (settings != null && (settings.employeeName.isNotBlank() || workerKey != null)) {
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "WORKER",
+                        operation = "UPSERT",
+                        localKey = normalizedKey,
+                        payload = workerPayload(normalizedKey, settings),
+                        eventId = UUID.nameUUIDFromBytes("backfill_worker:$normalizedKey".toByteArray()).toString()
+                    )
+                }
+                workerDb.transactionDao().getAllTransactionsDirect().forEach { tx ->
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "TRANSACTION",
+                        operation = if (tx.isDeleted) "DELETE" else "UPSERT",
+                        localKey = normalizedKey,
+                        payload = txPayload(normalizedKey, tx),
+                        eventId = UUID.nameUUIDFromBytes("backfill_tx:${tx.clientUuid}".toByteArray()).toString()
+                    )
+                }
+                workerDb.salaryHistoryDao().getAllSalaryHistoriesDirect().forEach { h ->
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "SALARY_HISTORY",
+                        operation = if (h.isDeleted) "DELETE" else "UPSERT",
+                        localKey = normalizedKey,
+                        payload = salaryHistoryPayload(normalizedKey, h),
+                        eventId = UUID.nameUUIDFromBytes("backfill_sh:${h.clientUuid}".toByteArray()).toString()
+                    )
+                }
+                workerDb.leaveDao().getAllLeavesDirect().forEach { l ->
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "LEAVE",
+                        operation = if (l.isDeleted) "DELETE" else "UPSERT",
+                        localKey = normalizedKey,
+                        payload = leavePayload(normalizedKey, l),
+                        eventId = UUID.nameUUIDFromBytes("backfill_leave:${l.clientUuid}".toByteArray()).toString()
+                    )
+                }
+                workerDb.pieceTypeDao().getAllPieceTypesDirect().forEach { pt ->
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "PIECE_TYPE",
+                        operation = if (pt.isDeleted) "DELETE" else "UPSERT",
+                        localKey = normalizedKey,
+                        payload = pieceTypePayload(normalizedKey, pt),
+                        eventId = UUID.nameUUIDFromBytes("backfill_pt:${pt.clientUuid}".toByteArray()).toString()
+                    )
+                }
+            }
+            dao.upsertAccount(account.copy(initialBackfillDone = true))
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during initial backfill", e)
         }
     }
 
-    fun observeAccount(context: Context): Flow<LocalAccountEntity?> = db(context).syncDao().observeAccount()
-    fun observePendingCount(context: Context): Flow<Int> = db(context).syncDao().observePendingCount()
-
-    suspend fun syncNow(context: Context): SyncRunResult {
-        ensureInitializedOffline(context)
+    suspend fun syncNow(context: Context): SyncRunResult = syncMutex.withLock {
+        val account0 = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
-        val pending = dao.getPendingCountDirect()
-        // Network dispatch is deliberately deferred until the authenticated server endpoint is configured.
-        return SyncRunResult.Success(syncedEventsCount = 0, pendingEventsCount = pending)
+        dao.resetInFlightToPending()
+
+        if (!transport.isConfigured()) {
+            val pending = dao.getPendingCountDirect()
+            return SyncRunResult.DeferredConfigMissing(
+                "المفتاح السحابي غير مضاف بعد. تم حفظ $pending عملية محلياً وستُرسل فور الإعداد."
+            )
+        }
+
+        val sessionRes = transport.ensureSession(context)
+        val session = when (sessionRes) {
+            is TransportCallResult.Success -> sessionRes.data
+            is TransportCallResult.NotConfigured -> {
+                return SyncRunResult.DeferredConfigMissing("المفتاح السحابي غير مضاف")
+            }
+            is TransportCallResult.HttpError -> {
+                return SyncRunResult.RetryLater("خطأ في المصادقة (${sessionRes.code})")
+            }
+            is TransportCallResult.NetworkError -> {
+                return SyncRunResult.RetryLater(sessionRes.message)
+            }
+        }
+
+        val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+        val firstInstall = dao.getFirstInstallEvent()
+
+        // 1) Bootstrap or link profile idempotently
+        var account = account0
+        when (val bootRes = transport.bootstrapOfflineAccount(context, session, account, meta, firstInstall)) {
+            is TransportCallResult.Success -> {
+                account = applyServerStatus(context, dao, account, bootRes.data, session)
+                dao.getPendingInstallEvents().forEach { inst ->
+                    dao.markInstallEventSent(inst.installId, wallClockProvider())
+                }
+            }
+            is TransportCallResult.HttpError -> return SyncRunResult.RetryLater(bootRes.message)
+            is TransportCallResult.NetworkError -> return SyncRunResult.RetryLater(bootRes.message)
+            TransportCallResult.NotConfigured -> return SyncRunResult.DeferredConfigMissing("غير مهيأ")
+        }
+
+        // 2) Dispatch queued sync batches with eventId idempotency
+        var totalSynced = 0
+        while (true) {
+            val batch = dao.getDispatchableBatch(wallClockProvider(), limit = 25)
+            if (batch.isEmpty()) break
+
+            val batchIds = batch.map { it.eventId }
+            dao.markInFlight(batchIds)
+
+            when (val batchRes = transport.processSyncBatch(context, session, account, meta, batch)) {
+                is TransportCallResult.Success -> {
+                    val acked = batchRes.data.ackedEventIds
+                    val now = wallClockProvider()
+                    if (acked.isNotEmpty()) {
+                        dao.markSynced(acked.toList(), now)
+                        totalSynced += acked.size
+                    }
+                    val unacked = batchIds.filterNot { acked.contains(it) }
+                    if (unacked.isNotEmpty()) {
+                        // Server refused data write (e.g. account expired/suspended) or partial ack
+                        dao.markFailedRetryable(unacked, now + 60_000L, "بانتظار صلاحية الحساب")
+                        account = applyServerStatus(context, dao, account, batchRes.data, session)
+                        break
+                    }
+                    account = applyServerStatus(context, dao, account, batchRes.data, session)
+                }
+                is TransportCallResult.HttpError -> {
+                    val backoffMs = 30_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
+                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, batchRes.message)
+                    return SyncRunResult.RetryLater(batchRes.message)
+                }
+                is TransportCallResult.NetworkError -> {
+                    val backoffMs = 20_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
+                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, batchRes.message)
+                    return SyncRunResult.RetryLater(batchRes.message)
+                }
+                TransportCallResult.NotConfigured -> {
+                    dao.resetInFlightToPending()
+                    return SyncRunResult.DeferredConfigMissing("غير مهيأ")
+                }
+            }
+        }
+
+        val remaining = dao.getPendingCountDirect()
+        return SyncRunResult.Success(syncedEventsCount = totalSynced, pendingEventsCount = remaining)
+    }
+
+    suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? {
+        val account = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) return account
+        val sessionRes = transport.ensureSession(context)
+        val session = (sessionRes as? TransportCallResult.Success)?.data ?: return account
+        val dao = db(context).syncDao()
+
+        val res = transport.fetchAccountStatus(context, session, account)
+        if (res is TransportCallResult.Success) {
+            if (!res.data.found) {
+                val boot = transport.bootstrapOfflineAccount(
+                    context, session, account,
+                    DeviceIdentityProvider.getDeviceMetadata(context),
+                    dao.getFirstInstallEvent()
+                )
+                if (boot is TransportCallResult.Success) {
+                    return applyServerStatus(context, dao, account, boot.data, session)
+                }
+            } else {
+                return applyServerStatus(context, dao, account, res.data, session)
+            }
+        }
+        return account
+    }
+
+    suspend fun registerCloudCredentials(
+        context: Context,
+        displayName: String,
+        emailOrPhone: String,
+        password: String
+    ): AuthActionResult {
+        val account0 = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) {
+            return AuthActionResult.Error("يرجى إعداد مفتاح Supabase في الإعدادات السحابية أولاً")
+        }
+        val (_, phoneExtracted) = SupabaseClient.normalizeAuthEmail(emailOrPhone)
+        val emailField = if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else ""
+        val phoneField = if (emailOrPhone.contains("@")) account0.phone else emailOrPhone.trim()
+
+        return when (val authRes = transport.signUpWithCredentials(context, emailOrPhone, password, displayName, phoneField)) {
+            is TransportCallResult.Success -> {
+                val dao = db(context).syncDao()
+                val updatedLocal = account0.copy(
+                    displayName = displayName.trim().ifBlank { account0.displayName },
+                    email = emailField.ifBlank { account0.email },
+                    phone = phoneField.ifBlank { phoneExtracted }.ifBlank { account0.phone },
+                    contactInfo = emailOrPhone.trim(),
+                    supabaseUserId = authRes.data.userId,
+                    isAuthenticatedUser = true
+                )
+                dao.upsertAccount(updatedLocal)
+
+                val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+                val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
+                val finalAcc = if (bootRes is TransportCallResult.Success) {
+                    applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
+                } else updatedLocal
+
+                syncNow(context)
+                AuthActionResult.Success(finalAcc)
+            }
+            is TransportCallResult.HttpError -> AuthActionResult.Error(friendlyAuthError(authRes.message))
+            is TransportCallResult.NetworkError -> AuthActionResult.Error("لا يوجد اتصال بالإنترنت: ${authRes.message}")
+            TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
+        }
+    }
+
+    suspend fun signInCloudCredentials(
+        context: Context,
+        emailOrPhone: String,
+        password: String
+    ): AuthActionResult {
+        val account0 = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) {
+            return AuthActionResult.Error("يرجى إعداد مفتاح Supabase أولاً")
+        }
+        return when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
+            is TransportCallResult.Success -> {
+                val dao = db(context).syncDao()
+                val emailField = if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else account0.email
+                val phoneField = if (!emailOrPhone.contains("@")) emailOrPhone.trim() else account0.phone
+                val updatedLocal = account0.copy(
+                    supabaseUserId = authRes.data.userId,
+                    email = emailField,
+                    phone = phoneField,
+                    contactInfo = emailOrPhone.trim(),
+                    isAuthenticatedUser = true
+                )
+                dao.upsertAccount(updatedLocal)
+
+                val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+                val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
+                val finalAcc = if (bootRes is TransportCallResult.Success) {
+                    applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
+                } else updatedLocal
+
+                val recovered = recoverCloudWorkersIntoLocalRoom(context, authRes.data)
+                AuthActionResult.Success(finalAcc, recoveredWorkersCount = recovered)
+            }
+            is TransportCallResult.HttpError -> AuthActionResult.Error(friendlyAuthError(authRes.message))
+            is TransportCallResult.NetworkError -> AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
+            TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
+        }
+    }
+
+    private suspend fun recoverCloudWorkersIntoLocalRoom(context: Context, session: SupabaseSession): Int {
+        val res = transport.pullUserCloudData(context, session)
+        if (res !is TransportCallResult.Success || !res.data.found) return 0
+        val cloud = res.data
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val registered = prefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+        var count = 0
+
+        cloud.workers.forEach { w ->
+            val key = w.optString("local_worker_key").ifBlank { w.optString("employee_name") }.trim()
+            if (key.isBlank()) return@forEach
+            val workerDb = AppDatabase.getDatabaseForUser(context, key)
+            val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
+            if (existingSettings == null || existingSettings.employeeName.isBlank()) {
+                workerDb.salaryDao().insertOrUpdateSalarySettings(
+                    SalarySettings(
+                        id = 1,
+                        employeeName = w.optString("employee_name", key),
+                        workMode = w.optString("work_mode", "MONTHLY"),
+                        monthlySalary = w.optDouble("monthly_salary", 0.0),
+                        currency = w.optString("currency", "ريال يمني"),
+                        standardSpendingAmount = w.optDouble("standard_spending_amount", 0.0),
+                        openingBalance = w.optDouble("opening_balance", 0.0),
+                        startWorkDate = w.optLong("start_work_date", System.currentTimeMillis()),
+                        stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
+                        isWorkPaused = w.optBoolean("is_work_paused", false),
+                        isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", true),
+                        syncState = "SYNCED"
+                    )
+                )
+            }
+            workerDb.currencyDao().insertCurrency(CurrencyItem("YER", "ريال يمني", "ر.ي", "🇾🇪"))
+            registered.add(key)
+            count++
+        }
+
+        // Restore transactions without duplicating existing clientUuid
+        val byWorkerTx = cloud.transactions.groupBy { it.optString("local_worker_key") }
+        byWorkerTx.forEach { (key, list) ->
+            if (key.isBlank()) return@forEach
+            val db = AppDatabase.getDatabaseForUser(context, key)
+            val existingUuids = db.transactionDao().getAllTransactionsDirect().map { it.clientUuid }.toSet()
+            list.forEach { t ->
+                val cuuid = t.optString("client_uuid")
+                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
+                    db.transactionDao().insertTransaction(
+                        Transaction(
+                            type = t.optString("type", "SPENDING"),
+                            amount = t.optDouble("amount", 0.0),
+                            timestamp = t.optLong("tx_timestamp", System.currentTimeMillis()),
+                            voiceText = if (t.isNull("voice_text")) null else t.optString("voice_text"),
+                            pieceName = if (t.isNull("piece_name")) null else t.optString("piece_name"),
+                            pieceQuantity = t.optDouble("piece_quantity", 0.0),
+                            pieceUnitPrice = t.optDouble("piece_unit_price", 0.0),
+                            clientUuid = cuuid,
+                            syncState = "SYNCED"
+                        )
+                    )
+                }
+            }
+        }
+
+        cloud.pieceTypes.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
+            if (key.isBlank()) return@forEach
+            val db = AppDatabase.getDatabaseForUser(context, key)
+            val existingUuids = db.pieceTypeDao().getAllPieceTypesDirect().map { it.clientUuid }.toSet()
+            list.forEach { pt ->
+                val cuuid = pt.optString("client_uuid")
+                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
+                    db.pieceTypeDao().insertPieceType(
+                        PieceType(
+                            name = pt.optString("name", ""),
+                            unitPrice = pt.optDouble("unit_price", 0.0),
+                            createdAt = pt.optLong("created_at", System.currentTimeMillis()),
+                            clientUuid = cuuid,
+                            syncState = "SYNCED"
+                        )
+                    )
+                }
+            }
+        }
+
+        cloud.leaves.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
+            if (key.isBlank()) return@forEach
+            val db = AppDatabase.getDatabaseForUser(context, key)
+            val existingUuids = db.leaveDao().getAllLeavesDirect().map { it.clientUuid }.toSet()
+            list.forEach { lv ->
+                val cuuid = lv.optString("client_uuid")
+                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
+                    db.leaveDao().insertLeave(
+                        LeaveRecord(
+                            startDate = lv.optLong("start_date", 0L),
+                            endDate = if (lv.isNull("end_date")) null else lv.optLong("end_date"),
+                            reason = lv.optString("reason", "إجازة"),
+                            createdAt = lv.optLong("created_at", System.currentTimeMillis()),
+                            clientUuid = cuuid,
+                            syncState = "SYNCED"
+                        )
+                    )
+                }
+            }
+        }
+
+        cloud.salaryHistories.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
+            if (key.isBlank()) return@forEach
+            val db = AppDatabase.getDatabaseForUser(context, key)
+            val existingUuids = db.salaryHistoryDao().getAllSalaryHistoriesDirect().map { it.clientUuid }.toSet()
+            list.forEach { sh ->
+                val cuuid = sh.optString("client_uuid")
+                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
+                    db.salaryHistoryDao().insertSalaryHistory(
+                        SalaryHistory(
+                            monthlySalary = sh.optDouble("monthly_salary", 0.0),
+                            dailyRate = sh.optDouble("daily_rate", 0.0),
+                            effectiveStartDate = sh.optLong("effective_start_date", 0L),
+                            note = sh.optString("note", ""),
+                            clientUuid = cuuid,
+                            syncState = "SYNCED"
+                        )
+                    )
+                }
+            }
+        }
+
+        if (registered.isNotEmpty()) {
+            val active = prefs.getString("active_user", null) ?: registered.first()
+            prefs.edit().putStringSet("registered_users", registered).putString("active_user", active).apply()
+        }
+        return count
+    }
+
+    fun normalizeWhatsappDigits(raw: String?): String {
+        val digitsOnly = raw.orEmpty().replace(Regex("[^0-9]"), "")
+        val trimmedZeroes = if (digitsOnly.startsWith("00")) digitsOnly.drop(2) else digitsOnly
+        return trimmedZeroes.ifBlank { DEFAULT_ADMIN_WHATSAPP }
+    }
+
+    fun buildWhatsAppPaymentUrl(
+        account: LocalAccountEntity?,
+        planName: String,
+        billingPeriod: String,
+        amount: Double,
+        currency: String,
+        transferReference: String,
+        userNote: String,
+        timestampMs: Long = wallClockProvider()
+    ): String {
+        val waNumber = normalizeWhatsappDigits(account?.adminWhatsappNumber)
+        val userName = account?.displayName?.ifBlank { "مستخدم جديد" } ?: "مستخدم جديد"
+        val accountRef = buildString {
+            val contact = account?.phone?.ifBlank { account.email }?.ifBlank { account.contactInfo }.orEmpty()
+            if (contact.isNotBlank()) {
+                append(contact)
+                append(" | ID: ")
+            }
+            append(account?.localUserId ?: "غير محدد")
+        }
+        val periodLabel = when (billingPeriod.uppercase()) {
+            "YEARLY" -> "سنوي"
+            "MONTHLY" -> "شهري"
+            else -> billingPeriod
+        }
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+        val formattedTime = sdf.format(java.util.Date(timestampMs))
+        val formattedAmount = String.format(java.util.Locale.US, "%.2f %s", amount, currency)
+
+        val message = buildString {
+            appendLine("السلام عليكم، أرجو تفعيل اشتراكي في تطبيق حساب العامل الذكي:")
+            appendLine("• اسم المستخدم: $userName")
+            appendLine("• رقم/معرف الحساب: $accountRef")
+            appendLine("• نوع الاشتراك: $periodLabel ($planName)")
+            appendLine("• قيمة المبلغ: $formattedAmount")
+            if (transferReference.isNotBlank()) {
+                appendLine("• رقم الحوالة: ${transferReference.trim()}")
+            } else {
+                appendLine("• رقم الحوالة: (سيتم إرفاقه بالصورة)")
+            }
+            if (userNote.isNotBlank()) {
+                appendLine("• ملاحظة: ${userNote.trim()}")
+            }
+            appendLine("• تاريخ ووقت الطلب: $formattedTime")
+            append("• مرفق لكم صورة إيصال الدفع في هذه المحادثة لتأكيد وتفعيل الاشتراك من الإدارة.")
+        }
+        return "https://wa.me/$waNumber?text=${android.net.Uri.encode(message)}"
+    }
+
+    fun buildWhatsAppSupportUrl(account: LocalAccountEntity?): String {
+        val waNumber = normalizeWhatsappDigits(account?.adminWhatsappNumber)
+        val userName = account?.displayName?.ifBlank { "مستخدم" } ?: "مستخدم"
+        val idPart = account?.localUserId.orEmpty()
+        val msg = "السلام عليكم، أحتاج مساعدة بخصوص حسابي في تطبيق حساب العامل الذكي.\nالاسم: $userName\nمعرف الحساب: $idPart"
+        return "https://wa.me/$waNumber?text=${android.net.Uri.encode(msg)}"
+    }
+
+    suspend fun submitManualPaymentRequest(
+        context: Context,
+        plan: CachedPlanEntity,
+        transferReference: String,
+        userNote: String
+    ): ManualPaymentSubmission {
+        val account = ensureInitializedOffline(context)
+        val dao = db(context).syncDao()
+        val nowMs = currentVerifiedUtcMs(context, account)
+        val clientUuid = UUID.randomUUID().toString()
+        val cleanRef = transferReference.trim()
+        val cleanNote = userNote.trim()
+        val finalAmount = plan.price * (1.0 - plan.discountPercent / 100.0)
+
+        // 1. Always save locally first as PENDING_REVIEW (never active client-side!)
+        val localPayment = CachedPaymentEntity(
+            id = "local_$clientUuid",
+            clientUuid = clientUuid,
+            planName = plan.name,
+            billingPeriod = plan.billingPeriod,
+            amount = finalAmount,
+            currency = plan.currency,
+            status = PaymentStatus.PENDING_REVIEW,
+            provider = "MANUAL_TRANSFER",
+            transferReference = cleanRef,
+            userNote = cleanNote,
+            paidAt = null,
+            createdAt = nowMs,
+            failureReason = "",
+            isSyncedToServer = false
+        )
+        dao.upsertPayment(localPayment)
+
+        // 2. Always enqueue into sync_queue with client_uuid + eventId = clientUuid for idempotency
+        val payloadJson = JSONObject()
+            .put("client_uuid", clientUuid)
+            .put("plan_id", plan.id)
+            .put("plan_code", plan.code)
+            .put("plan_name", plan.name)
+            .put("billing_period", plan.billingPeriod)
+            .put("amount", finalAmount)
+            .put("currency", plan.currency)
+            .put("transfer_reference", cleanRef)
+            .put("user_note", cleanNote)
+            .toString()
+
+        enqueueInternal(
+            dao = dao,
+            entityType = "PAYMENT_REQUEST",
+            operation = "UPSERT",
+            localKey = clientUuid,
+            payload = payloadJson,
+            eventId = clientUuid
+        )
+
+        var queuedOffline = true
+        if (transport.isConfigured()) {
+            val sessionRes = transport.ensureSession(context)
+            if (sessionRes is TransportCallResult.Success) {
+                val rpcRes = transport.submitManualPaymentRequest(
+                    context = context,
+                    session = sessionRes.data,
+                    clientUuid = clientUuid,
+                    planId = plan.id,
+                    planCode = plan.code,
+                    billingPeriod = plan.billingPeriod,
+                    transferReference = cleanRef,
+                    userNote = cleanNote
+                )
+                if (rpcRes is TransportCallResult.Success) {
+                    queuedOffline = false
+                    dao.markSynced(listOf(clientUuid), wallClockProvider())
+                    dao.upsertPayment(
+                        localPayment.copy(
+                            id = rpcRes.data.paymentId.ifBlank { localPayment.id },
+                            isSyncedToServer = true
+                        )
+                    )
+                    refreshStatusFromServer(context)
+                }
+            }
+        }
+        if (queuedOffline) {
+            SyncScheduler.scheduleOneTimeSync(context)
+        }
+
+        val latestAcc = dao.getAccountDirect() ?: account
+        val waUrl = buildWhatsAppPaymentUrl(
+            account = latestAcc,
+            planName = plan.name,
+            billingPeriod = plan.billingPeriod,
+            amount = finalAmount,
+            currency = plan.currency,
+            transferReference = cleanRef,
+            userNote = cleanNote,
+            timestampMs = nowMs
+        )
+        return ManualPaymentSubmission(
+            payment = localPayment,
+            whatsAppUrl = waUrl,
+            queuedOffline = queuedOffline
+        )
+    }
+
+    suspend fun initiateCheckoutPayment(
+        context: Context,
+        planId: String,
+        provider: String = "STRIPE"
+    ): TransportCallResult<CheckoutInitResult> {
+        ensureInitializedOffline(context)
+        if (!transport.isConfigured()) return TransportCallResult.NotConfigured
+        val sessionRes = transport.ensureSession(context)
+        val session = when (sessionRes) {
+            is TransportCallResult.Success -> sessionRes.data
+            is TransportCallResult.HttpError -> return sessionRes
+            is TransportCallResult.NetworkError -> return sessionRes
+            TransportCallResult.NotConfigured -> return TransportCallResult.NotConfigured
+        }
+        val res = transport.createCheckoutPayment(context, session, planId, provider)
+        if (res is TransportCallResult.Success) {
+            // Note: Checkout creates PENDING payment ONLY. We NEVER mark account ACTIVE client-side!
+            refreshStatusFromServer(context)
+        }
+        return res
+    }
+
+    private suspend fun applyServerStatus(
+        context: Context,
+        dao: SyncDao,
+        current: LocalAccountEntity,
+        server: ServerAccountStatus,
+        session: SupabaseSession
+    ): LocalAccountEntity {
+        val nowWall = wallClockProvider()
+        val elapsedNow = elapsedRealtimeProvider()
+        val offset = server.serverNow - nowWall
+
+        val updated = current.copy(
+            localUserId = server.localUserId.ifBlank { current.localUserId },
+            supabaseUserId = session.userId,
+            displayName = server.displayName.ifBlank { current.displayName },
+            phone = server.phone.ifBlank { current.phone },
+            email = server.email.ifBlank { current.email },
+            accountStatus = server.accountStatus,
+            trialStartedAt = if (server.trialStartedAt > 0L) server.trialStartedAt else current.trialStartedAt,
+            trialEndsAt = if (server.trialEndsAt > 0L) server.trialEndsAt else current.trialEndsAt,
+            accessUntil = if (server.accessUntil > 0L) server.accessUntil else current.accessUntil,
+            trialOperationsLimit = server.trialOperationsLimit,
+            trialOperationsUsed = maxOf(current.trialOperationsUsed, server.trialOperationsUsed),
+            graceDays = server.graceDays,
+            graceUntil = server.graceUntil,
+            adminNote = server.adminNote,
+            supportContact = server.supportContact,
+            adminWhatsappNumber = normalizeWhatsappDigits(server.adminWhatsappNumber),
+            transferInstructions = server.transferInstructions.ifBlank { DEFAULT_TRANSFER_INSTRUCTIONS },
+            activePlanName = server.activePlanName,
+            canWrite = server.canWrite,
+            serverTimeOffsetMs = offset,
+            isAuthenticatedUser = current.isAuthenticatedUser || !session.isAnonymous,
+            lastSyncAt = server.serverNow,
+            lastServerVerifiedAt = server.serverNow,
+            lastElapsedRealtimeMs = elapsedNow,
+            accountLinked = true
+        )
+        dao.upsertAccount(updated)
+
+        if (server.plans.isNotEmpty()) {
+            dao.clearPlans()
+            dao.upsertPlans(
+                server.plans.map {
+                    CachedPlanEntity(
+                        id = it.id,
+                        code = it.code,
+                        name = it.name,
+                        description = it.description,
+                        billingPeriod = it.billingPeriod,
+                        price = it.price,
+                        currency = it.currency,
+                        durationDays = it.durationDays,
+                        discountPercent = it.discountPercent
+                    )
+                }
+            )
+        }
+        if (server.recentPayments.isNotEmpty()) {
+            val serverClientUuids = server.recentPayments.mapNotNull { it.clientUuid.takeIf(String::isNotBlank) }.toSet()
+            serverClientUuids.forEach { cuuid ->
+                dao.deleteUnsyncedByClientUuid(cuuid)
+            }
+            dao.clearSyncedPayments()
+            dao.upsertPayments(
+                server.recentPayments.map {
+                    CachedPaymentEntity(
+                        id = it.id,
+                        clientUuid = it.clientUuid,
+                        planName = it.planName,
+                        billingPeriod = it.billingPeriod,
+                        amount = it.amount,
+                        currency = it.currency,
+                        status = it.status,
+                        provider = it.provider,
+                        transferReference = it.transferReference,
+                        userNote = it.userNote,
+                        paidAt = it.paidAt,
+                        createdAt = it.createdAt,
+                        failureReason = it.failureReason,
+                        isSyncedToServer = true
+                    )
+                }
+            )
+        }
+        return updated
+    }
+
+    private fun friendlyAuthError(raw: String): String {
+        return when {
+            raw.contains("already registered", ignoreCase = true) -> "هذا الحساب مسجل مسبقاً، يمكنك تسجيل الدخول لاستعادة بياناتك."
+            raw.contains("Invalid login", ignoreCase = true) -> "البريد/الهاتف أو كلمة المرور غير صحيحة."
+            raw.contains("Password should be", ignoreCase = true) -> "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+            else -> "تعذر إتمام الطلب: $raw"
+        }
     }
 
     suspend fun updateProfileIdentity(context: Context, displayName: String, contactInfo: String) {
-        ensureInitializedOffline(context)
+        val current = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
-        val current = dao.getAccountDirect() ?: return
-        dao.upsertAccount(current.copy(displayName = displayName.trim(), contactInfo = contactInfo.trim()))
-        enqueue(context, "PROFILE", current.localUserId, "UPSERT", JSONObject().put("displayName", displayName.trim()).put("contactInfo", contactInfo.trim()).toString())
+        val emailVal = if (contactInfo.contains("@")) contactInfo.trim().lowercase() else current.email
+        val phoneVal = if (!contactInfo.contains("@")) contactInfo.trim() else current.phone
+        dao.upsertAccount(
+            current.copy(
+                displayName = displayName.trim(),
+                contactInfo = contactInfo.trim(),
+                email = emailVal,
+                phone = phoneVal
+            )
+        )
+        enqueueInternal(
+            dao = dao,
+            entityType = "PROFILE",
+            operation = "UPSERT",
+            localKey = current.localUserId,
+            payload = JSONObject()
+                .put("display_name", displayName.trim())
+                .put("phone", phoneVal)
+                .put("email", emailVal)
+                .toString()
+        )
+        SyncScheduler.scheduleOneTimeSync(context)
     }
 
-    suspend fun enqueueWorkerSettings(context: Context, user: String?, value: SalarySettings) = enqueue(context, "WORKER", user, "UPSERT", value.toString())
-    suspend fun enqueueTransaction(context: Context, user: String?, value: Transaction, operation: String = "UPSERT") = enqueue(context, "TRANSACTION", user, operation, value.toString())
-    suspend fun enqueueLeave(context: Context, user: String?, value: LeaveRecord, operation: String = "UPSERT") = enqueue(context, "LEAVE", user, operation, value.toString())
-    suspend fun enqueuePieceType(context: Context, user: String?, value: PieceType, operation: String = "UPSERT") = enqueue(context, "PIECE_TYPE", user, operation, value.toString())
-    suspend fun enqueueSalaryHistory(context: Context, user: String?, value: SalaryHistory, operation: String = "UPSERT") = enqueue(context, "SALARY_HISTORY", user, operation, value.toString())
-    suspend fun enqueueWorkerDeleted(context: Context, user: String?) = enqueue(context, "WORKER", user, "DELETE", "{}")
+    suspend fun recordLocalOperationUsage(context: Context) {
+        val account = ensureInitializedOffline(context)
+        if (account.accountStatus != AccountStatus.TRIAL) return
+        val dao = db(context).syncDao()
+        val newUsed = account.trialOperationsUsed + 1
+        val limitExceeded = account.trialOperationsLimit > 0 && newUsed >= account.trialOperationsLimit
+        val nextStatus = if (limitExceeded) {
+            val now = currentVerifiedUtcMs(context, account)
+            val graceEnd = account.graceUntil
+            if (graceEnd != null && now <= graceEnd) AccountStatus.GRACE_PERIOD else AccountStatus.EXPIRED
+        } else {
+            account.accountStatus
+        }
+        dao.upsertAccount(
+            account.copy(
+                trialOperationsUsed = newUsed,
+                accountStatus = nextStatus,
+                canWrite = nextStatus == AccountStatus.TRIAL || nextStatus == AccountStatus.GRACE_PERIOD
+            )
+        )
+    }
+
+    suspend fun enqueueWorkerSettings(context: Context, user: String?, value: SalarySettings) {
+        enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value))
+    }
+
+    suspend fun enqueueTransaction(context: Context, user: String?, value: Transaction, operation: String = "UPSERT") {
+        enqueue(context, "TRANSACTION", user, operation, txPayload(user, value, isDeleted = operation == "DELETE"))
+        if (operation == "UPSERT") {
+            recordLocalOperationUsage(context)
+        }
+    }
+
+    suspend fun enqueueLeave(context: Context, user: String?, value: LeaveRecord, operation: String = "UPSERT") {
+        enqueue(context, "LEAVE", user, operation, leavePayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
+    suspend fun enqueuePieceType(context: Context, user: String?, value: PieceType, operation: String = "UPSERT") {
+        enqueue(context, "PIECE_TYPE", user, operation, pieceTypePayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
+    suspend fun enqueueSalaryHistory(context: Context, user: String?, value: SalaryHistory, operation: String = "UPSERT") {
+        enqueue(context, "SALARY_HISTORY", user, operation, salaryHistoryPayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
+    suspend fun enqueueWorkerDeleted(context: Context, user: String?) {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        enqueue(
+            context,
+            "WORKER",
+            key,
+            "DELETE",
+            JSONObject().put("local_worker_key", key).put("employee_name", key).toString()
+        )
+    }
 
     private suspend fun enqueue(context: Context, type: String, user: String?, operation: String, payload: String) {
         ensureInitializedOffline(context)
         val dao = db(context).syncDao()
+        enqueueInternal(dao, type, operation, user?.trim().orEmpty().ifBlank { "default" }, payload)
+        SyncScheduler.scheduleOneTimeSync(context)
+    }
+
+    private suspend fun enqueueInternal(
+        dao: SyncDao,
+        entityType: String,
+        operation: String,
+        localKey: String,
+        payload: String,
+        eventId: String = UUID.randomUUID().toString()
+    ) {
         dao.enqueue(
             SyncQueueItemEntity(
-                eventId = UUID.randomUUID().toString(),
-                entityType = type,
+                eventId = eventId,
+                entityType = entityType,
                 operation = operation,
-                localEntityKey = user?.trim().orEmpty().ifBlank { "default" },
+                localEntityKey = localKey,
                 payloadJson = payload
             )
         )
     }
 
+    fun evaluateEffectiveLocalAccess(context: Context, account: LocalAccountEntity?): String {
+        if (account == null) return AccountStatus.TRIAL
+        return evaluateEffectiveLocalAccessWithClock(account, currentVerifiedUtcMs(context, account))
+    }
+
     fun evaluateEffectiveLocalAccess(account: LocalAccountEntity?): String {
         if (account == null) return AccountStatus.TRIAL
-        if (account.accountStatus == AccountStatus.SUSPENDED) return AccountStatus.SUSPENDED
-        if (account.accountStatus == AccountStatus.ACTIVE) return AccountStatus.ACTIVE
-        return if (System.currentTimeMillis() <= account.accessUntil) AccountStatus.TRIAL else AccountStatus.EXPIRED
+        return evaluateEffectiveLocalAccessWithClock(account, wallClockProvider())
+    }
+
+    private fun evaluateEffectiveLocalAccessWithClock(account: LocalAccountEntity, nowMs: Long): String {
+        return when (account.accountStatus) {
+            AccountStatus.BLOCKED -> AccountStatus.BLOCKED
+            AccountStatus.SUSPENDED -> AccountStatus.SUSPENDED
+            AccountStatus.PENDING_PAYMENT -> AccountStatus.PENDING_PAYMENT
+            AccountStatus.ACTIVE -> {
+                if (nowMs <= account.accessUntil) AccountStatus.ACTIVE
+                else if (account.graceUntil != null && nowMs <= account.graceUntil) AccountStatus.GRACE_PERIOD
+                else AccountStatus.EXPIRED
+            }
+            AccountStatus.GRACE_PERIOD -> {
+                if (account.graceUntil != null && nowMs <= account.graceUntil) AccountStatus.GRACE_PERIOD
+                else AccountStatus.EXPIRED
+            }
+            AccountStatus.TRIAL -> {
+                val timeEnd = if (account.trialEndsAt > 0L) account.trialEndsAt else account.accessUntil
+                val opsExceeded = account.trialOperationsLimit > 0 && account.trialOperationsUsed >= account.trialOperationsLimit
+                if (nowMs <= timeEnd && !opsExceeded) {
+                    AccountStatus.TRIAL
+                } else if (account.graceUntil != null && nowMs <= account.graceUntil) {
+                    AccountStatus.GRACE_PERIOD
+                } else {
+                    AccountStatus.EXPIRED
+                }
+            }
+            else -> AccountStatus.EXPIRED
+        }
+    }
+
+    fun canPerformWriteOperation(context: Context, account: LocalAccountEntity?): Boolean {
+        if (account == null) return true
+        val effective = evaluateEffectiveLocalAccess(context, account)
+        return effective == AccountStatus.TRIAL || effective == AccountStatus.ACTIVE || effective == AccountStatus.GRACE_PERIOD
+    }
+
+    fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
+        if (account == null) return DEFAULT_TRIAL_DAYS
+        val now = currentVerifiedUtcMs(context, account)
+        return remainingDaysFrom(account, now)
     }
 
     fun remainingTrialOrAccessDays(account: LocalAccountEntity?): Long {
-        if (account == null) return 0
-        val remaining = account.accessUntil - System.currentTimeMillis()
-        return if (remaining <= 0) 0 else (remaining + 86_399_999L) / 86_400_000L
+        if (account == null) return DEFAULT_TRIAL_DAYS
+        return remainingDaysFrom(account, wallClockProvider())
+    }
+
+    private fun remainingDaysFrom(account: LocalAccountEntity, nowMs: Long): Long {
+        val target = when (evaluateEffectiveLocalAccessWithClock(account, nowMs)) {
+            AccountStatus.GRACE_PERIOD -> account.graceUntil ?: account.accessUntil
+            else -> account.accessUntil
+        }
+        val remaining = target - nowMs
+        return if (remaining <= 0L) 0L else (remaining + ONE_DAY_MS - 1L) / ONE_DAY_MS
+    }
+
+    private fun workerPayload(user: String?, s: SalarySettings): String {
+        val key = user?.trim().orEmpty().ifBlank { s.employeeName.trim().ifBlank { "default" } }
+        return JSONObject()
+            .put("local_worker_key", key)
+            .put("employee_name", s.employeeName)
+            .put("work_mode", s.workMode)
+            .put("monthly_salary", s.monthlySalary)
+            .put("currency", s.currency)
+            .put("standard_spending_amount", s.standardSpendingAmount)
+            .put("opening_balance", s.openingBalance)
+            .put("start_work_date", s.startWorkDate)
+            .put("stop_work_date", s.stopWorkDate ?: JSONObject.NULL)
+            .put("is_work_paused", s.isWorkPaused)
+            .put("is_spending_deducted_from_salary", s.isSpendingDeductedFromSalary)
+            .toString()
+    }
+
+    private fun txPayload(user: String?, t: Transaction, isDeleted: Boolean = t.isDeleted): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("client_uuid", t.clientUuid)
+            .put("local_worker_key", key)
+            .put("type", t.type)
+            .put("amount", t.amount)
+            .put("timestamp", t.timestamp)
+            .put("voice_text", t.voiceText ?: JSONObject.NULL)
+            .put("piece_name", t.pieceName ?: JSONObject.NULL)
+            .put("piece_quantity", t.pieceQuantity)
+            .put("piece_unit_price", t.pieceUnitPrice)
+            .put("is_deleted", isDeleted)
+            .toString()
+    }
+
+    private fun salaryHistoryPayload(user: String?, h: SalaryHistory, isDeleted: Boolean = h.isDeleted): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("client_uuid", h.clientUuid)
+            .put("local_worker_key", key)
+            .put("monthly_salary", h.monthlySalary)
+            .put("daily_rate", h.dailyRate)
+            .put("effective_start_date", h.effectiveStartDate)
+            .put("note", h.note)
+            .put("is_deleted", isDeleted)
+            .toString()
+    }
+
+    private fun leavePayload(user: String?, l: LeaveRecord, isDeleted: Boolean = l.isDeleted): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("client_uuid", l.clientUuid)
+            .put("local_worker_key", key)
+            .put("start_date", l.startDate)
+            .put("end_date", l.endDate ?: JSONObject.NULL)
+            .put("reason", l.reason)
+            .put("created_at", l.createdAt)
+            .put("is_deleted", isDeleted)
+            .toString()
+    }
+
+    private fun pieceTypePayload(user: String?, pt: PieceType, isDeleted: Boolean = pt.isDeleted): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("client_uuid", pt.clientUuid)
+            .put("local_worker_key", key)
+            .put("name", pt.name)
+            .put("unit_price", pt.unitPrice)
+            .put("created_at", pt.createdAt)
+            .put("is_deleted", isDeleted)
+            .toString()
     }
 }

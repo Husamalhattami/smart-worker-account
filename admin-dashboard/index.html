@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>لوحة تحكم الأدمن - حساب العامل الذكي</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #0b1220;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --emerald: #10b981;
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
+    .container { max-width: 1320px; margin: 0 auto; padding: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .stat-val { font-size: 26px; font-weight: 800; margin-top: 6px; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .tab-btn { background: var(--surface); color: var(--muted); border: 1px solid var(--border); padding: 10px 16px; border-radius: 10px; cursor: pointer; font-weight: 600; }
+    .tab-btn.active { background: var(--emerald); color: #052e16; border-color: var(--emerald); }
+    input, select, textarea { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 14px; }
+    button { border: none; border-radius: 8px; padding: 9px 14px; cursor: pointer; font-weight: 700; font-size: 13px; }
+    .btn-primary { background: var(--emerald); color: #052e16; }
+    .btn-blue { background: var(--blue); color: #fff; }
+    .btn-amber { background: var(--amber); color: #111827; }
+    .btn-red { background: var(--red); color: #fff; }
+    .btn-outline { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: middle; }
+    th { color: var(--muted); font-weight: 700; }
+    .badge { display: inline-block; padding: 4px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .b-TRIAL { background: rgba(59,130,246,0.2); color: #60a5fa; }
+    .b-ACTIVE { background: rgba(16,185,129,0.2); color: #34d399; }
+    .b-GRACE_PERIOD { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .b-EXPIRED, .b-SUSPENDED, .b-BLOCKED, .b-REJECTED { background: rgba(239,68,68,0.2); color: #f87171; }
+    .b-APPROVED, .b-PAID { background: rgba(16,185,129,0.2); color: #34d399; }
+    .b-PENDING_PAYMENT, .b-PENDING, .b-PENDING_REVIEW { background: rgba(245,158,11,0.2); color: #fcd34d; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.7); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; width: 100%; max-width: 560px; padding: 20px; max-height: 92vh; overflow-y: auto; }
+    .hidden { display: none !important; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div id="loginBox" class="card" style="max-width: 480px; margin: 60px auto;">
+      <h2>🔐 لوحة إدارة الاشتراكات - حساب العامل الذكي</h2>
+      <p style="color: var(--muted); font-size: 13px;">تسجيل دخول الأدمن يتم عبر Supabase Auth مع التحقق من صلاحية <code>is_admin</code> في قاعدة البيانات.</p>
+      <label>Supabase Project URL</label>
+      <input id="sbUrl" style="width:100%" value="https://uhltmyilhsjusssvughr.supabase.co" />
+      <label>Supabase Publishable / Anon Key</label>
+      <input id="sbAnonKey" style="width:100%" placeholder="sb_publishable_..." />
+      <label>البريد الإلكتروني للأدمن</label>
+      <input id="adminEmail" type="email" style="width:100%" placeholder="admin@example.com" />
+      <label>كلمة المرور</label>
+      <input id="adminPassword" type="password" style="width:100%" />
+      <div id="loginErr" style="color: var(--red); margin-top: 10px; font-size: 13px;"></div>
+      <div class="row" style="margin-top: 16px;">
+        <button class="btn-primary" style="width:100%" onclick="loginAdmin()">تسجيل الدخول للوحة الإدارة</button>
+      </div>
+    </div>
+
+    <div id="dashboard" class="hidden">
+      <div class="header">
+        <div>
+          <h1 style="margin:0; font-size: 22px;">🛡️ مركز إدارة الاشتراكات والصلاحيات</h1>
+          <div style="color: var(--muted); font-size: 13px;" id="adminStatusLine">متصل بالخادم المركزي</div>
+        </div>
+        <div class="row">
+          <button class="btn-blue" onclick="refreshAll()">🔄 تحديث البيانات</button>
+          <button class="btn-outline" onclick="logoutAdmin()">خروج</button>
+        </div>
+      </div>
+
+      <div class="stats" id="statsRow"></div>
+
+      <div class="tabs">
+        <button class="tab-btn active" onclick="switchTab('users', this)">👥 المستخدمون والاشتراكات</button>
+        <button class="tab-btn" onclick="switchTab('plans', this)">💳 الباقات والأسعار</button>
+        <button class="tab-btn" onclick="switchTab('trial', this)">⏱️ إعدادات التجربة المجانية</button>
+        <button class="tab-btn" onclick="switchTab('payments', this)">🧾 المدفوعات والفواتير</button>
+        <button class="tab-btn" onclick="switchTab('audit', this)">📜 سجل إجراءات الأدمن</button>
+      </div>
+
+      <div id="tab-users" class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <input id="userSearch" placeholder="ابحث بالاسم، البريد، الهاتف أو معرف الجهاز..." style="min-width: 280px; flex: 1;" oninput="renderUsers()" />
+          <select id="statusFilter" onchange="renderUsers()">
+            <option value="ALL">جميع الحالات</option>
+            <option value="TRIAL">TRIAL (تجريبي)</option>
+            <option value="ACTIVE">ACTIVE (نشط)</option>
+            <option value="GRACE_PERIOD">GRACE_PERIOD (فترة سماح)</option>
+            <option value="EXPIRED">EXPIRED (منتهي)</option>
+            <option value="SUSPENDED">SUSPENDED (موقوف مؤقتاً)</option>
+            <option value="BLOCKED">BLOCKED (محظور)</option>
+            <option value="PENDING_PAYMENT">PENDING_PAYMENT (بانتظار الدفع)</option>
+          </select>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>المستخدم</th>
+                <th>الحالة</th>
+                <th>العمليات (التجربة)</th>
+                <th>صالح حتى</th>
+                <th>الأجهزة / آخر مزامنة</th>
+                <th>إجراءات</th>
+              </tr>
+            </thead>
+            <tbody id="usersTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tab-plans" class="card hidden">
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <h3 style="margin:0;">باقات الاشتراك المتاحة</h3>
+          <button class="btn-primary" onclick="openPlanModal()">+ إضافة / تعديل باقة</button>
+        </div>
+        <table>
+          <thead><tr><th>الكود</th><th>الاسم</th><th>النوع</th><th>السعر</th><th>الخصم</th><th>المدة (يوم)</th><th>الحالة</th><th>تعديل</th></tr></thead>
+          <tbody id="plansTbody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-trial" class="card hidden">
+        <h3 style="margin-top:0;">سياسة التجربة المجانية للمستخدمين الجدد</h3>
+        <div class="grid-2">
+          <div>
+            <label>نظام التجربة</label>
+            <select id="cfgMode" style="width:100%">
+              <option value="BOTH_FIRST_EXPIRES">بالأيام + حد العمليات (أيهما ينتهي أولاً)</option>
+              <option value="DAYS">بالأيام فقط</option>
+              <option value="OPERATIONS">بعدد العمليات فقط</option>
+            </select>
+          </div>
+          <div>
+            <label>عدد أيام التجربة الافتراضي</label>
+            <input id="cfgDays" type="number" style="width:100%" />
+          </div>
+          <div>
+            <label>حد العمليات التجريبية</label>
+            <input id="cfgOps" type="number" style="width:100%" />
+          </div>
+          <div>
+            <label>بداية احتساب التجربة</label>
+            <select id="cfgTrigger" style="width:100%">
+              <option value="REGISTRATION">من لحظة إنشاء الحساب</option>
+              <option value="FIRST_USAGE">من أول استخدام فعلي</option>
+            </select>
+          </div>
+          <div>
+            <label>فترة السماح بعد الانتهاء (أيام)</label>
+            <input id="cfgGrace" type="number" style="width:100%" />
+          </div>
+          <div>
+            <label>رقم / رابط تواصل الدعم (واتساب أو إيميل)</label>
+            <input id="cfgSupport" style="width:100%" placeholder="https://wa.me/967778383570" />
+          </div>
+          <div>
+            <label>رقم واتساب الأدمن لاستلام الإيصالات (صيغة دولية بدون + أو مسافات)</label>
+            <input id="cfgWhatsapp" style="width:100%" placeholder="967778383570" value="967778383570" />
+          </div>
+        </div>
+        <div>
+          <label>بيانات وتعليمات التحويل البنكي / الحوالة (تظهر للمستخدم عند اختيار الباقة)</label>
+          <textarea id="cfgTransferInfo" rows="3" style="width:100%" placeholder="اسم المستلم، أرقام الحسابات أو محفظة الحوالة..."></textarea>
+        </div>
+        <div class="row" style="margin-top: 16px;">
+          <button class="btn-primary" onclick="saveTrialConfig()">💾 حفظ سياسة التجربة وبيانات الدفع</button>
+        </div>
+      </div>
+
+      <div id="tab-payments" class="card hidden">
+        <h3 style="margin-top:0;">طلبات التحويل البنكي والحوالات والمدفوعات</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead><tr><th>المستخدم</th><th>الباقة / المبلغ</th><th>رقم الحوالة والملاحظة</th><th>الحالة</th><th>التاريخ</th><th>مراجعة الأدمن</th></tr></thead>
+            <tbody id="paymentsTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tab-audit" class="card hidden">
+        <h3 style="margin-top:0;">سجل عمليات الأدمن (Audit Log)</h3>
+        <table>
+          <thead><tr><th>التاريخ</th><th>نوع الإجراء</th><th>المستخدم المستهدف</th><th>السبب</th><th>التغيير</th></tr></thead>
+          <tbody id="auditTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Edit Modal -->
+  <div id="userModalBackdrop" class="modal-backdrop">
+    <div class="modal">
+      <h3 style="margin-top:0;" id="modalUserTitle">إدارة حساب المستخدم</h3>
+      <input type="hidden" id="editUserId" />
+      <label>الحالة</label>
+      <select id="editStatus" style="width:100%">
+        <option value="TRIAL">TRIAL (فترة مجانية)</option>
+        <option value="ACTIVE">ACTIVE (مشترك نشط)</option>
+        <option value="GRACE_PERIOD">GRACE_PERIOD (فترة سماح)</option>
+        <option value="EXPIRED">EXPIRED (منتهي)</option>
+        <option value="SUSPENDED">SUSPENDED (موقوف مؤقتاً)</option>
+        <option value="BLOCKED">BLOCKED (حظر نهائي)</option>
+      </select>
+      <label>صالح حتى تاريخ</label>
+      <input id="editAccessUntil" type="datetime-local" style="width:100%" />
+      <label>حد العمليات التجريبية (اتركه فارغاً للإلغاء)</label>
+      <input id="editOpsLimit" type="number" style="width:100%" />
+      <label>أيام السماح (Grace Days)</label>
+      <input id="editGraceDays" type="number" style="width:100%" />
+      <label>ملاحظة تظهر للمستخدم</label>
+      <input id="editAdminNote" style="width:100%" />
+      <label>سبب الإجراء (يُسجل في سجل الأدمن)</label>
+      <input id="editReason" style="width:100%" value="تحديث من لوحة الأدمن" />
+      <div class="row" style="margin-top: 12px;">
+        <button class="btn-primary" onclick="saveUserAccess()">حفظ التغييرات</button>
+        <button class="btn-blue" onclick="manualActivateUser(30)">تفعيل شهر (30 يوم)</button>
+        <button class="btn-amber" onclick="manualActivateUser(365)">تفعيل سنة (365 يوم)</button>
+        <button class="btn-outline" onclick="closeUserModal()">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plan Modal -->
+  <div id="planModalBackdrop" class="modal-backdrop">
+    <div class="modal">
+      <h3 style="margin-top:0;">إدارة باقة الاشتراك</h3>
+      <input type="hidden" id="planId" />
+      <label>الكود الفريد (Code)</label>
+      <input id="planCode" style="width:100%" placeholder="monthly_pro" />
+      <label>اسم الباقة</label>
+      <input id="planName" style="width:100%" />
+      <label>الوصف</label>
+      <input id="planDesc" style="width:100%" />
+      <div class="grid-2">
+        <div><label>الدورة</label><select id="planPeriod" style="width:100%"><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option><option value="CUSTOM">CUSTOM</option></select></div>
+        <div><label>السعر</label><input id="planPrice" type="number" step="0.01" style="width:100%" /></div>
+        <div><label>العملة</label><input id="planCurrency" style="width:100%" value="USD" /></div>
+        <div><label>المدة (أيام)</label><input id="planDays" type="number" style="width:100%" value="30" /></div>
+        <div><label>نسبة الخصم %</label><input id="planDiscount" type="number" style="width:100%" value="0" /></div>
+        <div><label>فعالة؟</label><select id="planActive" style="width:100%"><option value="true">نعم</option><option value="false">لا</option></select></div>
+      </div>
+      <div class="row" style="margin-top: 14px;">
+        <button class="btn-primary" onclick="savePlan()">حفظ الباقة</button>
+        <button class="btn-outline" onclick="document.getElementById('planModalBackdrop').style.display='none'">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Review Manual Payment Modal -->
+  <div id="reviewModalBackdrop" class="modal-backdrop">
+    <div class="modal">
+      <h3 style="margin-top:0;">🧾 مراجعة طلب دفع يدوي / حوالة</h3>
+      <input type="hidden" id="revPaymentId" />
+      <div id="revSummary" style="background:var(--surface-alt); padding:12px; border-radius:10px; font-size:13px; line-height:1.7;"></div>
+      <label>عدد أيام الاشتراك (عند الموافقة - اختياري لتجاوز مدة الباقة)</label>
+      <input id="revCustomDays" type="number" style="width:100%" placeholder="30 للشهري أو 365 للسنوي" />
+      <label>أو تاريخ انتهاء مخصص (اختياري)</label>
+      <input id="revCustomExpires" type="datetime-local" style="width:100%" />
+      <label>سبب الرفض (مطلوب في حال رفض الإيصال - يظهر للمستخدم)</label>
+      <input id="revRejectReason" style="width:100%" placeholder="مثال: رقم الحوالة غير مطابق أو الصورة غير واضحة" />
+      <div class="row" style="margin-top: 14px;">
+        <button class="btn-primary" onclick="submitPaymentReview('APPROVE')">✅ موافقة وتفعيل الاشتراك</button>
+        <button class="btn-red" onclick="submitPaymentReview('REJECT')">❌ رفض الطلب</button>
+        <button class="btn-outline" onclick="document.getElementById('reviewModalBackdrop').style.display='none'">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let sb = null;
+    let snapshot = { users: [], plans: [], payments: [], admin_actions: [], trial_config: {} };
+
+    function fmtDate(d) {
+      if (!d) return "—";
+      try { return new Date(d).toLocaleString("en-GB", { hour12: false }); } catch { return d; }
+    }
+
+    async function loginAdmin() {
+      const url = document.getElementById("sbUrl").value.trim();
+      const key = document.getElementById("sbAnonKey").value.trim();
+      const email = document.getElementById("adminEmail").value.trim();
+      const password = document.getElementById("adminPassword").value;
+      const errEl = document.getElementById("loginErr");
+      errEl.textContent = "";
+      if (!url || !key || !email || !password) { errEl.textContent = "يرجى ملء جميع الحقول"; return; }
+      sb = window.supabase.createClient(url, key);
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) { errEl.textContent = error.message; return; }
+      await refreshAll();
+    }
+
+    async function logoutAdmin() {
+      if (sb) await sb.auth.signOut();
+      document.getElementById("dashboard").classList.add("hidden");
+      document.getElementById("loginBox").classList.remove("hidden");
+    }
+
+    async function refreshAll() {
+      const { data, error } = await sb.rpc("admin_get_dashboard_snapshot");
+      if (error) {
+        document.getElementById("loginErr").textContent = "فشل التحقق من صلاحية الأدمن: " + error.message;
+        return;
+      }
+      snapshot = data;
+      document.getElementById("loginBox").classList.add("hidden");
+      document.getElementById("dashboard").classList.remove("hidden");
+      renderStats();
+      renderUsers();
+      renderPlans();
+      renderTrialCfg();
+      renderPayments();
+      renderAudit();
+    }
+
+    function renderStats() {
+      const u = snapshot.users || [];
+      const count = (s) => u.filter(x => x.account_status === s).length;
+      const paid = (snapshot.payments || []).filter(p => p.status === "PAID" || p.status === "APPROVED").reduce((a, b) => a + Number(b.amount || 0), 0);
+      const pendingRev = (snapshot.payments || []).filter(p => p.status === "PENDING_REVIEW" || p.status === "PENDING").length;
+      document.getElementById("statsRow").innerHTML = `
+        <div class="stat-card"><div>إجمالي المستخدمين</div><div class="stat-val">${u.length}</div></div>
+        <div class="stat-card"><div>تجريبي (TRIAL)</div><div class="stat-val" style="color:var(--blue)">${count("TRIAL")}</div></div>
+        <div class="stat-card"><div>مشترك نشط (ACTIVE)</div><div class="stat-val" style="color:var(--emerald)">${count("ACTIVE")}</div></div>
+        <div class="stat-card"><div>طلبات بانتظار المراجعة</div><div class="stat-val" style="color:var(--amber)">${pendingRev}</div></div>
+        <div class="stat-card"><div>موقوف / محظور / منتهي</div><div class="stat-val" style="color:var(--red)">${count("EXPIRED") + count("SUSPENDED") + count("BLOCKED")}</div></div>
+        <div class="stat-card"><div>إجمالي المدفوعات المعتمدة</div><div class="stat-val" style="color:var(--emerald)">$${paid.toFixed(2)}</div></div>
+      `;
+    }
+
+    function renderUsers() {
+      const q = (document.getElementById("userSearch").value || "").toLowerCase();
+      const f = document.getElementById("statusFilter").value;
+      const list = (snapshot.users || []).filter(u => {
+        if (f !== "ALL" && u.account_status !== f) return false;
+        if (!q) return true;
+        return JSON.stringify(u).toLowerCase().includes(q);
+      });
+      document.getElementById("usersTbody").innerHTML = list.map(u => `
+        <tr>
+          <td><b>${u.display_name || "بدون اسم"}</b><br><small style="color:var(--muted)">${u.email || u.phone || u.local_user_id}</small></td>
+          <td><span class="badge b-${u.account_status}">${u.account_status}</span></td>
+          <td>${u.trial_operations_used || 0} / ${u.trial_operations_limit ?? "∞"}</td>
+          <td>${fmtDate(u.access_until)}</td>
+          <td>${(u.devices || []).length} جهاز<br><small style="color:var(--muted)">${fmtDate(u.last_sync_at)}</small></td>
+          <td><button class="btn-blue" onclick='openUserModal(${JSON.stringify(u).replace(/'/g, "&#39;")})'>إدارة</button></td>
+        </tr>
+      `).join("");
+    }
+
+    function renderPlans() {
+      document.getElementById("plansTbody").innerHTML = (snapshot.plans || []).map(p => `
+        <tr>
+          <td><code>${p.code}</code></td>
+          <td>${p.name}</td>
+          <td>${p.billing_period}</td>
+          <td>${p.price} ${p.currency}</td>
+          <td>${p.discount_percent || 0}%</td>
+          <td>${p.duration_days}</td>
+          <td>${p.is_active ? "فعالة" : "معطلة"}</td>
+          <td><button class="btn-outline" onclick='openPlanModal(${JSON.stringify(p).replace(/'/g, "&#39;")})'>تعديل</button></td>
+        </tr>
+      `).join("");
+    }
+
+    function renderTrialCfg() {
+      const c = snapshot.trial_config || {};
+      document.getElementById("cfgMode").value = c.trial_mode || "BOTH_FIRST_EXPIRES";
+      document.getElementById("cfgDays").value = c.default_trial_days ?? 30;
+      document.getElementById("cfgOps").value = c.default_operations_limit ?? 150;
+      document.getElementById("cfgTrigger").value = c.start_trigger || "REGISTRATION";
+      document.getElementById("cfgGrace").value = c.default_grace_days ?? 3;
+      document.getElementById("cfgSupport").value = c.support_contact || "";
+      document.getElementById("cfgWhatsapp").value = c.admin_whatsapp_number || "967778383570";
+      document.getElementById("cfgTransferInfo").value = c.transfer_instructions || "";
+    }
+
+    function renderPayments() {
+      document.getElementById("paymentsTbody").innerHTML = (snapshot.payments || []).map(p => `
+        <tr>
+          <td><b>${p.user_name || "بدون اسم"}</b><br><small style="color:var(--muted)">${p.user_phone || p.user_email || p.user_id}</small></td>
+          <td><b>${p.plan_name || p.billing_period || "اشتراك"}</b><br><span style="color:var(--emerald)">${p.amount} ${p.currency}</span> <small style="color:var(--muted)">(${p.provider})</small></td>
+          <td>
+            <div>رقم الحوالة: <b>${p.transfer_reference || "—"}</b></div>
+            <small style="color:var(--muted)">${p.user_note || ""}</small>
+            ${p.admin_rejection_reason ? `<div style="color:var(--red); font-size:12px;">سبب الرفض: ${p.admin_rejection_reason}</div>` : ""}
+          </td>
+          <td><span class="badge b-${p.status}">${p.status}</span></td>
+          <td>${fmtDate(p.paid_at || p.created_at)}</td>
+          <td>
+            <button class="btn-primary" onclick='openReviewModal(${JSON.stringify(p).replace(/'/g, "&#39;")})'>مراجعة / قرار</button>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    function renderAudit() {
+      document.getElementById("auditTbody").innerHTML = (snapshot.admin_actions || []).map(a => `
+        <tr>
+          <td>${fmtDate(a.created_at)}</td>
+          <td><code>${a.action_type}</code></td>
+          <td>${a.user_name || a.user_id || "عام"}</td>
+          <td>${a.reason || "—"}</td>
+          <td><small>${JSON.stringify(a.new_value || {})}</small></td>
+        </tr>
+      `).join("");
+    }
+
+    function openUserModal(u) {
+      document.getElementById("editUserId").value = u.id;
+      document.getElementById("modalUserTitle").textContent = "إدارة: " + (u.display_name || u.email || u.id);
+      document.getElementById("editStatus").value = u.raw_status || u.account_status;
+      document.getElementById("editAccessUntil").value = u.access_until ? new Date(u.access_until).toISOString().slice(0, 16) : "";
+      document.getElementById("editOpsLimit").value = u.trial_operations_limit ?? "";
+      document.getElementById("editGraceDays").value = u.grace_days ?? 3;
+      document.getElementById("editAdminNote").value = u.admin_note || "";
+      document.getElementById("userModalBackdrop").style.display = "flex";
+    }
+
+    function closeUserModal() { document.getElementById("userModalBackdrop").style.display = "none"; }
+
+    async function saveUserAccess() {
+      const uid = document.getElementById("editUserId").value;
+      const accessIso = new Date(document.getElementById("editAccessUntil").value).toISOString();
+      const opsVal = document.getElementById("editOpsLimit").value;
+      const { error } = await sb.rpc("admin_update_user_access", {
+        p_user_id: uid,
+        p_account_status: document.getElementById("editStatus").value,
+        p_access_until: accessIso,
+        p_trial_operations_limit: opsVal === "" ? null : parseInt(opsVal, 10),
+        p_grace_days: parseInt(document.getElementById("editGraceDays").value || "0", 10),
+        p_admin_note: document.getElementById("editAdminNote").value,
+        p_reason: document.getElementById("editReason").value
+      });
+      if (error) { alert(error.message); return; }
+      closeUserModal();
+      await refreshAll();
+    }
+
+    async function manualActivateUser(days) {
+      const uid = document.getElementById("editUserId").value;
+      const { error } = await sb.rpc("admin_manual_activate_subscription", {
+        p_user_id: uid,
+        p_plan_id: null,
+        p_custom_days: days,
+        p_reason: document.getElementById("editReason").value || ("تفعيل يدوي " + days + " يوم")
+      });
+      if (error) { alert(error.message); return; }
+      closeUserModal();
+      await refreshAll();
+    }
+
+    function openPlanModal(p = null) {
+      document.getElementById("planId").value = p?.id || "";
+      document.getElementById("planCode").value = p?.code || "";
+      document.getElementById("planName").value = p?.name || "";
+      document.getElementById("planDesc").value = p?.description || "";
+      document.getElementById("planPeriod").value = p?.billing_period || "MONTHLY";
+      document.getElementById("planPrice").value = p?.price ?? 4.99;
+      document.getElementById("planCurrency").value = p?.currency || "USD";
+      document.getElementById("planDays").value = p?.duration_days ?? 30;
+      document.getElementById("planDiscount").value = p?.discount_percent ?? 0;
+      document.getElementById("planActive").value = String(p?.is_active ?? true);
+      document.getElementById("planModalBackdrop").style.display = "flex";
+    }
+
+    async function savePlan() {
+      const id = document.getElementById("planId").value || null;
+      const { error } = await sb.rpc("admin_manage_plan", {
+        p_id: id,
+        p_code: document.getElementById("planCode").value.trim(),
+        p_name: document.getElementById("planName").value.trim(),
+        p_description: document.getElementById("planDesc").value.trim(),
+        p_billing_period: document.getElementById("planPeriod").value,
+        p_price: parseFloat(document.getElementById("planPrice").value),
+        p_currency: document.getElementById("planCurrency").value.trim(),
+        p_duration_days: parseInt(document.getElementById("planDays").value, 10),
+        p_discount_percent: parseFloat(document.getElementById("planDiscount").value || "0"),
+        p_is_active: document.getElementById("planActive").value === "true"
+      });
+      if (error) { alert(error.message); return; }
+      document.getElementById("planModalBackdrop").style.display = "none";
+      await refreshAll();
+    }
+
+    function openReviewModal(p) {
+      document.getElementById("revPaymentId").value = p.id;
+      document.getElementById("revCustomDays").value = p.billing_period === "YEARLY" ? 365 : 30;
+      document.getElementById("revCustomExpires").value = "";
+      document.getElementById("revRejectReason").value = p.admin_rejection_reason || "";
+      document.getElementById("revSummary").innerHTML = `
+        <div><b>المستخدم:</b> ${p.user_name || "بدون اسم"} (${p.user_phone || p.user_email || p.user_id})</div>
+        <div><b>الباقة:</b> ${p.plan_name || p.billing_period} — <b>المبلغ:</b> ${p.amount} ${p.currency}</div>
+        <div><b>رقم الحوالة:</b> ${p.transfer_reference || "غير مدخل"}</div>
+        <div><b>ملاحظة المستخدم:</b> ${p.user_note || "لا توجد"}</div>
+        <div><b>الحالة الحالية:</b> ${p.status}</div>
+      `;
+      document.getElementById("reviewModalBackdrop").style.display = "flex";
+    }
+
+    async function submitPaymentReview(decision) {
+      const paymentId = document.getElementById("revPaymentId").value;
+      const customDaysRaw = document.getElementById("revCustomDays").value;
+      const customExpRaw = document.getElementById("revCustomExpires").value;
+      const rejectReason = document.getElementById("revRejectReason").value.trim();
+      if (decision === "REJECT" && !rejectReason) {
+        alert("يرجى كتابة سبب الرفض ليظهر للمستخدم");
+        return;
+      }
+      const { error } = await sb.rpc("admin_review_payment", {
+        p_payment_id: paymentId,
+        p_decision: decision,
+        p_custom_days: customDaysRaw ? parseInt(customDaysRaw, 10) : null,
+        p_custom_expires_at: customExpRaw ? new Date(customExpRaw).toISOString() : null,
+        p_rejection_reason: rejectReason
+      });
+      if (error) { alert(error.message); return; }
+      document.getElementById("reviewModalBackdrop").style.display = "none";
+      await refreshAll();
+    }
+
+    async function saveTrialConfig() {
+      const cleanWa = document.getElementById("cfgWhatsapp").value.replace(/[^0-9]/g, "");
+      const { error } = await sb.rpc("admin_update_trial_config", {
+        p_trial_mode: document.getElementById("cfgMode").value,
+        p_default_trial_days: parseInt(document.getElementById("cfgDays").value, 10),
+        p_default_operations_limit: parseInt(document.getElementById("cfgOps").value, 10),
+        p_start_trigger: document.getElementById("cfgTrigger").value,
+        p_default_grace_days: parseInt(document.getElementById("cfgGrace").value, 10),
+        p_support_contact: document.getElementById("cfgSupport").value.trim(),
+        p_admin_whatsapp_number: cleanWa || "967778383570",
+        p_transfer_instructions: document.getElementById("cfgTransferInfo").value.trim()
+      });
+      if (error) { alert(error.message); return; }
+      alert("تم حفظ إعدادات الفترة التجريبية ورقم الواتساب بنجاح");
+      await refreshAll();
+    }
+
+    function switchTab(id, btn) {
+      ["users", "plans", "trial", "payments", "audit"].forEach(t => document.getElementById("tab-" + t).classList.add("hidden"));
+      document.getElementById("tab-" + id).classList.remove("hidden");
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+    }
+  </script>
+</body>
+</html>

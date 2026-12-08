@@ -1,0 +1,807 @@
+package com.example.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.sync.AccountStatus
+import com.example.sync.CachedPaymentEntity
+import com.example.sync.CachedPlanEntity
+import com.example.sync.LocalAccountEntity
+import com.example.sync.SyncManager
+import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.CrimsonRed
+import com.example.ui.theme.EarnedBlue
+import com.example.ui.theme.EmeraldGreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun CloudAuthDialog(
+    account: LocalAccountEntity?,
+    isBusy: Boolean,
+    errorMessage: String?,
+    onRegister: (name: String, emailOrPhone: String, password: String) -> Unit,
+    onSignIn: (emailOrPhone: String, password: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isSignInMode by remember { mutableStateOf(false) }
+    var name by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
+    var emailOrPhone by remember(account?.email, account?.phone) {
+        mutableStateOf(account?.email?.ifBlank { account.phone }.orEmpty())
+    }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 520.dp)
+                .testTag("cloud_auth_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(28.dp))
+                        Column {
+                            Text(
+                                text = if (isSignInMode) "تسجيل الدخول واستعادة الحساب" else "ربط الحساب المركزي",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalAppColors.current.text
+                            )
+                            Text(
+                                text = "لحفظ اشتراكك واستعادة بياناتك عند تغيير الهاتف",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                // Mode Switcher
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !isSignInMode,
+                        onClick = { isSignInMode = false; validationError = null },
+                        label = { Text("إنشاء / ربط حساب") },
+                        modifier = Modifier.weight(1f).testTag("auth_mode_signup")
+                    )
+                    FilterChip(
+                        selected = isSignInMode,
+                        onClick = { isSignInMode = true; validationError = null },
+                        label = { Text("لدي حساب مسبق") },
+                        modifier = Modifier.weight(1f).testTag("auth_mode_signin")
+                    )
+                }
+
+                if (!isSignInMode) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("الاسم الكامل") },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("auth_name_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = emailOrPhone,
+                    onValueChange = { emailOrPhone = it },
+                    label = { Text("البريد الإلكتروني أو رقم الهاتف") },
+                    leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("auth_contact_input")
+                )
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("كلمة المرور (6 أحرف فأكثر)") },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "إظهار/إخفاء كلمة المرور"
+                            )
+                        }
+                    },
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("auth_password_input")
+                )
+
+                val displayError = validationError ?: errorMessage
+                if (!displayError.isNullOrBlank()) {
+                    Surface(
+                        color = CrimsonRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayError,
+                            color = CrimsonRed,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val contactTrim = emailOrPhone.trim()
+                        if (!isSignInMode && name.trim().isBlank()) {
+                            validationError = "يرجى إدخال الاسم"
+                            return@Button
+                        }
+                        if (contactTrim.length < 4) {
+                            validationError = "يرجى إدخال بريد إلكتروني أو رقم هاتف صحيح"
+                            return@Button
+                        }
+                        if (password.length < 6) {
+                            validationError = "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+                            return@Button
+                        }
+                        validationError = null
+                        if (isSignInMode) {
+                            onSignIn(contactTrim, password)
+                        } else {
+                            onRegister(name.trim(), contactTrim, password)
+                        }
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("auth_submit_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text(
+                            text = if (isSignInMode) "دخول واستعادة بياناتي" else "حفظ وربط الحساب",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SubscriptionPaywallDialog(
+    account: LocalAccountEntity?,
+    plans: List<CachedPlanEntity>,
+    payments: List<CachedPaymentEntity>,
+    isBusy: Boolean,
+    onSubmitManualPayment: (
+        plan: CachedPlanEntity,
+        transferReference: String,
+        userNote: String,
+        onPreparedWhatsApp: (whatsAppUrl: String, queuedOffline: Boolean) -> Unit
+    ) -> Unit,
+    onRefreshStatus: () -> Unit,
+    onOpenAuth: () -> Unit,
+    onExportBackup: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(context, account)
+    val remainingDays = SyncManager.remainingTrialOrAccessDays(context, account)
+    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+
+    var selectedPlanForTransfer by remember { mutableStateOf<CachedPlanEntity?>(null) }
+    var transferReference by remember { mutableStateOf("") }
+    var userNote by remember { mutableStateOf("") }
+    var lastWhatsAppUrl by remember { mutableStateOf<String?>(null) }
+    var lastQueuedOffline by remember { mutableStateOf(false) }
+    var whatsappLaunchFailed by remember { mutableStateOf(false) }
+
+    fun openWhatsAppUrl(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+            whatsappLaunchFailed = false
+        } catch (_: Exception) {
+            whatsappLaunchFailed = true
+        }
+    }
+
+    val (bannerColor, statusTitle, statusSubtitle) = when (effectiveStatus) {
+        AccountStatus.ACTIVE -> Triple(
+            EmeraldGreen,
+            "اشتراكك نشط (${account?.activePlanName?.ifBlank { "مدفوع" } ?: "مدفوع"})",
+            "صالح لمدة $remainingDays يوم"
+        )
+        AccountStatus.TRIAL -> Triple(
+            EarnedBlue,
+            "الفترة التجريبية المجانية نشطة",
+            "متبقي $remainingDays يوم • العمليات: ${account?.trialOperationsUsed ?: 0}/${account?.trialOperationsLimit ?: 150}"
+        )
+        AccountStatus.GRACE_PERIOD -> Triple(
+            AmberOrange,
+            "فترة السماح المؤقتة ($remainingDays يوم)",
+            "انتهت الفترة الأساسية؛ يرجى تجديد الاشتراك لتجنب إيقاف الإضافة والتعديل."
+        )
+        AccountStatus.SUSPENDED -> Triple(
+            CrimsonRed,
+            "الحساب موقوف مؤقتاً من الإدارة",
+            account?.adminNote?.ifBlank { "تواصل مع الإدارة لإعادة التفعيل. جميع بياناتك محفوظة." }
+                ?: "تواصل مع الإدارة لإعادة التفعيل."
+        )
+        AccountStatus.BLOCKED -> Triple(
+            CrimsonRed,
+            "تم حظر الحساب من قِبل الإدارة",
+            account?.adminNote?.ifBlank { "تواصل مع الدعم الفني لمراجعة حالة الحساب." }
+                ?: "تواصل مع الدعم الفني."
+        )
+        AccountStatus.PENDING_PAYMENT -> Triple(
+            AmberOrange,
+            "بانتظار مراجعة وتفعيل الاشتراك",
+            "بمجرد مراجعة الأدمن لإيصال الدفع سيتفعل حسابك عند التحديث."
+        )
+        else -> Triple(
+            CrimsonRed,
+            "انتهت الفترة المجانية / الاشتراك",
+            "بياناتك وتقاريرك محفوظة بالكامل ولن تُحذف. اختر باقة وأرسل إيصال التحويل للمتابعة."
+        )
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .widthIn(max = 560.dp)
+                .testTag("subscription_paywall_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الاشتراك وصلاحيات الحساب",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("paywall_close_button")
+                    ) {
+                        Text("إغلاق (عرض فقط)", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                // Status Hero Box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(bannerColor.copy(alpha = 0.22f), bannerColor.copy(alpha = 0.08f))
+                            ),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        .padding(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = bannerColor)
+                            Text(
+                                text = statusTitle,
+                                fontWeight = FontWeight.Bold,
+                                color = bannerColor,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Text(
+                            text = statusSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.text
+                        )
+                        if (account != null) {
+                            Text(
+                                text = "انتهاء الصلاحية: ${dayFmt.format(Date(account.accessUntil))} • معرف الحساب: ${account.localUserId.take(10)}...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                    }
+                }
+
+                val displayPlans = if (plans.isNotEmpty()) {
+                    plans
+                } else {
+                    listOf(
+                        CachedPlanEntity(
+                            id = "default_monthly",
+                            code = "monthly_pro",
+                            name = "الاشتراك الشهري",
+                            description = "جميع المزايا + مزامنة سحابية آمنة وتقارير PDF",
+                            billingPeriod = "MONTHLY",
+                            price = 4.99,
+                            currency = "USD",
+                            durationDays = 30,
+                            discountPercent = 0.0
+                        ),
+                        CachedPlanEntity(
+                            id = "default_yearly",
+                            code = "yearly_pro",
+                            name = "الاشتراك السنوي (وفر 33%)",
+                            description = "اشتراك سنة كاملة مع أولوية الدعم والنسخ الاحتياطي",
+                            billingPeriod = "YEARLY",
+                            price = 39.99,
+                            currency = "USD",
+                            durationDays = 365,
+                            discountPercent = 33.0
+                        )
+                    )
+                }
+
+                val activeTransferPlan = selectedPlanForTransfer
+                if (activeTransferPlan == null) {
+                    Text(
+                        text = "اختر باقة الاشتراك (الدفع بالتحويل البنكي / الحوالة)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+
+                    displayPlans.forEach { plan ->
+                        val finalPrice = plan.price * (1.0 - plan.discountPercent / 100.0)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = LocalAppColors.current.bg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (plan.billingPeriod == "YEARLY") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = plan.name,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    if (plan.description.isNotBlank()) {
+                                        Text(
+                                            text = plan.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = String.format(Locale.US, "%.2f %s / %d يوم", finalPrice, plan.currency, plan.durationDays),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = EmeraldGreen
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        selectedPlanForTransfer = plan
+                                        lastWhatsAppUrl = null
+                                        whatsappLaunchFailed = false
+                                    },
+                                    enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("subscribe_plan_button_${plan.code}")
+                                ) {
+                                    Text("اشترك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Manual Bank Transfer & WhatsApp Receipt Screen
+                    val finalPrice = activeTransferPlan.price * (1.0 - activeTransferPlan.discountPercent / 100.0)
+                    val periodAr = if (activeTransferPlan.billingPeriod.equals("YEARLY", true)) "سنوي" else "شهري"
+                    val waNumber = SyncManager.normalizeWhatsappDigits(account?.adminWhatsappNumber)
+                    val transferInfo = account?.transferInstructions?.ifBlank {
+                        SyncManager.DEFAULT_TRANSFER_INSTRUCTIONS
+                    } ?: SyncManager.DEFAULT_TRANSFER_INSTRUCTIONS
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = LocalAppColors.current.bg,
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manual_transfer_panel")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "تفاصيل التحويل وإرسال الإيصال",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldGreen
+                                )
+                                TextButton(onClick = { selectedPlanForTransfer = null }) {
+                                    Text("تغيير الباقة")
+                                }
+                            }
+
+                            HorizontalDivider(color = LocalAppColors.current.border)
+
+                            Text(
+                                text = "• نوع الاشتراك: $periodAr (${activeTransferPlan.name})\n• قيمة الاشتراك: ${String.format(Locale.US, "%.2f %s", finalPrice, activeTransferPlan.currency)} / ${activeTransferPlan.durationDays} يوم",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = LocalAppColors.current.text
+                            )
+
+                            Surface(
+                                color = EarnedBlue.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "بيانات التحويل البنكي / الحوالة:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EarnedBlue
+                                    )
+                                    Text(
+                                        text = transferInfo,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = "رقم واتساب الإدارة: +$waNumber",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGreen
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = transferReference,
+                                onValueChange = { transferReference = it },
+                                label = { Text("رقم الحوالة / المرجع البنكي") },
+                                leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("transfer_reference_input")
+                            )
+
+                            OutlinedTextField(
+                                value = userNote,
+                                onValueChange = { userNote = it },
+                                label = { Text("ملاحظة للإدارة (اختياري)") },
+                                leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null) },
+                                singleLine = false,
+                                maxLines = 2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("transfer_note_input")
+                            )
+
+                            Surface(
+                                color = AmberOrange.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "📌 أرسل صورة إيصال الدفع في محادثة الواتساب، وانتظر تأكيد الأدمن.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AmberOrange,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    onSubmitManualPayment(activeTransferPlan, transferReference, userNote) { waUrl, queuedOffline ->
+                                        lastWhatsAppUrl = waUrl
+                                        lastQueuedOffline = queuedOffline
+                                        openWhatsAppUrl(waUrl)
+                                    }
+                                },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("send_whatsapp_receipt_button")
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Default.Send, contentDescription = null, tint = Color.White)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "إرسال إيصال الدفع عبر واتساب",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            if (lastWhatsAppUrl != null) {
+                                Surface(
+                                    color = EmeraldGreen.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (lastQueuedOffline) {
+                                                "تم حفظ الطلب محلياً بحالة (بانتظار المراجعة) وسيُرسل تلقائياً عند توفر الإنترنت."
+                                            } else {
+                                                "تم تسجيل طلبك بحالة (بانتظار المراجعة). بعد إرسال صورة الإيصال في واتساب سيتم التفعيل فور موافقة الأدمن."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.text
+                                        )
+                                        if (whatsappLaunchFailed || lastQueuedOffline) {
+                                            OutlinedButton(
+                                                onClick = { lastWhatsAppUrl?.let { openWhatsAppUrl(it) } },
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            ) {
+                                                Text("فتح محادثة واتساب الآن")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Utility & Recovery Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRefreshStatus,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("refresh_subscription_status_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تحديث الحالة")
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenAuth,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_cloud_auth_from_paywall")
+                    ) {
+                        Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("الحساب / الاستعادة")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onExportBackup,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("export_backup_from_paywall")
+                    ) {
+                        Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تصدير نسخة")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            account?.localUserId?.let { clipboard.setText(AnnotatedString(it)) }
+                            val waSupportUrl = SyncManager.buildWhatsAppSupportUrl(account)
+                            openWhatsAppUrl(waSupportUrl)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("contact_support_button")
+                    ) {
+                        Icon(Icons.Default.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تواصل واتساب")
+                    }
+                }
+
+                if (payments.isNotEmpty()) {
+                    HorizontalDivider(color = LocalAppColors.current.border)
+                    Text(
+                        text = "سجل طلبات الاشتراك والمدفوعات",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    payments.take(6).forEach { pay ->
+                        val (statusAr, statusColor) = when (pay.status) {
+                            com.example.sync.PaymentStatus.APPROVED, com.example.sync.PaymentStatus.PAID -> "مقبول ومفعّل" to EmeraldGreen
+                            com.example.sync.PaymentStatus.REJECTED, com.example.sync.PaymentStatus.FAILED -> "مرفوض" to CrimsonRed
+                            else -> "بانتظار المراجعة" to AmberOrange
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = LocalAppColors.current.bg,
+                            border = BorderStroke(1.dp, LocalAppColors.current.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${pay.planName.ifBlank { pay.billingPeriod }} • ${String.format(Locale.US, "%.2f %s", pay.amount, pay.currency)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = statusAr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor
+                                    )
+                                }
+                                if (pay.transferReference.isNotBlank()) {
+                                    Text(
+                                        text = "رقم الحوالة: ${pay.transferReference}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textSub
+                                    )
+                                }
+                                if (!pay.isSyncedToServer) {
+                                    Text(
+                                        text = "⏳ محفوظ محلياً — سيُرسل للخادم تلقائياً عند توفر الإنترنت",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EarnedBlue
+                                    )
+                                }
+                                if (pay.failureReason.isNotBlank()) {
+                                    Text(
+                                        text = "سبب الرفض / ملاحظة الإدارة: ${pay.failureReason}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CrimsonRed
+                                    )
+                                }
+                                if (pay.status == com.example.sync.PaymentStatus.PENDING_REVIEW || pay.status == com.example.sync.PaymentStatus.PENDING) {
+                                    TextButton(
+                                        onClick = {
+                                            val waUrl = SyncManager.buildWhatsAppPaymentUrl(
+                                                account = account,
+                                                planName = pay.planName.ifBlank { pay.billingPeriod },
+                                                billingPeriod = pay.billingPeriod,
+                                                amount = pay.amount,
+                                                currency = pay.currency,
+                                                transferReference = pay.transferReference,
+                                                userNote = pay.userNote,
+                                                timestampMs = pay.createdAt
+                                            )
+                                            openWhatsAppUrl(waUrl)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("فتح واتساب لإرسال الإيصال", color = EmeraldGreen)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

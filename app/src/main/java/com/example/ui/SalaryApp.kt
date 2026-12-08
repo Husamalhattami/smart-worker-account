@@ -131,13 +131,24 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val salaryHistoriesState by viewModel.salaryHistoriesState.collectAsState()
     val leavesState by viewModel.leavesState.collectAsState()
     val pieceTypesState by viewModel.pieceTypesState.collectAsState()
+    val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
+    val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
+    val isSyncingNow by viewModel.isSyncingNow.collectAsStateWithLifecycle()
+    val cachedPlansState by viewModel.cachedPlansState.collectAsStateWithLifecycle()
+    val cachedPaymentsState by viewModel.cachedPaymentsState.collectAsStateWithLifecycle()
+    val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
+    val cloudAuthBusy by viewModel.cloudAuthBusy.collectAsStateWithLifecycle()
+    val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
+        viewModel.refreshSubscriptionStatus()
         viewModel.userNotice.collect { notice ->
             Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
         }
     }
 
     var showMainMenuDialog by remember { mutableStateOf(false) }
+    var showAccountSyncDialog by remember { mutableStateOf(false) }
+    var showCloudAuthDialog by remember { mutableStateOf(false) }
     var showDeveloperInfoDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var fileOpNotification by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -176,6 +187,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshSubscriptionStatus()
                 hasRecordPermission = ContextCompat.checkSelfPermission(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
@@ -533,6 +545,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onPrintBalancesReport = {
                 showPrintWorkersOptionsDialog = true
+            },
+            onOpenCloudAuth = {
+                viewModel.clearCloudAuthError()
+                showCloudAuthDialog = true
             }
         )
     } else {
@@ -987,6 +1003,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 AdMobManager.showInterstitial(activity) {
                     showPieceTypesDialog = true
                 }
+            },
+            onOpenAccountSync = {
+                showMainMenuDialog = false
+                showAccountSyncDialog = true
+            },
+            onOpenSubscription = {
+                showMainMenuDialog = false
+                viewModel.openSubscriptionPaywall()
             }
         )
     }
@@ -1456,6 +1480,68 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onDelete = { txToDelete ->
                 viewModel.deleteTransaction(txToDelete)
             }
+        )
+    }
+
+    if (showAccountSyncDialog) {
+        AccountSyncDialog(
+            account = localAccountState,
+            pendingCount = pendingSyncCount,
+            isSyncing = isSyncingNow,
+            onSyncNow = { viewModel.triggerManualSync() },
+            onSaveProfile = { name, contact -> viewModel.updateCloudProfileIdentity(name, contact) },
+            onOpenAuth = {
+                showAccountSyncDialog = false
+                viewModel.clearCloudAuthError()
+                showCloudAuthDialog = true
+            },
+            onOpenPlans = {
+                showAccountSyncDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
+            onDismiss = { showAccountSyncDialog = false }
+        )
+    }
+
+    if (showCloudAuthDialog) {
+        CloudAuthDialog(
+            account = localAccountState,
+            isBusy = cloudAuthBusy,
+            errorMessage = cloudAuthError,
+            onRegister = { name, contact, pass ->
+                viewModel.registerCloudAccount(name, contact, pass) {
+                    showCloudAuthDialog = false
+                }
+            },
+            onSignIn = { contact, pass ->
+                viewModel.signInCloudAccount(contact, pass) {
+                    showCloudAuthDialog = false
+                }
+            },
+            onDismiss = { showCloudAuthDialog = false }
+        )
+    }
+
+    if (requireSubscriptionPaywall) {
+        SubscriptionPaywallDialog(
+            account = localAccountState,
+            plans = cachedPlansState,
+            payments = cachedPaymentsState,
+            isBusy = cloudAuthBusy,
+            onSubmitManualPayment = { plan, ref, note, onPrepared ->
+                viewModel.submitManualTransferPayment(plan, ref, note, onPrepared)
+            },
+            onRefreshStatus = { viewModel.refreshSubscriptionStatus() },
+            onOpenAuth = {
+                viewModel.dismissSubscriptionPaywall()
+                viewModel.clearCloudAuthError()
+                showCloudAuthDialog = true
+            },
+            onExportBackup = {
+                viewModel.dismissSubscriptionPaywall()
+                showBackupDialog = true
+            },
+            onDismiss = { viewModel.dismissSubscriptionPaywall() }
         )
     }
     }
@@ -6808,7 +6894,8 @@ fun WelcomeLoginScreen(
     onLogin: (String, Boolean) -> Unit,
     onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, Boolean, String, List<Pair<String, Double>>) -> Unit,
     onDeleteUser: (String) -> Unit,
-    onPrintBalancesReport: (() -> Unit)? = null
+    onPrintBalancesReport: (() -> Unit)? = null,
+    onOpenCloudAuth: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var rememberChoice by remember(alwaysOpenDefaultAccount) { mutableStateOf(alwaysOpenDefaultAccount) }
@@ -6885,6 +6972,22 @@ fun WelcomeLoginScreen(
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
+
+            if (onOpenCloudAuth != null) {
+                OutlinedButton(
+                    onClick = onOpenCloudAuth,
+                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("welcome_cloud_auth_button")
+                ) {
+                    Icon(Icons.Default.CloudSync, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("استعادة حساب سحابي / تسجيل الدخول", color = EarnedBlue, fontWeight = FontWeight.SemiBold)
+                }
+            }
 
             // Multi-Worker Accounts Card (If registered workers exist)
             if (registeredUsers.isNotEmpty()) {
@@ -7698,7 +7801,9 @@ fun MainMenuDialog(
     onPrintBalancesReport: () -> Unit = {},
     onSettleAccount: () -> Unit = {},
     onManageLeaves: () -> Unit = {},
-    onOpenPieceTypes: () -> Unit = {}
+    onOpenPieceTypes: () -> Unit = {},
+    onOpenAccountSync: () -> Unit = {},
+    onOpenSubscription: () -> Unit = {}
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
@@ -7832,6 +7937,25 @@ fun MainMenuDialog(
                         }
 
                         HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.6f), thickness = 1.dp)
+
+                        // Section 0: Cloud Account, Sync & Subscription
+                        MenuSectionGroup(title = "الحساب المركزي والمزامنة والاشتراك") {
+                            MenuOptionCard(
+                                title = "☁️ الحساب السحابي والمزامنة",
+                                subtitle = "حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة",
+                                icon = Icons.Default.CloudSync,
+                                color = EarnedBlue,
+                                onClick = { dismissWithAnimation(); onOpenAccountSync() }
+                            )
+                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                            MenuOptionCard(
+                                title = "💳 الباقات والاشتراك",
+                                subtitle = "عرض حالة التجربة المجانية والترقية للباقات الشهرية والسنوية",
+                                icon = Icons.Default.WorkspacePremium,
+                                color = AmberOrange,
+                                onClick = { dismissWithAnimation(); onOpenSubscription() }
+                            )
+                        }
 
                         // Section 1: Settings & Customization
                         MenuSectionGroup(title = "إعدادات التطبيق والحساب") {

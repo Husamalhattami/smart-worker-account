@@ -12,9 +12,24 @@ data class LocalAccountEntity(
     val deviceId: String,
     val displayName: String = "",
     val contactInfo: String = "",
-    val accountStatus: String = "TRIAL", // TRIAL, ACTIVE, EXPIRED, SUSPENDED
+    val email: String = "",
+    val phone: String = "",
+    val accountStatus: String = AccountStatus.TRIAL,
     val trialStartedAt: Long,
+    val trialEndsAt: Long = 0L,
     val accessUntil: Long,
+    val trialOperationsLimit: Int = 150,
+    val trialOperationsUsed: Int = 0,
+    val graceDays: Int = 3,
+    val graceUntil: Long? = null,
+    val adminNote: String = "",
+    val supportContact: String = "",
+    val adminWhatsappNumber: String = "967778383570",
+    val transferInstructions: String = "التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن.",
+    val activePlanName: String = "",
+    val canWrite: Boolean = true,
+    val serverTimeOffsetMs: Long = 0L,
+    val isAuthenticatedUser: Boolean = false,
     val lastSyncAt: Long? = null,
     val lastServerVerifiedAt: Long? = null,
     val lastElapsedRealtimeMs: Long = 0L,
@@ -60,6 +75,37 @@ data class SyncQueueItemEntity(
     val syncedAt: Long? = null
 )
 
+@Entity(tableName = "cached_subscription_plans")
+data class CachedPlanEntity(
+    @PrimaryKey val id: String,
+    val code: String,
+    val name: String,
+    val description: String,
+    val billingPeriod: String,
+    val price: Double,
+    val currency: String,
+    val durationDays: Int,
+    val discountPercent: Double
+)
+
+@Entity(tableName = "cached_payments")
+data class CachedPaymentEntity(
+    @PrimaryKey val id: String,
+    val clientUuid: String = "",
+    val planName: String = "",
+    val billingPeriod: String = "MONTHLY",
+    val amount: Double,
+    val currency: String,
+    val status: String,
+    val provider: String,
+    val transferReference: String = "",
+    val userNote: String = "",
+    val paidAt: Long?,
+    val createdAt: Long,
+    val failureReason: String,
+    val isSyncedToServer: Boolean = true
+)
+
 object SyncQueueStatus {
     const val PENDING = "PENDING"
     const val IN_FLIGHT = "IN_FLIGHT"
@@ -67,9 +113,21 @@ object SyncQueueStatus {
     const val FAILED_RETRYABLE = "FAILED_RETRYABLE"
 }
 
+object PaymentStatus {
+    const val PENDING = "PENDING"
+    const val PENDING_REVIEW = "PENDING_REVIEW"
+    const val APPROVED = "APPROVED"
+    const val REJECTED = "REJECTED"
+    const val PAID = "PAID"
+    const val FAILED = "FAILED"
+}
+
 object AccountStatus {
     const val TRIAL = "TRIAL"
     const val ACTIVE = "ACTIVE"
+    const val GRACE_PERIOD = "GRACE_PERIOD"
     const val EXPIRED = "EXPIRED"
     const val SUSPENDED = "SUSPENDED"
+    const val BLOCKED = "BLOCKED"
+    const val PENDING_PAYMENT = "PENDING_PAYMENT"
 }

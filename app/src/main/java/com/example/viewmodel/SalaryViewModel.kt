@@ -207,8 +207,152 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     val pendingSyncCount: StateFlow<Int> = SyncManager.observePendingCount(application)
         .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
+    val cachedPlansState: StateFlow<List<CachedPlanEntity>> = SyncManager.observePlans(application)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val cachedPaymentsState: StateFlow<List<CachedPaymentEntity>> = SyncManager.observePayments(application)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     private val _isSyncingNow = MutableStateFlow(false)
     val isSyncingNow: StateFlow<Boolean> = _isSyncingNow.asStateFlow()
+
+    private val _requireSubscriptionPaywall = MutableStateFlow(false)
+    val requireSubscriptionPaywall: StateFlow<Boolean> = _requireSubscriptionPaywall.asStateFlow()
+
+    private val _cloudAuthBusy = MutableStateFlow(false)
+    val cloudAuthBusy: StateFlow<Boolean> = _cloudAuthBusy.asStateFlow()
+
+    private val _cloudAuthError = MutableStateFlow<String?>(null)
+    val cloudAuthError: StateFlow<String?> = _cloudAuthError.asStateFlow()
+
+    fun openSubscriptionPaywall() {
+        _requireSubscriptionPaywall.value = true
+    }
+
+    fun dismissSubscriptionPaywall() {
+        _requireSubscriptionPaywall.value = false
+    }
+
+    fun clearCloudAuthError() {
+        _cloudAuthError.value = null
+    }
+
+    fun refreshSubscriptionStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val acc = SyncManager.refreshStatusFromServer(getApplication())
+            if (acc != null) {
+                val canWrite = SyncManager.canPerformWriteOperation(getApplication(), acc)
+                if (!canWrite && _requireSubscriptionPaywall.value) {
+                    // Keep paywall visible until activated
+                }
+            }
+        }
+    }
+
+    private suspend fun enforceWriteAccess(): Boolean {
+        val acc = SyncManager.ensureInitializedOffline(getApplication())
+        val allowed = SyncManager.canPerformWriteOperation(getApplication(), acc)
+        if (!allowed) {
+            val status = SyncManager.evaluateEffectiveLocalAccess(getApplication(), acc)
+            val msg = when (status) {
+                AccountStatus.SUSPENDED -> "⛔ تم إيقاف حسابك مؤقتاً من قِبل الإدارة"
+                AccountStatus.BLOCKED -> "🚫 هذا الحساب محظور من التعديل"
+                AccountStatus.PENDING_PAYMENT -> "⏳ اشتراكك بانتظار تأكيد الدفع من الخادم"
+                else -> "⚠️ انتهت الفترة المجانية أو الاشتراك. بياناتك محفوظة؛ يرجى الاشتراك للمتابعة."
+            }
+            _userNotice.tryEmit(msg)
+            _requireSubscriptionPaywall.value = true
+        }
+        return allowed
+    }
+
+    fun registerCloudAccount(name: String, emailOrPhone: String, password: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.registerCloudCredentials(getApplication(), name, emailOrPhone, password)) {
+                    is AuthActionResult.Success -> {
+                        _userNotice.tryEmit("✅ تم ربط الحساب المركزي بنجاح")
+                        withContext(Dispatchers.Main) { onSuccess() }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun signInCloudAccount(emailOrPhone: String, password: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.signInCloudCredentials(getApplication(), emailOrPhone, password)) {
+                    is AuthActionResult.Success -> {
+                        reloadRegisteredUsersFromPrefs()
+                        val msg = if (res.recoveredWorkersCount > 0) {
+                            "✅ تم تسجيل الدخول واستعادة ${res.recoveredWorkersCount} حساب عامل"
+                        } else {
+                            "✅ تم تسجيل الدخول ومزامنة حالة الاشتراك"
+                        }
+                        _userNotice.tryEmit(msg)
+                        withContext(Dispatchers.Main) { onSuccess() }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun submitManualTransferPayment(
+        plan: CachedPlanEntity,
+        transferReference: String,
+        userNote: String,
+        onPreparedWhatsAppUrl: (whatsAppUrl: String, queuedOffline: Boolean) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudAuthBusy.value = true
+            try {
+                val res = SyncManager.submitManualPaymentRequest(
+                    context = getApplication(),
+                    plan = plan,
+                    transferReference = transferReference,
+                    userNote = userNote
+                )
+                val msg = if (res.queuedOffline) {
+                    "💾 تم حفظ طلب الدفع محلياً (بانتظار المراجعة) وسيُرسل عند عودة الإنترنت."
+                } else {
+                    "🧾 تم إرسال طلب الدفع (بانتظار المراجعة). أرسل صورة الإيصال عبر واتساب."
+                }
+                _userNotice.tryEmit(msg)
+                withContext(Dispatchers.Main) {
+                    onPreparedWhatsAppUrl(res.whatsAppUrl, res.queuedOffline)
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    private fun reloadRegisteredUsersFromPrefs() {
+        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val savedActive = sharedPrefs.getString("active_user", null)
+        if (!savedActive.isNullOrBlank()) usersSet.add(savedActive.trim())
+        registeredUsers.value = usersSet.toList().sorted()
+        val target = savedActive?.takeIf { it.isNotBlank() } ?: registeredUsers.value.firstOrNull()
+        if (!target.isNullOrBlank()) {
+            activeUser.value = target
+            currentRepoFlow.value = getRepoForUser(target)
+        }
+    }
 
     fun triggerManualSync() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -953,6 +1097,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Explicitly Settle and Lock current active period: turns current net balance into new opening balance, resets active counters
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val txList = repository.getAllTransactionsDirect()
 
@@ -1258,6 +1403,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Leave / Vacation Management Operations
     fun addLeavePeriod(startDate: Long, endDate: Long?, reason: String = "إجازة") {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val startMidnight = Calendar.getInstance().apply {
                 timeInMillis = startDate
                 set(Calendar.HOUR_OF_DAY, 0)
@@ -1290,6 +1436,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun endOngoingLeave(leaveId: Int, endDate: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val leaves = repository.getAllLeavesDirect()
             val target = leaves.find { it.id == leaveId }
             if (target != null) {
@@ -1316,6 +1463,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteLeavePeriod(leaveId: Int) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val existing = repository.getLeaveByIdDirect(leaveId)
             repository.deleteLeaveById(leaveId)
             if (existing != null) {
@@ -1327,6 +1475,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateLeavePeriod(leave: LeaveRecord) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val updated = leave.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
             repository.updateLeave(updated)
             SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
@@ -1360,6 +1509,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         workMode: String? = null
     ) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
             val resolvedWorkMode = workMode ?: current.workMode
             val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
@@ -1480,6 +1630,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val trimmedName = name.trim()
         if (trimmedName.isBlank() || unitPrice <= 0.0) return
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
             repository.insertPieceType(pieceType)
             SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
@@ -1491,6 +1642,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun updatePieceType(pieceType: PieceType) {
         if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
                 name = pieceType.name.trim(),
                 updatedAt = System.currentTimeMillis(),
@@ -1504,6 +1656,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deletePieceType(id: Int) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val existing = repository.getPieceTypeByIdDirect(id)
             repository.deletePieceTypeById(id)
             if (existing != null) {
@@ -1521,6 +1674,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val totalAmount = quantity * pieceType.unitPrice
             val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${pieceType.unitPrice.toInt()} للقطعة)"
@@ -1557,6 +1711,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Add Direct Transaction
     fun addTransaction(type: String, amount: Double, audioPath: String? = null, text: String? = null, customTimestamp: Long? = null) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val tx = Transaction(
                 type = type,
                 amount = amount,
@@ -1722,6 +1877,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteTransaction(tx: Transaction) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             if (tx.type == "SPENDING") {
                 val cal = Calendar.getInstance().apply {
                     timeInMillis = tx.timestamp
@@ -1757,6 +1913,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateTransaction(tx: Transaction) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
             val updatedTx = tx.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
@@ -1779,6 +1936,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetAllData() {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val user = activeUser.value
             sharedPrefs.edit().remove("deleted_spending_dates_${user ?: "default"}").apply()
             repository.deleteAllTransactions()
@@ -2294,6 +2452,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val dailyRate = if (monthlySalary > 0) monthlySalary / 30.0 else 0.0
             val calMidnight = Calendar.getInstance().apply {
                 timeInMillis = effectiveStartDate
@@ -2330,6 +2489,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteSalaryHistory(id: Int) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val existing = repository.getSalaryHistoryByIdDirect(id)
             repository.deleteSalaryHistoryById(id)
             if (existing != null) {
