@@ -20,6 +20,7 @@ android {
     versionCode = 132
     versionName = "1.3.2"
     buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
+    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
