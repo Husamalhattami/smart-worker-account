@@ -19,8 +19,14 @@ android {
     targetSdk = 35
     versionCode = 132
     versionName = "1.3.2"
+    val envPublishableKey = rootProject.file(".env").takeIf { it.exists() }?.readLines()
+      ?.firstOrNull { it.trim().startsWith("SUPABASE_PUBLISHABLE_KEY=") }
+      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")
+    val supabasePublishableKey = (System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: envPublishableKey)
+      ?.takeIf { it.isNotBlank() && !it.contains("YOUR_SUPABASE") }
+      ?: "sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi"
     buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
-    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi\"")
+    buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -66,6 +72,7 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+  ignoreList.add("SUPABASE_PUBLISHABLE_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

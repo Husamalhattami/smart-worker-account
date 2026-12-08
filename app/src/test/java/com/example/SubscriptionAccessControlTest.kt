@@ -41,6 +41,13 @@ class SubscriptionAccessControlTest {
     }
 
     @Test
+    fun buildConfigHasSupabaseUrlAndPublishableKeyConfigured() {
+        assertEquals("https://uhltmyilhsjusssvughr.supabase.co", BuildConfig.SUPABASE_URL)
+        assertEquals("sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
+        assertTrue(SupabaseClient.isConfigured())
+    }
+
+    @Test
     fun trialExpiresByDaysAndRespectsGracePeriodThenBlocksWrites() = runTest {
         var fakeWallMs = 1_700_000_000_000L
         var fakeElapsedMs = 10_000L
