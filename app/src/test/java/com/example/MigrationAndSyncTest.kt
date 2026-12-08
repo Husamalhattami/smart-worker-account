@@ -186,7 +186,7 @@ class MigrationAndSyncTest {
         sqlite.close()
 
         val upgraded = Room.databaseBuilder(context, SyncDatabase::class.java, dbName)
-            .addMigrations(SyncDatabase.MIGRATION_1_2, SyncDatabase.MIGRATION_2_3)
+            .addMigrations(SyncDatabase.MIGRATION_1_2, SyncDatabase.MIGRATION_2_3, SyncDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -194,6 +194,7 @@ class MigrationAndSyncTest {
         val pays = upgraded.syncDao().getPaymentsDirect()
         assertEquals("سعيد", acc.displayName)
         assertEquals("967778383570", acc.adminWhatsappNumber)
+        assertFalse(acc.isAdmin)
         assertEquals(1, pays.size)
         assertEquals("pay-old", pays.first().id)
 

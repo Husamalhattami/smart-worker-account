@@ -67,10 +67,106 @@ data class ServerAccountStatus(
     val adminWhatsappNumber: String = "967778383570",
     val transferInstructions: String = "",
     val activePlanName: String = "",
+    val isAdmin: Boolean = false,
     val plans: List<ServerPlanDto> = emptyList(),
     val recentPayments: List<ServerPaymentDto> = emptyList(),
     val serverNow: Long = System.currentTimeMillis(),
     val ackedEventIds: Set<String> = emptySet()
+)
+
+data class AdminTrialConfigDto(
+    val trialMode: String = "BOTH_FIRST_EXPIRES",
+    val defaultTrialDays: Int = 30,
+    val defaultOperationsLimit: Int = 150,
+    val startTrigger: String = "REGISTRATION",
+    val defaultGraceDays: Int = 3,
+    val supportContact: String = "",
+    val adminWhatsappNumber: String = "967778383570",
+    val transferInstructions: String = ""
+)
+
+data class AdminDeviceDto(
+    val deviceId: String = "",
+    val deviceModel: String = "",
+    val osVersion: String = "",
+    val lastSeenAtMs: Long? = null
+)
+
+data class AdminUserDto(
+    val id: String,
+    val localUserId: String = "",
+    val displayName: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val accountStatus: String = AccountStatus.TRIAL,
+    val rawStatus: String = AccountStatus.TRIAL,
+    val trialStartedAtMs: Long? = null,
+    val trialEndsAtMs: Long? = null,
+    val accessUntilMs: Long? = null,
+    val trialOperationsUsed: Int = 0,
+    val trialOperationsLimit: Int? = null,
+    val graceDays: Int = 3,
+    val adminNote: String = "",
+    val appVersion: String = "",
+    val lastSyncAtMs: Long? = null,
+    val lastLoginAtMs: Long? = null,
+    val createdAtMs: Long? = null,
+    val devices: List<AdminDeviceDto> = emptyList()
+)
+
+data class AdminPlanDto(
+    val id: String,
+    val code: String,
+    val name: String,
+    val description: String,
+    val billingPeriod: String,
+    val price: Double,
+    val currency: String,
+    val durationDays: Int,
+    val discountPercent: Double,
+    val isActive: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+data class AdminPaymentDto(
+    val id: String,
+    val clientUuid: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
+    val userPhone: String = "",
+    val planId: String? = null,
+    val planName: String = "",
+    val billingPeriod: String = "MONTHLY",
+    val amount: Double = 0.0,
+    val currency: String = "USD",
+    val status: String = PaymentStatus.PENDING_REVIEW,
+    val provider: String = "MANUAL_TRANSFER",
+    val transferReference: String = "",
+    val userNote: String = "",
+    val adminRejectionReason: String = "",
+    val reviewedAtMs: Long? = null,
+    val paidAtMs: Long? = null,
+    val createdAtMs: Long? = null
+)
+
+data class AdminActionLogDto(
+    val id: String,
+    val userId: String? = null,
+    val userName: String = "",
+    val actionType: String = "",
+    val oldValueJson: String = "",
+    val newValueJson: String = "",
+    val reason: String = "",
+    val createdAtMs: Long? = null
+)
+
+data class AdminDashboardSnapshot(
+    val trialConfig: AdminTrialConfigDto = AdminTrialConfigDto(),
+    val plans: List<AdminPlanDto> = emptyList(),
+    val users: List<AdminUserDto> = emptyList(),
+    val payments: List<AdminPaymentDto> = emptyList(),
+    val adminActions: List<AdminActionLogDto> = emptyList()
 )
 
 data class CheckoutInitResult(
@@ -171,6 +267,75 @@ interface SupabaseTransport {
         transferReference: String,
         userNote: String
     ): TransportCallResult<ManualPaymentRpcResult>
+
+    suspend fun checkProfileIsAdmin(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean>
+
+    suspend fun adminGetDashboardSnapshot(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<AdminDashboardSnapshot>
+
+    suspend fun adminUpdateUserAccess(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String
+    ): TransportCallResult<Boolean>
+
+    suspend fun adminManualActivateSubscription(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String
+    ): TransportCallResult<Boolean>
+
+    suspend fun adminManagePlan(
+        context: Context,
+        session: SupabaseSession,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean
+    ): TransportCallResult<Boolean>
+
+    suspend fun adminUpdateTrialConfig(
+        context: Context,
+        session: SupabaseSession,
+        trialMode: String,
+        defaultTrialDays: Int,
+        defaultOperationsLimit: Int,
+        startTrigger: String,
+        defaultGraceDays: Int,
+        supportContact: String,
+        adminWhatsappNumber: String,
+        transferInstructions: String
+    ): TransportCallResult<Boolean>
+
+    suspend fun adminReviewPayment(
+        context: Context,
+        session: SupabaseSession,
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String
+    ): TransportCallResult<Boolean>
 }
 
 object SupabaseClient : SupabaseTransport {
@@ -422,7 +587,7 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
-    private fun callRpc(session: SupabaseSession, fnName: String, params: JSONObject): TransportCallResult<JSONObject> {
+    private fun callRpcRaw(session: SupabaseSession, fnName: String, params: JSONObject): TransportCallResult<String> {
         return try {
             val body = params.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder()
@@ -437,11 +602,27 @@ object SupabaseClient : SupabaseTransport {
                 if (!resp.isSuccessful) {
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
-                val obj = if (text.isBlank()) JSONObject() else JSONObject(text)
-                TransportCallResult.Success(obj)
+                TransportCallResult.Success(text)
             }
         } catch (e: Exception) {
             TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    private fun callRpc(session: SupabaseSession, fnName: String, params: JSONObject): TransportCallResult<JSONObject> {
+        return when (val raw = callRpcRaw(session, fnName, params)) {
+            is TransportCallResult.Success -> {
+                try {
+                    val text = raw.data.trim()
+                    val obj = if (text.isBlank()) JSONObject() else JSONObject(text)
+                    TransportCallResult.Success(obj)
+                } catch (e: Exception) {
+                    TransportCallResult.HttpError(500, "Invalid JSON payload from $fnName: ${e.message}", false)
+                }
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
         }
     }
 
@@ -449,6 +630,32 @@ object SupabaseClient : SupabaseTransport {
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
         sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
         return sdf.format(java.util.Date(ms))
+    }
+
+    internal fun parseIsoOrEpochMs(raw: Any?): Long? {
+        if (raw == null || raw == JSONObject.NULL) return null
+        if (raw is Number) return raw.toLong()
+        val str = raw.toString().trim()
+        if (str.isBlank() || str.equals("null", ignoreCase = true)) return null
+        str.toLongOrNull()?.let { return it }
+        return try {
+            var normalized = str.replace(" ", "T")
+            normalized = normalized.replace(Regex("\\.\\d+"), "")
+            normalized = when {
+                normalized.endsWith("Z", ignoreCase = true) ->
+                    normalized.dropLast(1) + "+0000"
+                normalized.matches(Regex(".*[+-]\\d{2}:\\d{2}$")) ->
+                    normalized.dropLast(3) + normalized.takeLast(2)
+                normalized.matches(Regex(".*[+-]\\d{2}$")) ->
+                    normalized + "00"
+                else -> normalized + "+0000"
+            }
+            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", java.util.Locale.US)
+            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            sdf.parse(normalized)?.time
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseAccountStatus(obj: JSONObject): ServerAccountStatus {
@@ -531,6 +738,7 @@ object SupabaseClient : SupabaseTransport {
             adminWhatsappNumber = obj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
             transferInstructions = obj.optString("transfer_instructions", ""),
             activePlanName = planName,
+            isAdmin = obj.optBoolean("is_admin", false),
             plans = plansList,
             recentPayments = paymentsList,
             serverNow = obj.optLong("server_now", System.currentTimeMillis()),
@@ -718,6 +926,347 @@ object SupabaseClient : SupabaseTransport {
                     )
                 )
             }
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun checkProfileIsAdmin(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (session.isAnonymous || session.userId.isBlank()) {
+            return TransportCallResult.Success(false)
+        }
+        return try {
+            // 1. Inspect current user's row in public.profiles
+            val req = Request.Builder()
+                .url("${baseUrl()}/rest/v1/profiles?select=is_admin&auth_user_id=eq.${android.net.Uri.encode(session.userId)}&limit=1")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .get()
+                .build()
+            val profileIsAdmin = httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
+                arr.length() > 0 && arr.optJSONObject(0)?.optBoolean("is_admin", false) == true
+            }
+            if (!profileIsAdmin) {
+                return TransportCallResult.Success(false)
+            }
+            // 2. Verify with server RPC is_current_admin()
+            when (val rpc = callRpcRaw(session, "is_current_admin", JSONObject())) {
+                is TransportCallResult.Success -> {
+                    val confirmed = rpc.data.trim().equals("true", ignoreCase = true)
+                    TransportCallResult.Success(confirmed)
+                }
+                is TransportCallResult.HttpError -> rpc
+                is TransportCallResult.NetworkError -> rpc
+                TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    private fun parseAdminSnapshot(obj: JSONObject): AdminDashboardSnapshot {
+        val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
+        val trialCfg = AdminTrialConfigDto(
+            trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 30),
+            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
+            startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
+            defaultGraceDays = tcObj.optInt("default_grace_days", 3),
+            supportContact = tcObj.optString("support_contact", ""),
+            adminWhatsappNumber = tcObj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
+            transferInstructions = tcObj.optString("transfer_instructions", "")
+        )
+
+        val plansList = mutableListOf<AdminPlanDto>()
+        val plansArr = obj.optJSONArray("plans")
+        if (plansArr != null) {
+            for (i in 0 until plansArr.length()) {
+                val p = plansArr.optJSONObject(i) ?: continue
+                plansList.add(
+                    AdminPlanDto(
+                        id = p.optString("id"),
+                        code = p.optString("code"),
+                        name = p.optString("name"),
+                        description = p.optString("description"),
+                        billingPeriod = p.optString("billing_period", "MONTHLY"),
+                        price = p.optDouble("price", 0.0),
+                        currency = p.optString("currency", "USD"),
+                        durationDays = p.optInt("duration_days", 30),
+                        discountPercent = p.optDouble("discount_percent", 0.0),
+                        isActive = p.optBoolean("is_active", true),
+                        sortOrder = p.optInt("sort_order", i)
+                    )
+                )
+            }
+        }
+
+        val usersList = mutableListOf<AdminUserDto>()
+        val usersArr = obj.optJSONArray("users")
+        if (usersArr != null) {
+            for (i in 0 until usersArr.length()) {
+                val u = usersArr.optJSONObject(i) ?: continue
+                val devices = mutableListOf<AdminDeviceDto>()
+                val devArr = u.optJSONArray("devices")
+                if (devArr != null) {
+                    for (j in 0 until devArr.length()) {
+                        val d = devArr.optJSONObject(j) ?: continue
+                        devices.add(
+                            AdminDeviceDto(
+                                deviceId = d.optString("device_id", ""),
+                                deviceModel = d.optString("device_model", ""),
+                                osVersion = d.optString("os_version", ""),
+                                lastSeenAtMs = parseIsoOrEpochMs(d.opt("last_seen_at"))
+                            )
+                        )
+                    }
+                }
+                usersList.add(
+                    AdminUserDto(
+                        id = u.optString("id"),
+                        localUserId = u.optString("local_user_id", ""),
+                        displayName = u.optString("display_name", ""),
+                        phone = u.optString("phone", ""),
+                        email = u.optString("email", ""),
+                        accountStatus = u.optString("account_status", AccountStatus.TRIAL),
+                        rawStatus = u.optString("raw_status", u.optString("account_status", AccountStatus.TRIAL)),
+                        trialStartedAtMs = parseIsoOrEpochMs(u.opt("trial_started_at")),
+                        trialEndsAtMs = parseIsoOrEpochMs(u.opt("trial_ends_at")),
+                        accessUntilMs = parseIsoOrEpochMs(u.opt("access_until")),
+                        trialOperationsUsed = u.optInt("trial_operations_used", 0),
+                        trialOperationsLimit = if (u.isNull("trial_operations_limit")) null else u.optInt("trial_operations_limit"),
+                        graceDays = u.optInt("grace_days", 3),
+                        adminNote = u.optString("admin_note", ""),
+                        appVersion = u.optString("app_version", ""),
+                        lastSyncAtMs = parseIsoOrEpochMs(u.opt("last_sync_at")),
+                        lastLoginAtMs = parseIsoOrEpochMs(u.opt("last_login_at")),
+                        createdAtMs = parseIsoOrEpochMs(u.opt("created_at")),
+                        devices = devices
+                    )
+                )
+            }
+        }
+
+        val paymentsList = mutableListOf<AdminPaymentDto>()
+        val payArr = obj.optJSONArray("payments")
+        if (payArr != null) {
+            for (i in 0 until payArr.length()) {
+                val py = payArr.optJSONObject(i) ?: continue
+                paymentsList.add(
+                    AdminPaymentDto(
+                        id = py.optString("id"),
+                        clientUuid = py.optString("client_uuid", ""),
+                        userId = py.optString("user_id", ""),
+                        userName = py.optString("user_name", ""),
+                        userEmail = py.optString("user_email", ""),
+                        userPhone = py.optString("user_phone", ""),
+                        planId = if (py.isNull("plan_id")) null else py.optString("plan_id").takeIf(String::isNotBlank),
+                        planName = py.optString("plan_name", ""),
+                        billingPeriod = py.optString("billing_period", "MONTHLY"),
+                        amount = py.optDouble("amount", 0.0),
+                        currency = py.optString("currency", "USD"),
+                        status = py.optString("status", PaymentStatus.PENDING_REVIEW),
+                        provider = py.optString("provider", "MANUAL_TRANSFER"),
+                        transferReference = py.optString("transfer_reference", ""),
+                        userNote = py.optString("user_note", ""),
+                        adminRejectionReason = py.optString("admin_rejection_reason", py.optString("failure_reason", "")),
+                        reviewedAtMs = parseIsoOrEpochMs(py.opt("reviewed_at")),
+                        paidAtMs = parseIsoOrEpochMs(py.opt("paid_at")),
+                        createdAtMs = parseIsoOrEpochMs(py.opt("created_at"))
+                    )
+                )
+            }
+        }
+
+        val actionsList = mutableListOf<AdminActionLogDto>()
+        val actArr = obj.optJSONArray("admin_actions")
+        if (actArr != null) {
+            for (i in 0 until actArr.length()) {
+                val a = actArr.optJSONObject(i) ?: continue
+                actionsList.add(
+                    AdminActionLogDto(
+                        id = a.optString("id"),
+                        userId = if (a.isNull("user_id")) null else a.optString("user_id").takeIf(String::isNotBlank),
+                        userName = a.optString("user_name", ""),
+                        actionType = a.optString("action_type", ""),
+                        oldValueJson = a.optJSONObject("old_value")?.toString() ?: "",
+                        newValueJson = a.optJSONObject("new_value")?.toString() ?: "",
+                        reason = a.optString("reason", ""),
+                        createdAtMs = parseIsoOrEpochMs(a.opt("created_at"))
+                    )
+                )
+            }
+        }
+
+        return AdminDashboardSnapshot(
+            trialConfig = trialCfg,
+            plans = plansList,
+            users = usersList,
+            payments = paymentsList,
+            adminActions = actionsList
+        )
+    }
+
+    override suspend fun adminGetDashboardSnapshot(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<AdminDashboardSnapshot> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        return when (val res = callRpc(session, "admin_get_dashboard_snapshot", JSONObject())) {
+            is TransportCallResult.Success -> TransportCallResult.Success(parseAdminSnapshot(res.data))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminUpdateUserAccess(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_user_id", userId)
+            .put("p_account_status", accountStatus)
+            .put("p_access_until", accessUntilMs?.let { isoUtc(it) } ?: JSONObject.NULL)
+            .put("p_trial_operations_limit", trialOperationsLimit ?: JSONObject.NULL)
+            .put("p_grace_days", graceDays)
+            .put("p_admin_note", adminNote)
+            .put("p_reason", reason.ifBlank { "تحديث إداري" })
+        return when (val res = callRpc(session, "admin_update_user_access", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminManualActivateSubscription(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val validPlanUuid = planId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        }
+        val params = JSONObject()
+            .put("p_user_id", userId)
+            .put("p_plan_id", validPlanUuid ?: JSONObject.NULL)
+            .put("p_custom_days", customDays ?: JSONObject.NULL)
+            .put("p_reason", reason.ifBlank { "تفعيل يدوي من الأدمن" })
+        return when (val res = callRpc(session, "admin_manual_activate_subscription", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminManagePlan(
+        context: Context,
+        session: SupabaseSession,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val validId = id?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        }
+        val params = JSONObject()
+            .put("p_id", validId ?: JSONObject.NULL)
+            .put("p_code", code.trim())
+            .put("p_name", name.trim())
+            .put("p_description", description.trim())
+            .put("p_billing_period", billingPeriod)
+            .put("p_price", price)
+            .put("p_currency", currency.trim().ifBlank { "USD" })
+            .put("p_duration_days", durationDays)
+            .put("p_discount_percent", discountPercent)
+            .put("p_is_active", isActive)
+        return when (val res = callRpc(session, "admin_manage_plan", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminUpdateTrialConfig(
+        context: Context,
+        session: SupabaseSession,
+        trialMode: String,
+        defaultTrialDays: Int,
+        defaultOperationsLimit: Int,
+        startTrigger: String,
+        defaultGraceDays: Int,
+        supportContact: String,
+        adminWhatsappNumber: String,
+        transferInstructions: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_trial_mode", trialMode)
+            .put("p_default_trial_days", defaultTrialDays)
+            .put("p_default_operations_limit", defaultOperationsLimit)
+            .put("p_start_trigger", startTrigger)
+            .put("p_default_grace_days", defaultGraceDays)
+            .put("p_support_contact", supportContact.trim())
+            .put("p_admin_whatsapp_number", adminWhatsappNumber.trim())
+            .put("p_transfer_instructions", transferInstructions.trim())
+        return when (val res = callRpc(session, "admin_update_trial_config", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminReviewPayment(
+        context: Context,
+        session: SupabaseSession,
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_payment_id", paymentId)
+            .put("p_decision", decision.uppercase())
+            .put("p_custom_days", customDays ?: JSONObject.NULL)
+            .put("p_custom_expires_at", customExpiresAtMs?.let { isoUtc(it) } ?: JSONObject.NULL)
+            .put("p_rejection_reason", rejectionReason.trim())
+        return when (val res = callRpc(session, "admin_review_payment", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured

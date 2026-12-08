@@ -139,6 +139,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
     val cloudAuthBusy by viewModel.cloudAuthBusy.collectAsStateWithLifecycle()
     val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
+    val adminSnapshot by viewModel.adminSnapshot.collectAsStateWithLifecycle()
+    val isAdminLoading by viewModel.isAdminLoading.collectAsStateWithLifecycle()
+    val adminError by viewModel.adminError.collectAsStateWithLifecycle()
+    val adminIsOfflineError by viewModel.adminIsOfflineError.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         viewModel.refreshSubscriptionStatus()
         viewModel.userNotice.collect { notice ->
@@ -149,6 +153,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showMainMenuDialog by remember { mutableStateOf(false) }
     var showAccountSyncDialog by remember { mutableStateOf(false) }
     var showCloudAuthDialog by remember { mutableStateOf(false) }
+    var showAdminDashboardDialog by remember { mutableStateOf(false) }
     var showDeveloperInfoDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var fileOpNotification by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -944,6 +949,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     if (showMainMenuDialog) {
         MainMenuDialog(
             appLanguage = settingsState?.appLanguage ?: "ar",
+            isAdmin = localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true,
             onDismiss = { showMainMenuDialog = false },
             onOpenAppSettings = {
                 showMainMenuDialog = false
@@ -1011,6 +1017,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onOpenSubscription = {
                 showMainMenuDialog = false
                 viewModel.openSubscriptionPaywall()
+            },
+            onOpenAdminDashboard = {
+                showMainMenuDialog = false
+                if (localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true) {
+                    viewModel.clearAdminError()
+                    showAdminDashboardDialog = true
+                    viewModel.loadAdminDashboard()
+                }
             }
         )
     }
@@ -1499,7 +1513,46 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showAccountSyncDialog = false
                 viewModel.openSubscriptionPaywall()
             },
+            onOpenAdminDashboard = {
+                showAccountSyncDialog = false
+                if (localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true) {
+                    viewModel.clearAdminError()
+                    showAdminDashboardDialog = true
+                    viewModel.loadAdminDashboard()
+                }
+            },
+            onSignOut = {
+                showAdminDashboardDialog = false
+                viewModel.signOutCloudAccount()
+            },
             onDismiss = { showAccountSyncDialog = false }
+        )
+    }
+
+    if (showAdminDashboardDialog && localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true) {
+        AdminDashboardDialog(
+            account = localAccountState,
+            snapshot = adminSnapshot,
+            isLoading = isAdminLoading,
+            errorMessage = adminError,
+            isOfflineError = adminIsOfflineError,
+            onRefresh = { viewModel.loadAdminDashboard() },
+            onUpdateUserAccess = { uid, st, until, ops, grace, note, rsn, onOk ->
+                viewModel.adminUpdateUserAccess(uid, st, until, ops, grace, note, rsn, onOk)
+            },
+            onManualActivate = { uid, planId, days, rsn, onOk ->
+                viewModel.adminManualActivateSubscription(uid, planId, days, rsn, onOk)
+            },
+            onManagePlan = { id, code, name, desc, period, price, curr, days, disc, active, onOk ->
+                viewModel.adminManagePlan(id, code, name, desc, period, price, curr, days, disc, active, onOk)
+            },
+            onUpdateTrialConfig = { mode, days, ops, trigger, grace, support, wa, instructions, onOk ->
+                viewModel.adminUpdateTrialConfig(mode, days, ops, trigger, grace, support, wa, instructions, onOk)
+            },
+            onReviewPayment = { pid, decision, days, exp, rsn, onOk ->
+                viewModel.adminReviewPayment(pid, decision, days, exp, rsn, onOk)
+            },
+            onDismiss = { showAdminDashboardDialog = false }
         )
     }
 
@@ -7790,6 +7843,7 @@ private fun exportAndShareBackup(
 @Composable
 fun MainMenuDialog(
     appLanguage: String = "ar",
+    isAdmin: Boolean = false,
     onDismiss: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenUserSettings: () -> Unit,
@@ -7803,7 +7857,8 @@ fun MainMenuDialog(
     onManageLeaves: () -> Unit = {},
     onOpenPieceTypes: () -> Unit = {},
     onOpenAccountSync: () -> Unit = {},
-    onOpenSubscription: () -> Unit = {}
+    onOpenSubscription: () -> Unit = {},
+    onOpenAdminDashboard: () -> Unit = {}
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
@@ -7955,6 +8010,17 @@ fun MainMenuDialog(
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onOpenSubscription() }
                             )
+                            if (isAdmin) {
+                                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                                MenuOptionCard(
+                                    title = "إدارة النظام",
+                                    subtitle = "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات",
+                                    icon = Icons.Default.AdminPanelSettings,
+                                    color = EmeraldGreen,
+                                    modifier = Modifier.testTag("open_admin_dashboard_button"),
+                                    onClick = { dismissWithAnimation(); onOpenAdminDashboard() }
+                                )
+                            }
                         }
 
                         // Section 1: Settings & Customization
@@ -8627,10 +8693,11 @@ fun MenuOptionCard(
     subtitle: String? = null,
     icon: ImageVector,
     color: Color,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),

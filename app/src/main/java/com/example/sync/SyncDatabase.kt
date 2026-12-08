@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedPlanEntity::class,
         CachedPaymentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SyncDatabase : RoomDatabase() {
@@ -76,6 +76,18 @@ abstract class SyncDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                fun safeExec(sql: String) {
+                    try {
+                        db.execSQL(sql)
+                    } catch (_: Exception) {
+                    }
+                }
+                safeExec("ALTER TABLE local_account ADD COLUMN isAdmin INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SyncDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -83,7 +95,7 @@ abstract class SyncDatabase : RoomDatabase() {
                     SyncDatabase::class.java,
                     "core_sync_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

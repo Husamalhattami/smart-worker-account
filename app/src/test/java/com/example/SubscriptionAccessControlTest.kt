@@ -558,4 +558,73 @@ open class FakeSupabaseTransport : SupabaseTransport {
     ): TransportCallResult<ManualPaymentRpcResult> = TransportCallResult.Success(
         ManualPaymentRpcResult("pay-$clientUuid", clientUuid, PaymentStatus.PENDING_REVIEW, 4.99, "USD")
     )
+
+    override suspend fun checkProfileIsAdmin(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> = TransportCallResult.Success(false)
+
+    override suspend fun adminGetDashboardSnapshot(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<AdminDashboardSnapshot> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    override suspend fun adminUpdateUserAccess(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    override suspend fun adminManualActivateSubscription(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    override suspend fun adminManagePlan(
+        context: Context,
+        session: SupabaseSession,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    override suspend fun adminUpdateTrialConfig(
+        context: Context,
+        session: SupabaseSession,
+        trialMode: String,
+        defaultTrialDays: Int,
+        defaultOperationsLimit: Int,
+        startTrigger: String,
+        defaultGraceDays: Int,
+        supportContact: String,
+        adminWhatsappNumber: String,
+        transferInstructions: String
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    override suspend fun adminReviewPayment(
+        context: Context,
+        session: SupabaseSession,
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
 }

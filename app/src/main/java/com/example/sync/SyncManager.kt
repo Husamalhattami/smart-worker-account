@@ -1,6 +1,9 @@
 package com.example.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
@@ -21,6 +24,15 @@ sealed interface SyncRunResult {
 sealed interface AuthActionResult {
     data class Success(val account: LocalAccountEntity, val recoveredWorkersCount: Int = 0) : AuthActionResult
     data class Error(val message: String) : AuthActionResult
+}
+
+sealed interface AdminActionResult<out T> {
+    data class Success<T>(val data: T) : AdminActionResult<T>
+    data class Error(
+        val message: String,
+        val isOffline: Boolean = false,
+        val isForbidden: Boolean = false
+    ) : AdminActionResult<Nothing>
 }
 
 data class ManualPaymentSubmission(
@@ -54,20 +66,49 @@ object SyncManager {
     @Volatile
     private var elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 
+    @Volatile
+    private var connectivityProvider: ((Context) -> Boolean)? = null
+
     internal fun setTestHooks(
         testTransport: SupabaseTransport? = null,
         wallClock: (() -> Long)? = null,
-        elapsedClock: (() -> Long)? = null
+        elapsedClock: (() -> Long)? = null,
+        isOnline: ((Context) -> Boolean)? = null
     ) {
         if (testTransport != null) transport = testTransport
         if (wallClock != null) wallClockProvider = wallClock
         if (elapsedClock != null) elapsedRealtimeProvider = elapsedClock
+        if (isOnline != null) connectivityProvider = isOnline
     }
 
     internal fun resetTestHooks() {
         transport = SupabaseClient
         wallClockProvider = { System.currentTimeMillis() }
         elapsedRealtimeProvider = { SystemClock.elapsedRealtime() }
+        connectivityProvider = null
+    }
+
+    @Suppress("DEPRECATION")
+    fun isInternetAvailable(context: Context): Boolean {
+        connectivityProvider?.let { return it(context) }
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val active = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(active) ?: return false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+            } else {
+                cm.activeNetworkInfo?.isConnected == true
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun db(context: Context) = SyncDatabase.getInstance(context)
@@ -361,18 +402,19 @@ object SyncManager {
 
         val res = transport.fetchAccountStatus(context, session, account)
         if (res is TransportCallResult.Success) {
-            if (!res.data.found) {
+            val updated = if (!res.data.found) {
                 val boot = transport.bootstrapOfflineAccount(
                     context, session, account,
                     DeviceIdentityProvider.getDeviceMetadata(context),
                     dao.getFirstInstallEvent()
                 )
                 if (boot is TransportCallResult.Success) {
-                    return applyServerStatus(context, dao, account, boot.data, session)
-                }
+                    applyServerStatus(context, dao, account, boot.data, session)
+                } else account
             } else {
-                return applyServerStatus(context, dao, account, res.data, session)
+                applyServerStatus(context, dao, account, res.data, session)
             }
+            return verifyAndPersistAdminFlag(context, dao, updated, session)
         }
         return account
     }
@@ -400,16 +442,18 @@ object SyncManager {
                     phone = phoneField.ifBlank { phoneExtracted }.ifBlank { account0.phone },
                     contactInfo = emailOrPhone.trim(),
                     supabaseUserId = authRes.data.userId,
-                    isAuthenticatedUser = true
+                    isAuthenticatedUser = true,
+                    isAdmin = false
                 )
                 dao.upsertAccount(updatedLocal)
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
-                val finalAcc = if (bootRes is TransportCallResult.Success) {
+                var finalAcc = if (bootRes is TransportCallResult.Success) {
                     applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                 } else updatedLocal
 
+                finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
                 syncNow(context)
                 AuthActionResult.Success(finalAcc)
             }
@@ -438,16 +482,18 @@ object SyncManager {
                     email = emailField,
                     phone = phoneField,
                     contactInfo = emailOrPhone.trim(),
-                    isAuthenticatedUser = true
+                    isAuthenticatedUser = true,
+                    isAdmin = false
                 )
                 dao.upsertAccount(updatedLocal)
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
-                val finalAcc = if (bootRes is TransportCallResult.Success) {
+                var finalAcc = if (bootRes is TransportCallResult.Success) {
                     applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                 } else updatedLocal
 
+                finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
                 val recovered = recoverCloudWorkersIntoLocalRoom(context, authRes.data)
                 AuthActionResult.Success(finalAcc, recoveredWorkersCount = recovered)
             }
@@ -455,6 +501,228 @@ object SyncManager {
             is TransportCallResult.NetworkError -> AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
             TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
         }
+    }
+
+    suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        transport.clearSession(context)
+        val current = ensureInitializedOffline(context)
+        val dao = db(context).syncDao()
+        val updated = current.copy(
+            supabaseUserId = null,
+            isAuthenticatedUser = false,
+            isAdmin = false
+        )
+        dao.upsertAccount(updated)
+        return updated
+    }
+
+    private suspend fun verifyAndPersistAdminFlag(
+        context: Context,
+        dao: SyncDao,
+        account: LocalAccountEntity,
+        session: SupabaseSession
+    ): LocalAccountEntity {
+        if (session.isAnonymous || !account.isAuthenticatedUser) {
+            return if (account.isAdmin) {
+                account.copy(isAdmin = false).also { dao.upsertAccount(it) }
+            } else {
+                account
+            }
+        }
+        return when (val check = transport.checkProfileIsAdmin(context, session)) {
+            is TransportCallResult.Success -> {
+                val resolvedAdmin = check.data
+                if (resolvedAdmin != account.isAdmin) {
+                    account.copy(isAdmin = resolvedAdmin).also { dao.upsertAccount(it) }
+                } else {
+                    account
+                }
+            }
+            else -> account
+        }
+    }
+
+    private suspend fun requireAdminOnlineSession(context: Context): Pair<SupabaseSession?, AdminActionResult.Error?> {
+        if (!isInternetAvailable(context)) {
+            return null to AdminActionResult.Error(
+                message = "عمليات إدارة النظام تتطلب اتصالاً نشطاً بالإنترنت.",
+                isOffline = true
+            )
+        }
+        if (!transport.isConfigured()) {
+            return null to AdminActionResult.Error("الخدمة السحابية غير مهيأة")
+        }
+        val sessionRes = transport.ensureSession(context)
+        val session = when (sessionRes) {
+            is TransportCallResult.Success -> sessionRes.data
+            is TransportCallResult.HttpError -> return null to AdminActionResult.Error("خطأ في المصادقة (${sessionRes.code})")
+            is TransportCallResult.NetworkError -> return null to AdminActionResult.Error(
+                "تعذر الاتصال بالإنترنت: ${sessionRes.message}",
+                isOffline = true
+            )
+            TransportCallResult.NotConfigured -> return null to AdminActionResult.Error("الخدمة السحابية غير مهيأة")
+        }
+        if (session.isAnonymous) {
+            clearLocalAdminFlag(context)
+            return null to AdminActionResult.Error("غير مصرح: يجب تسجيل الدخول بحساب أدمن", isForbidden = true)
+        }
+        when (val check = transport.checkProfileIsAdmin(context, session)) {
+            is TransportCallResult.Success -> {
+                if (!check.data) {
+                    clearLocalAdminFlag(context)
+                    return null to AdminActionResult.Error("غير مصرح: هذا الحساب لا يملك صلاحية الأدمن", isForbidden = true)
+                }
+                db(context).syncDao().getAccountDirect()?.let { acc ->
+                    if (!acc.isAdmin) db(context).syncDao().upsertAccount(acc.copy(isAdmin = true))
+                }
+            }
+            is TransportCallResult.HttpError -> {
+                if (check.code == 401 || check.code == 403 || check.message.contains("Forbidden", ignoreCase = true)) {
+                    clearLocalAdminFlag(context)
+                    return null to AdminActionResult.Error("غير مصرح: صلاحية الأدمن مطلوبة", isForbidden = true)
+                }
+                return null to AdminActionResult.Error(friendlyAdminError(check.code, check.message))
+            }
+            is TransportCallResult.NetworkError -> {
+                return null to AdminActionResult.Error("تعذر الاتصال بالإنترنت: ${check.message}", isOffline = true)
+            }
+            TransportCallResult.NotConfigured -> {
+                return null to AdminActionResult.Error("الخدمة السحابية غير مهيأة")
+            }
+        }
+        return session to null
+    }
+
+    private suspend fun clearLocalAdminFlag(context: Context) {
+        val dao = db(context).syncDao()
+        val acc = dao.getAccountDirect() ?: return
+        if (acc.isAdmin) {
+            dao.upsertAccount(acc.copy(isAdmin = false))
+        }
+    }
+
+    private fun friendlyAdminError(code: Int, raw: String): String {
+        return when {
+            code == 401 || code == 403 || raw.contains("Forbidden", ignoreCase = true) || raw.contains("admin privilege", ignoreCase = true) ->
+                "غير مصرح: هذه العملية تتطلب صلاحية أدمن معتمدة من الخادم."
+            else -> "تعذر تنفيذ العملية الإدارية: $raw"
+        }
+    }
+
+    private suspend fun <T> mapAdminTransportFailure(context: Context, err: TransportCallResult<T>): AdminActionResult.Error {
+        return when (err) {
+            is TransportCallResult.HttpError -> {
+                val forbidden = err.code == 401 || err.code == 403 || err.message.contains("Forbidden", ignoreCase = true)
+                if (forbidden) clearLocalAdminFlag(context)
+                AdminActionResult.Error(friendlyAdminError(err.code, err.message), isForbidden = forbidden)
+            }
+            is TransportCallResult.NetworkError -> {
+                AdminActionResult.Error("انقطع الاتصال بالإنترنت: ${err.message}", isOffline = true)
+            }
+            TransportCallResult.NotConfigured -> AdminActionResult.Error("الخدمة السحابية غير مهيأة")
+            is TransportCallResult.Success -> AdminActionResult.Error("خطأ غير متوقع")
+        }
+    }
+
+    suspend fun adminLoadDashboardSnapshot(context: Context): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        return when (val res = transport.adminGetDashboardSnapshot(context, session)) {
+            is TransportCallResult.Success -> AdminActionResult.Success(res.data)
+            else -> mapAdminTransportFailure(context, res)
+        }
+    }
+
+    suspend fun adminUpdateUserAccess(
+        context: Context,
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminUpdateUserAccess(
+            context, session, userId, accountStatus, accessUntilMs, trialOperationsLimit, graceDays, adminNote, reason
+        )
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminManualActivateSubscription(
+        context: Context,
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminManualActivateSubscription(context, session, userId, planId, customDays, reason)
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminManagePlan(
+        context: Context,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminManagePlan(
+            context, session, id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive
+        )
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminUpdateTrialConfig(
+        context: Context,
+        trialMode: String,
+        defaultTrialDays: Int,
+        defaultOperationsLimit: Int,
+        startTrigger: String,
+        defaultGraceDays: Int,
+        supportContact: String,
+        adminWhatsappNumber: String,
+        transferInstructions: String
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminUpdateTrialConfig(
+            context, session, trialMode, defaultTrialDays, defaultOperationsLimit, startTrigger, defaultGraceDays, supportContact, adminWhatsappNumber, transferInstructions
+        )
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminReviewPayment(
+        context: Context,
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminReviewPayment(
+            context, session, paymentId, decision, customDays, customExpiresAtMs, rejectionReason
+        )
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
     }
 
     private suspend fun recoverCloudWorkersIntoLocalRoom(context: Context, session: SupabaseSession): Int {
@@ -810,6 +1078,7 @@ object SyncManager {
             canWrite = server.canWrite,
             serverTimeOffsetMs = offset,
             isAuthenticatedUser = current.isAuthenticatedUser || !session.isAnonymous,
+            isAdmin = !session.isAnonymous && server.isAdmin,
             lastSyncAt = server.serverNow,
             lastServerVerifiedAt = server.serverNow,
             lastElapsedRealtimeMs = elapsedNow,

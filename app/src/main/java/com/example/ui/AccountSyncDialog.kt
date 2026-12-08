@@ -6,9 +6,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.LockPerson
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -43,6 +45,8 @@ fun AccountSyncDialog(
     onSaveProfile: (String, String) -> Unit,
     onOpenAuth: () -> Unit = {},
     onOpenPlans: () -> Unit = {},
+    onOpenAdminDashboard: () -> Unit = {},
+    onSignOut: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -236,6 +240,35 @@ fun AccountSyncDialog(
                         Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("الباقات والاشتراك")
+                    }
+                }
+
+                if (account?.isAdmin == true && account.isAuthenticatedUser) {
+                    Button(
+                        onClick = onOpenAdminDashboard,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("account_sync_admin_dashboard_button")
+                    ) {
+                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("إدارة النظام", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+
+                if (account?.isAuthenticatedUser == true) {
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("sign_out_cloud_button")
+                    ) {
+                        Icon(Icons.Default.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed)
                     }
                 }
 

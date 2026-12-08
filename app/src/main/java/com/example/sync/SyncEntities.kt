@@ -30,6 +30,7 @@ data class LocalAccountEntity(
     val canWrite: Boolean = true,
     val serverTimeOffsetMs: Long = 0L,
     val isAuthenticatedUser: Boolean = false,
+    val isAdmin: Boolean = false,
     val lastSyncAt: Long? = null,
     val lastServerVerifiedAt: Long? = null,
     val lastElapsedRealtimeMs: Long = 0L,

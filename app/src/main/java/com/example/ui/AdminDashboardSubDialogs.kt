@@ -1,0 +1,703 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.sync.AccountStatus
+import com.example.sync.AdminPaymentDto
+import com.example.sync.AdminPlanDto
+import com.example.sync.AdminUserDto
+import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.CrimsonRed
+import com.example.ui.theme.EarnedBlue
+import com.example.ui.theme.EmeraldGreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+internal fun AdminUserManageModal(
+    user: AdminUserDto,
+    plans: List<AdminPlanDto>,
+    isBusy: Boolean,
+    isOnline: Boolean,
+    onUpdateUserAccess: (
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String
+    ) -> Unit,
+    onManualActivate: (
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val oneDayMs = 86_400_000L
+
+    var selectedStatus by remember(user.id) { mutableStateOf(user.rawStatus.ifBlank { user.accountStatus }) }
+    var daysFromNowText by remember(user.id) {
+        val remDays = user.accessUntilMs?.let { ((it - System.currentTimeMillis()) / oneDayMs).coerceAtLeast(0L) } ?: 30L
+        mutableStateOf(remDays.toString())
+    }
+    var opsLimitText by remember(user.id) { mutableStateOf(user.trialOperationsLimit?.toString().orEmpty()) }
+    var graceDaysText by remember(user.id) { mutableStateOf(user.graceDays.toString()) }
+    var adminNote by remember(user.id) { mutableStateOf(user.adminNote) }
+    var reason by remember(user.id) { mutableStateOf("تحديث من إدارة التطبيق") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val statusChoices = listOf(
+        AccountStatus.ACTIVE to "نشط (ACTIVE)",
+        AccountStatus.TRIAL to "تجريبي (TRIAL)",
+        AccountStatus.GRACE_PERIOD to "سماح (GRACE)",
+        AccountStatus.EXPIRED to "منتهي (EXPIRED)",
+        AccountStatus.SUSPENDED to "موقوف (SUSPENDED)",
+        AccountStatus.BLOCKED to "محظور (BLOCKED)"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 540.dp)
+                .testTag("admin_user_manage_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "إدارة صلاحية المستخدم",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = user.displayName.ifBlank { user.email.ifBlank { user.phone.ifBlank { user.localUserId } } },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textMuted
+                        )
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                // Quick manual activation buttons (Monthly / Yearly / Plans)
+                Text(
+                    text = "تفعيل اشتراك يدوي سريع",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldGreen
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val monthlyPlan = plans.firstOrNull { it.billingPeriod.equals("MONTHLY", ignoreCase = true) }
+                            onManualActivate(
+                                user.id,
+                                monthlyPlan?.id,
+                                30,
+                                reason.ifBlank { "تفعيل يدوي شهري (30 يوم)" }
+                            )
+                        },
+                        enabled = !isBusy && isOnline,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_activate_monthly_button")
+                    ) {
+                        Text("تفعيل شهري (30 يوم)", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            val yearlyPlan = plans.firstOrNull { it.billingPeriod.equals("YEARLY", ignoreCase = true) }
+                            onManualActivate(
+                                user.id,
+                                yearlyPlan?.id,
+                                365,
+                                reason.ifBlank { "تفعيل يدوي سنوي (365 يوم)" }
+                            )
+                        },
+                        enabled = !isBusy && isOnline,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_activate_yearly_button")
+                    ) {
+                        Text("تفعيل سنوي (365 يوم)", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.4f))
+
+                Text(
+                    text = "تعديل الحالة والصلاحية",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    statusChoices.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { (code, label) ->
+                                FilterChip(
+                                    selected = selectedStatus == code,
+                                    onClick = { selectedStatus = code },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("admin_status_chip_$code")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = daysFromNowText,
+                    onValueChange = { daysFromNowText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("مدة الصلاحية بالأيام من الآن (الحالي حتى: ${user.accessUntilMs?.let { dateFmt.format(Date(it)) } ?: "—"})") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_user_days_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = opsLimitText,
+                        onValueChange = { opsLimitText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("حد العمليات (فارغ=مفتوح)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = graceDaysText,
+                        onValueChange = { graceDaysText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("أيام السماح") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = adminNote,
+                    onValueChange = { adminNote = it },
+                    label = { Text("ملاحظة تظهر للمستخدم") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("سبب الإجراء (يُحفظ في سجل الأدمن)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                validationError?.let { err ->
+                    Text(err, color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Button(
+                    onClick = {
+                        val days = daysFromNowText.toLongOrNull()
+                        val targetAccessMs = if (days != null) {
+                            System.currentTimeMillis() + days * oneDayMs
+                        } else {
+                            user.accessUntilMs ?: (System.currentTimeMillis() + 30L * oneDayMs)
+                        }
+                        val opsLimit = opsLimitText.trim().takeIf { it.isNotBlank() }?.toIntOrNull()
+                        val grace = graceDaysText.trim().toIntOrNull() ?: user.graceDays
+                        onUpdateUserAccess(
+                            user.id,
+                            selectedStatus,
+                            targetAccessMs,
+                            opsLimit,
+                            grace,
+                            adminNote.trim(),
+                            reason.trim().ifBlank { "تحديث من لوحة الإدارة" }
+                        )
+                    },
+                    enabled = !isBusy && isOnline,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_save_user_access_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("حفظ التغييرات", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdminPlanEditorModal(
+    existingPlan: AdminPlanDto?,
+    isBusy: Boolean,
+    isOnline: Boolean,
+    onSavePlan: (
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var code by remember(existingPlan?.id) { mutableStateOf(existingPlan?.code.orEmpty()) }
+    var name by remember(existingPlan?.id) { mutableStateOf(existingPlan?.name.orEmpty()) }
+    var description by remember(existingPlan?.id) { mutableStateOf(existingPlan?.description.orEmpty()) }
+    var billingPeriod by remember(existingPlan?.id) { mutableStateOf(existingPlan?.billingPeriod ?: "MONTHLY") }
+    var priceText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.price?.toString() ?: "4.99") }
+    var currency by remember(existingPlan?.id) { mutableStateOf(existingPlan?.currency ?: "USD") }
+    var durationDaysText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.durationDays?.toString() ?: "30") }
+    var discountText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.discountPercent?.toString() ?: "0") }
+    var isActive by remember(existingPlan?.id) { mutableStateOf(existingPlan?.isActive ?: true) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 520.dp)
+                .testTag("admin_plan_editor_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (existingPlan == null) "إضافة باقة اشتراك جديدة" else "تعديل الباقة: ${existingPlan.name}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    enabled = existingPlan == null,
+                    label = { Text("الكود الفريد (مثال: monthly_pro)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_plan_code_input")
+                )
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("اسم الباقة") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_plan_name_input")
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("وصف المزايا") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("دورة الاشتراك", style = MaterialTheme.typography.labelLarge, color = LocalAppColors.current.text)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("MONTHLY" to "شهري", "YEARLY" to "سنوي", "CUSTOM" to "مخصص").forEach { (periodCode, periodLabel) ->
+                        FilterChip(
+                            selected = billingPeriod == periodCode,
+                            onClick = { billingPeriod = periodCode },
+                            label = { Text(periodLabel) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = priceText,
+                        onValueChange = { priceText = it },
+                        label = { Text("السعر") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_plan_price_input")
+                    )
+                    OutlinedTextField(
+                        value = currency,
+                        onValueChange = { currency = it },
+                        label = { Text("العملة") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_plan_currency_input")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = durationDaysText,
+                        onValueChange = { durationDaysText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("المدة (أيام)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_plan_days_input")
+                    )
+                    OutlinedTextField(
+                        value = discountText,
+                        onValueChange = { discountText = it },
+                        label = { Text("الخصم %") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isActive) "حالة الباقة: فعّالة وتظهر للمستخدمين" else "حالة الباقة: معطّلة",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isActive) EmeraldGreen else CrimsonRed,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Switch(
+                        checked = isActive,
+                        onCheckedChange = { isActive = it },
+                        modifier = Modifier.testTag("admin_plan_active_switch")
+                    )
+                }
+
+                validationError?.let { err ->
+                    Text(err, color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Button(
+                    onClick = {
+                        val cleanCode = code.trim()
+                        val cleanName = name.trim()
+                        val priceVal = priceText.trim().toDoubleOrNull()
+                        val daysVal = durationDaysText.trim().toIntOrNull()
+                        val discountVal = discountText.trim().toDoubleOrNull() ?: 0.0
+                        when {
+                            cleanCode.isBlank() || cleanName.isBlank() -> {
+                                validationError = "يرجى إدخال الكود واسم الباقة"
+                            }
+                            priceVal == null || priceVal < 0.0 -> {
+                                validationError = "يرجى إدخال سعر صحيح"
+                            }
+                            daysVal == null || daysVal <= 0 -> {
+                                validationError = "يرجى إدخال عدد أيام أكبر من صفر"
+                            }
+                            discountVal < 0.0 || discountVal > 100.0 -> {
+                                validationError = "نسبة الخصم يجب أن تكون بين 0 و 100"
+                            }
+                            else -> {
+                                validationError = null
+                                onSavePlan(
+                                    existingPlan?.id,
+                                    cleanCode,
+                                    cleanName,
+                                    description.trim(),
+                                    billingPeriod,
+                                    priceVal,
+                                    currency.trim().ifBlank { "USD" },
+                                    daysVal,
+                                    discountVal,
+                                    isActive
+                                )
+                            }
+                        }
+                    },
+                    enabled = !isBusy && isOnline,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_save_plan_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("حفظ الباقة", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdminPaymentReviewModal(
+    payment: AdminPaymentDto,
+    isBusy: Boolean,
+    isOnline: Boolean,
+    onReviewDecision: (
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var customDaysText by remember(payment.id) { mutableStateOf("") }
+    var rejectionReason by remember(payment.id) { mutableStateOf(payment.adminRejectionReason) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 520.dp)
+                .testTag("admin_review_payment_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "مراجعة طلب دفع / حوالة",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    TextButton(onClick = onDismiss) {
+                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LocalAppColors.current.bg,
+                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "المستخدم: ${payment.userName.ifBlank { payment.userPhone.ifBlank { payment.userEmail } }}",
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "الباقة: ${payment.planName.ifBlank { payment.billingPeriod }} • المبلغ: ${payment.amount} ${payment.currency}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "رقم الحوالة / المرجع: ${payment.transferReference.ifBlank { "غير مدخل" }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.text
+                        )
+                        if (payment.userNote.isNotBlank()) {
+                            Text(
+                                text = "ملاحظة المستخدم: ${payment.userNote}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                        Text(
+                            text = "الحالة الحالية: ${payment.status}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberOrange
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = customDaysText,
+                    onValueChange = { customDaysText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("مدة مخصصة بالأيام عند الموافقة (اختياري - افتراضي حسب الباقة)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_review_custom_days_input")
+                )
+
+                OutlinedTextField(
+                    value = rejectionReason,
+                    onValueChange = { rejectionReason = it },
+                    label = { Text("سبب الرفض (مطلوب عند رفض الحوالة - يظهر للمستخدم)") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_review_reject_reason_input")
+                )
+
+                validationError?.let { err ->
+                    Text(err, color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            validationError = null
+                            val daysOverride = customDaysText.trim().toIntOrNull()
+                            onReviewDecision(payment.id, "APPROVE", daysOverride, null, "")
+                        },
+                        enabled = !isBusy && isOnline,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_approve_payment_button")
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("موافقة وتفعيل", fontWeight = FontWeight.Bold)
+                    }
+
+                    Button(
+                        onClick = {
+                            val cleanReason = rejectionReason.trim()
+                            if (cleanReason.isBlank()) {
+                                validationError = "يرجى كتابة سبب الرفض ليظهر للمستخدم"
+                            } else {
+                                validationError = null
+                                onReviewDecision(payment.id, "REJECT", null, null, cleanReason)
+                            }
+                        },
+                        enabled = !isBusy && isOnline,
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_reject_payment_button")
+                    ) {
+                        Icon(Icons.Default.Cancel, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("رفض الطلب", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}

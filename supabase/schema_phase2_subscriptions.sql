@@ -396,6 +396,7 @@ BEGIN
         'display_name', p_profile.display_name,
         'phone', p_profile.phone,
         'email', p_profile.email,
+        'is_admin', COALESCE(p_profile.is_admin, false),
         'account_status', v_eval.effective_status,
         'can_write', v_eval.can_write,
         'trial_started_at', (EXTRACT(EPOCH FROM p_profile.trial_started_at) * 1000)::bigint,
@@ -1093,6 +1094,28 @@ $$;
 -- 8. Admin RPCs (Enforced with is_admin = true + Full Audit Logging)
 -- ----------------------------------------------------------------------------
 
+CREATE OR REPLACE FUNCTION public.is_current_admin()
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid uuid := auth.uid();
+    v_is_admin boolean := false;
+BEGIN
+    IF v_uid IS NULL THEN
+        RETURN false;
+    END IF;
+    SELECT is_admin INTO v_is_admin
+    FROM public.profiles
+    WHERE auth_user_id = v_uid
+    LIMIT 1;
+    RETURN COALESCE(v_is_admin, false);
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.require_admin_uid()
 RETURNS uuid
 LANGUAGE plpgsql
@@ -1614,6 +1637,7 @@ BEGIN
 END;
 $$;
 
+GRANT EXECUTE ON FUNCTION public.is_current_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.pull_user_cloud_data() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.create_checkout_payment(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_manual_payment_request(uuid, uuid, text, text, text, text) TO authenticated;

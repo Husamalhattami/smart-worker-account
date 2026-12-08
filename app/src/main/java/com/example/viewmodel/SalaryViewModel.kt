@@ -225,6 +225,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _cloudAuthError = MutableStateFlow<String?>(null)
     val cloudAuthError: StateFlow<String?> = _cloudAuthError.asStateFlow()
 
+    private val _adminSnapshot = MutableStateFlow<AdminDashboardSnapshot?>(null)
+    val adminSnapshot: StateFlow<AdminDashboardSnapshot?> = _adminSnapshot.asStateFlow()
+
+    private val _isAdminLoading = MutableStateFlow(false)
+    val isAdminLoading: StateFlow<Boolean> = _isAdminLoading.asStateFlow()
+
+    private val _adminError = MutableStateFlow<String?>(null)
+    val adminError: StateFlow<String?> = _adminError.asStateFlow()
+
+    private val _adminIsOfflineError = MutableStateFlow(false)
+    val adminIsOfflineError: StateFlow<Boolean> = _adminIsOfflineError.asStateFlow()
+
     fun openSubscriptionPaywall() {
         _requireSubscriptionPaywall.value = true
     }
@@ -338,6 +350,179 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun signOutCloudAccount(onComplete: () -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            SyncManager.signOutCloudAccount(getApplication())
+            _adminSnapshot.value = null
+            _adminError.value = null
+            _adminIsOfflineError.value = false
+            _userNotice.tryEmit("تم تسجيل الخروج من الحساب السحابي مع بقاء بياناتك المحلية محفوظة")
+            withContext(Dispatchers.Main) { onComplete() }
+        }
+    }
+
+    fun clearAdminError() {
+        _adminError.value = null
+        _adminIsOfflineError.value = false
+    }
+
+    private fun handleAdminActionResult(
+        result: AdminActionResult<AdminDashboardSnapshot>,
+        successNotice: String? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        when (result) {
+            is AdminActionResult.Success -> {
+                _adminSnapshot.value = result.data
+                _adminError.value = null
+                _adminIsOfflineError.value = false
+                if (!successNotice.isNullOrBlank()) {
+                    _userNotice.tryEmit(successNotice)
+                }
+                onSuccess?.let {
+                    viewModelScope.launch(Dispatchers.Main) { it() }
+                }
+            }
+            is AdminActionResult.Error -> {
+                _adminError.value = result.message
+                _adminIsOfflineError.value = result.isOffline
+                _userNotice.tryEmit(result.message)
+                if (result.isForbidden) {
+                    _adminSnapshot.value = null
+                }
+            }
+        }
+    }
+
+    fun loadAdminDashboard() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            _adminError.value = null
+            _adminIsOfflineError.value = false
+            try {
+                val res = SyncManager.adminLoadDashboardSnapshot(getApplication())
+                handleAdminActionResult(res)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminUpdateUserAccess(
+        userId: String,
+        accountStatus: String,
+        accessUntilMs: Long?,
+        trialOperationsLimit: Int?,
+        graceDays: Int,
+        adminNote: String,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminUpdateUserAccess(
+                    getApplication(), userId, accountStatus, accessUntilMs, trialOperationsLimit, graceDays, adminNote, reason
+                )
+                handleAdminActionResult(res, "✅ تم تحديث صلاحيات المستخدم", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminManualActivateSubscription(
+        userId: String,
+        planId: String?,
+        customDays: Int?,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminManualActivateSubscription(
+                    getApplication(), userId, planId, customDays, reason
+                )
+                handleAdminActionResult(res, "✅ تم تفعيل الاشتراك يدوياً بنجاح", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminManagePlan(
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminManagePlan(
+                    getApplication(), id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive
+                )
+                handleAdminActionResult(res, "✅ تم حفظ الباقة بنجاح", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminUpdateTrialConfig(
+        trialMode: String,
+        defaultTrialDays: Int,
+        defaultOperationsLimit: Int,
+        startTrigger: String,
+        defaultGraceDays: Int,
+        supportContact: String,
+        adminWhatsappNumber: String,
+        transferInstructions: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminUpdateTrialConfig(
+                    getApplication(), trialMode, defaultTrialDays, defaultOperationsLimit, startTrigger, defaultGraceDays, supportContact, adminWhatsappNumber, transferInstructions
+                )
+                handleAdminActionResult(res, "✅ تم حفظ إعدادات التجربة والدفع بنجاح", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminReviewPayment(
+        paymentId: String,
+        decision: String,
+        customDays: Int?,
+        customExpiresAtMs: Long?,
+        rejectionReason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminReviewPayment(
+                    getApplication(), paymentId, decision, customDays, customExpiresAtMs, rejectionReason
+                )
+                val msg = if (decision.uppercase() == "APPROVE") "✅ تم اعتماد الدفع وتفعيل الاشتراك" else "❌ تم رفض طلب الدفع مع تسجيل السبب"
+                handleAdminActionResult(res, msg, onSuccess)
+            } finally {
+                _isAdminLoading.value = false
             }
         }
     }
