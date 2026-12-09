@@ -41,8 +41,14 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Run unit tests & build debug APK
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+
+      - name: Extract versionName
+        id: version
+        run: |
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "name=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -55,8 +61,8 @@ jobs:
       - name: Publish direct APK download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.1-build.${{ github.run_number }}
-          name: Smart Worker Account v1.3.1 build ${{ github.run_number }}
-          body: Automated debug APK built from commit ${{ github.sha }}.
+          tag_name: v${{ steps.version.outputs.name }}-debug.${{ github.run_number }}
+          name: Smart Worker Account v${{ steps.version.outputs.name }} (Debug Build ${{ github.run_number }})
+          body: Automated debug APK built from commit ${{ github.sha }} after passing unit tests.
           prerelease: true
           files: app/build/outputs/apk/debug/*.apk

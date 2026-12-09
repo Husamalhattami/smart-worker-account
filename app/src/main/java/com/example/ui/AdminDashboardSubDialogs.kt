@@ -19,10 +19,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import com.example.sync.AccountStatus
 import com.example.sync.AdminPaymentDto
 import com.example.sync.AdminPlanDto
 import com.example.sync.AdminUserDto
+import com.example.sync.MoneyUtils
 import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
@@ -69,12 +72,12 @@ internal fun AdminUserManageModal(
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val statusChoices = listOf(
-        AccountStatus.ACTIVE to "نشط (ACTIVE)",
-        AccountStatus.TRIAL to "تجريبي (TRIAL)",
-        AccountStatus.GRACE_PERIOD to "سماح (GRACE)",
-        AccountStatus.EXPIRED to "منتهي (EXPIRED)",
-        AccountStatus.SUSPENDED to "موقوف (SUSPENDED)",
-        AccountStatus.BLOCKED to "محظور (BLOCKED)"
+        AccountStatus.ACTIVE to "نشط",
+        AccountStatus.TRIAL to "تجريبي",
+        AccountStatus.GRACE_PERIOD to "فترة سماح",
+        AccountStatus.EXPIRED to "منتهي",
+        AccountStatus.SUSPENDED to "موقوف",
+        AccountStatus.BLOCKED to "محظور"
     )
 
     Dialog(
@@ -316,8 +319,12 @@ internal fun AdminPlanEditorModal(
     var name by remember(existingPlan?.id) { mutableStateOf(existingPlan?.name.orEmpty()) }
     var description by remember(existingPlan?.id) { mutableStateOf(existingPlan?.description.orEmpty()) }
     var billingPeriod by remember(existingPlan?.id) { mutableStateOf(existingPlan?.billingPeriod ?: "MONTHLY") }
-    var priceText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.price?.toString() ?: "4.99") }
-    var currency by remember(existingPlan?.id) { mutableStateOf(existingPlan?.currency ?: "USD") }
+    var priceText by remember(existingPlan?.id) {
+        mutableStateOf(existingPlan?.price?.let { MoneyUtils.formatNumber2(it) } ?: "3000.00")
+    }
+    var currency by remember(existingPlan?.id) {
+        mutableStateOf(existingPlan?.currency?.let { MoneyUtils.normalizePlanCurrency(it) } ?: MoneyUtils.DEFAULT_CURRENCY_CODE)
+    }
     var durationDaysText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.durationDays?.toString() ?: "30") }
     var discountText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.discountPercent?.toString() ?: "0") }
     var isActive by remember(existingPlan?.id) { mutableStateOf(existingPlan?.isActive ?: true) }
@@ -404,29 +411,32 @@ internal fun AdminPlanEditorModal(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { priceText = it },
+                    label = { Text("السعر") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_plan_price_input")
+                )
+
+                Text("العملة المعتمدة", style = MaterialTheme.typography.labelLarge, color = LocalAppColors.current.text)
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_plan_currency_row")
                 ) {
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it },
-                        label = { Text("السعر") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_plan_price_input")
-                    )
-                    OutlinedTextField(
-                        value = currency,
-                        onValueChange = { currency = it },
-                        label = { Text("العملة") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("admin_plan_currency_input")
-                    )
+                    items(MoneyUtils.APPROVED_PLAN_CURRENCIES.toList()) { currCode ->
+                        FilterChip(
+                            selected = currency.equals(currCode, ignoreCase = true),
+                            onClick = { currency = currCode },
+                            label = { Text(currCode) },
+                            modifier = Modifier.testTag("admin_plan_currency_chip_$currCode")
+                        )
+                    }
                 }
 
                 Row(
@@ -482,12 +492,16 @@ internal fun AdminPlanEditorModal(
                         val priceVal = priceText.trim().toDoubleOrNull()
                         val daysVal = durationDaysText.trim().toIntOrNull()
                         val discountVal = discountText.trim().toDoubleOrNull() ?: 0.0
+                        val normalizedCurr = currency.trim().uppercase(Locale.US)
                         when {
                             cleanCode.isBlank() || cleanName.isBlank() -> {
                                 validationError = "يرجى إدخال الكود واسم الباقة"
                             }
                             priceVal == null || priceVal < 0.0 -> {
                                 validationError = "يرجى إدخال سعر صحيح"
+                            }
+                            !MoneyUtils.isApprovedPlanCurrency(normalizedCurr) -> {
+                                validationError = "العملة غير معتمدة؛ يرجى اختيار عملة من القائمة"
                             }
                             daysVal == null || daysVal <= 0 -> {
                                 validationError = "يرجى إدخال عدد أيام أكبر من صفر"
@@ -503,10 +517,10 @@ internal fun AdminPlanEditorModal(
                                     cleanName,
                                     description.trim(),
                                     billingPeriod,
-                                    priceVal,
-                                    currency.trim().ifBlank { "USD" },
+                                    MoneyUtils.roundMoney2(priceVal),
+                                    normalizedCurr,
                                     daysVal,
-                                    discountVal,
+                                    MoneyUtils.roundMoney2(discountVal),
                                     isActive
                                 )
                             }
@@ -602,7 +616,7 @@ internal fun AdminPaymentReviewModal(
                             color = LocalAppColors.current.text
                         )
                         Text(
-                            text = "الباقة: ${payment.planName.ifBlank { payment.billingPeriod }} • المبلغ: ${payment.amount} ${payment.currency}",
+                            text = "الباقة: ${payment.planName.ifBlank { translateBillingPeriod(payment.billingPeriod) }} • المبلغ: ${MoneyUtils.formatMoney2(payment.amount, payment.currency)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = EmeraldGreen,
                             fontWeight = FontWeight.SemiBold
@@ -620,7 +634,7 @@ internal fun AdminPaymentReviewModal(
                             )
                         }
                         Text(
-                            text = "الحالة الحالية: ${payment.status}",
+                            text = "الحالة الحالية: ${translatePaymentStatus(payment.status)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberOrange
                         )

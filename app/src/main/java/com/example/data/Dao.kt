@@ -26,6 +26,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE syncState != 'SYNCED'")
     suspend fun getUnsyncedTransactions(): List<Transaction>
 
+    @Query("SELECT * FROM transactions WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getTransactionByClientUuid(clientUuid: String): Transaction?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: Transaction): Long
 
@@ -77,6 +80,9 @@ interface SalaryHistoryDao {
     @Query("SELECT * FROM salary_histories WHERE id = :id LIMIT 1")
     suspend fun getSalaryHistoryByIdDirect(id: Int): SalaryHistory?
 
+    @Query("SELECT * FROM salary_histories WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getSalaryHistoryByClientUuid(clientUuid: String): SalaryHistory?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSalaryHistory(history: SalaryHistory): Long
 
@@ -100,6 +106,9 @@ interface LeaveDao {
 
     @Query("SELECT * FROM leave_records WHERE id = :id LIMIT 1")
     suspend fun getLeaveByIdDirect(id: Int): LeaveRecord?
+
+    @Query("SELECT * FROM leave_records WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getLeaveByClientUuid(clientUuid: String): LeaveRecord?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLeave(leave: LeaveRecord): Long
@@ -130,6 +139,9 @@ interface PieceTypeDao {
 
     @Query("SELECT * FROM piece_types WHERE id = :id LIMIT 1")
     suspend fun getPieceTypeByIdDirect(id: Int): PieceType?
+
+    @Query("SELECT * FROM piece_types WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getPieceTypeByClientUuid(clientUuid: String): PieceType?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPieceType(pieceType: PieceType): Long

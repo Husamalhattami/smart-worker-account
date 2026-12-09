@@ -30,6 +30,7 @@ import com.example.sync.AccountStatus
 import com.example.sync.CachedPaymentEntity
 import com.example.sync.CachedPlanEntity
 import com.example.sync.LocalAccountEntity
+import com.example.sync.MoneyUtils
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
@@ -383,35 +384,6 @@ fun SubscriptionPaywallDialog(
                     }
                 }
 
-                val displayPlans = if (plans.isNotEmpty()) {
-                    plans
-                } else {
-                    listOf(
-                        CachedPlanEntity(
-                            id = "default_monthly",
-                            code = "monthly_pro",
-                            name = "الاشتراك الشهري",
-                            description = "جميع المزايا + مزامنة سحابية آمنة وتقارير PDF",
-                            billingPeriod = "MONTHLY",
-                            price = 4.99,
-                            currency = "USD",
-                            durationDays = 30,
-                            discountPercent = 0.0
-                        ),
-                        CachedPlanEntity(
-                            id = "default_yearly",
-                            code = "yearly_pro",
-                            name = "الاشتراك السنوي (وفر 33%)",
-                            description = "اشتراك سنة كاملة مع أولوية الدعم والنسخ الاحتياطي",
-                            billingPeriod = "YEARLY",
-                            price = 39.99,
-                            currency = "USD",
-                            durationDays = 365,
-                            discountPercent = 33.0
-                        )
-                    )
-                }
-
                 val activeTransferPlan = selectedPlanForTransfer
                 if (activeTransferPlan == null) {
                     Text(
@@ -421,63 +393,103 @@ fun SubscriptionPaywallDialog(
                         color = LocalAppColors.current.text
                     )
 
-                    displayPlans.forEach { plan ->
-                        val finalPrice = plan.price * (1.0 - plan.discountPercent / 100.0)
+                    if (plans.isEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = LocalAppColors.current.bg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (plan.billingPeriod == "YEARLY") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("empty_plans_notice")
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = plan.name,
-                                        fontWeight = FontWeight.Bold,
-                                        color = LocalAppColors.current.text
-                                    )
-                                    if (plan.description.isNotBlank()) {
+                                Text(
+                                    text = "لم يتم تحميل باقات الاشتراك من الخادم بعد.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "يرجى الاتصال بالإنترنت والضغط على زر تحديث الباقات لجلب الأسعار المعتمدة من الإدارة.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.textMuted
+                                )
+                                OutlinedButton(
+                                    onClick = onRefreshStatus,
+                                    enabled = !isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("refresh_plans_empty_button")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("تحديث الباقات الآن")
+                                }
+                            }
+                        }
+                    } else {
+                        plans.forEach { plan ->
+                            val finalPrice = MoneyUtils.roundMoney2(plan.price * (1.0 - plan.discountPercent / 100.0))
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = LocalAppColors.current.bg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (plan.billingPeriod == "YEARLY") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(
-                                            text = plan.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = LocalAppColors.current.textMuted
+                                            text = plan.name,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                        if (plan.description.isNotBlank()) {
+                                            Text(
+                                                text = plan.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = LocalAppColors.current.textMuted
+                                            )
+                                        }
+                                        Text(
+                                            text = "${MoneyUtils.formatMoney2(finalPrice, plan.currency)} / ${plan.durationDays} يوم",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = EmeraldGreen
                                         )
                                     }
-                                    Text(
-                                        text = String.format(Locale.US, "%.2f %s / %d يوم", finalPrice, plan.currency, plan.durationDays),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = EmeraldGreen
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Button(
-                                    onClick = {
-                                        selectedPlanForTransfer = plan
-                                        lastWhatsAppUrl = null
-                                        whatsappLaunchFailed = false
-                                    },
-                                    enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("subscribe_plan_button_${plan.code}")
-                                ) {
-                                    Text("اشترك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Button(
+                                        onClick = {
+                                            selectedPlanForTransfer = plan
+                                            lastWhatsAppUrl = null
+                                            whatsappLaunchFailed = false
+                                        },
+                                        enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
+                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("subscribe_plan_button_${plan.code}")
+                                    ) {
+                                        Text("اشترك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
                     // Manual Bank Transfer & WhatsApp Receipt Screen
-                    val finalPrice = activeTransferPlan.price * (1.0 - activeTransferPlan.discountPercent / 100.0)
+                    val finalPrice = MoneyUtils.roundMoney2(activeTransferPlan.price * (1.0 - activeTransferPlan.discountPercent / 100.0))
                     val periodAr = if (activeTransferPlan.billingPeriod.equals("YEARLY", true)) "سنوي" else "شهري"
                     val waNumber = SyncManager.normalizeWhatsappDigits(account?.adminWhatsappNumber)
                     val transferInfo = account?.transferInstructions?.ifBlank {
@@ -515,7 +527,7 @@ fun SubscriptionPaywallDialog(
                             HorizontalDivider(color = LocalAppColors.current.border)
 
                             Text(
-                                text = "• نوع الاشتراك: $periodAr (${activeTransferPlan.name})\n• قيمة الاشتراك: ${String.format(Locale.US, "%.2f %s", finalPrice, activeTransferPlan.currency)} / ${activeTransferPlan.durationDays} يوم",
+                                text = "• نوع الاشتراك: $periodAr (${activeTransferPlan.name})\n• قيمة الاشتراك: ${MoneyUtils.formatMoney2(finalPrice, activeTransferPlan.currency)} / ${activeTransferPlan.durationDays} يوم",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = LocalAppColors.current.text
@@ -744,7 +756,7 @@ fun SubscriptionPaywallDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${pay.planName.ifBlank { pay.billingPeriod }} • ${String.format(Locale.US, "%.2f %s", pay.amount, pay.currency)}",
+                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatMoney2(pay.amount, pay.currency)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text

@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LeaveRecord::class,
         PieceType::class
     ],
-    version = 15,
-    exportSchema = false
+    version = 16,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun salaryDao(): SalaryDao
@@ -29,19 +29,56 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun pieceTypeDao(): PieceTypeDao
 
     companion object {
+        private val SQLITE_MAGIC_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private fun isIdempotentSchemaError(e: Exception): Boolean {
+            val msg = e.message?.lowercase().orEmpty()
+            return msg.contains("duplicate column name") ||
+                (msg.contains("already exists") && (msg.contains("table") || msg.contains("index")))
+        }
 
         private fun safeExecSQL(db: SupportSQLiteDatabase, sql: String) {
             try {
                 db.execSQL(sql)
             } catch (e: Exception) {
-                Log.w("AppDatabase", "SQL execution skipped or column already exists: $sql", e)
+                if (isIdempotentSchemaError(e)) {
+                    Log.w("AppDatabase", "Idempotent migration step skipped (already applied): $sql")
+                } else {
+                    Log.e("AppDatabase", "Migration SQL failed unexpectedly: $sql", e)
+                    throw e
+                }
             }
         }
 
         private fun sqlRandomUuidExpr(): String =
             "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))"
+
+        private fun ensureUniqueClientUuids(db: SupportSQLiteDatabase, table: String) {
+            val uuidExpr = sqlRandomUuidExpr()
+            db.execSQL("UPDATE `$table` SET clientUuid = $uuidExpr WHERE clientUuid IS NULL OR trim(clientUuid) = ''")
+            db.execSQL(
+                "UPDATE `$table` SET clientUuid = $uuidExpr WHERE rowid NOT IN (" +
+                    "SELECT MIN(rowid) FROM `$table` GROUP BY clientUuid" +
+                    ")"
+            )
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                ensureUniqueClientUuids(db, "transactions")
+                ensureUniqueClientUuids(db, "salary_histories")
+                ensureUniqueClientUuids(db, "leave_records")
+                ensureUniqueClientUuids(db, "piece_types")
+
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_clientUuid` ON `transactions` (`clientUuid`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_salary_histories_clientUuid` ON `salary_histories` (`clientUuid`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_leave_records_clientUuid` ON `leave_records` (`clientUuid`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_piece_types_clientUuid` ON `piece_types` (`clientUuid`)")
+            }
+        }
 
         val MIGRATION_14_15 = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -198,13 +235,62 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_11_12,
             MIGRATION_12_13,
             MIGRATION_13_14,
-            MIGRATION_14_15
+            MIGRATION_14_15,
+            MIGRATION_15_16
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()
 
         fun getDatabaseNameForUser(userName: String?): String {
             return if (userName.isNullOrBlank()) "salary_friend_database" else "salary_db_${userName.trim().lowercase().replace("\\s+".toRegex(), "_")}"
+        }
+
+        fun hasValidSqliteHeader(file: java.io.File): Boolean {
+            if (!file.exists() || file.length() < 100L) return false
+            return try {
+                val buf = ByteArray(16)
+                java.io.FileInputStream(file).use { fis ->
+                    val read = fis.read(buf)
+                    read == 16 && buf.contentEquals(SQLITE_MAGIC_HEADER)
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun copyFileAtomic(source: java.io.File, destination: java.io.File, verifySqliteHeader: Boolean = true): Boolean {
+            destination.parentFile?.mkdirs()
+            val tempFile = java.io.File(destination.parentFile, "${destination.name}.tmp_${System.currentTimeMillis()}")
+            return try {
+                source.inputStream().use { input ->
+                    java.io.FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                        output.fd.sync()
+                    }
+                }
+                if (verifySqliteHeader && !hasValidSqliteHeader(tempFile)) {
+                    tempFile.delete()
+                    return false
+                }
+                if (destination.exists() && !destination.delete()) {
+                    tempFile.delete()
+                    return false
+                }
+                if (!tempFile.renameTo(destination)) {
+                    // Fallback copy if across filesystems
+                    tempFile.copyTo(destination, overwrite = true)
+                    tempFile.delete()
+                }
+                !verifySqliteHeader || hasValidSqliteHeader(destination)
+            } catch (e: Exception) {
+                Log.e("AppDatabase", "Atomic copy failed from ${source.name} to ${destination.name}", e)
+                tempFile.delete()
+                false
+            } finally {
+                if (tempFile.exists()) {
+                    tempFile.delete()
+                }
+            }
         }
 
         fun getDatabaseForUser(context: Context, userName: String?): AppDatabase {
@@ -219,15 +305,31 @@ abstract class AppDatabase : RoomDatabase() {
                         val isFirstUser = legacyOwner == null && registeredUsers.size <= 1
                         if (isFirstUser || (legacyOwner != null && legacyOwner.trim().equals(userName.trim(), ignoreCase = true))) {
                             val defaultDb = context.getDatabasePath("salary_friend_database")
-                            if (defaultDb.exists()) {
-                                defaultDb.copyTo(targetDb, overwrite = false)
-                                val defaultWal = java.io.File(defaultDb.path + "-wal")
-                                if (defaultWal.exists()) defaultWal.copyTo(java.io.File(targetDb.path + "-wal"), overwrite = false)
-                                val defaultShm = java.io.File(defaultDb.path + "-shm")
-                                if (defaultShm.exists()) defaultShm.copyTo(java.io.File(targetDb.path + "-shm"), overwrite = false)
-                                prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
-                                Log.d("AppDatabase", "Migrated default salary_friend_database to $key for legacy owner $userName")
-                            } else {
+                            if (defaultDb.exists() && hasValidSqliteHeader(defaultDb)) {
+                                // Checkpoint default DB WAL before copying if currently open
+                                instancesMap["salary_friend_database"]?.let { openDefault ->
+                                    if (openDefault.isOpen) {
+                                        try {
+                                            openDefault.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
+                                                c.moveToFirst()
+                                            }
+                                        } catch (_: Exception) {
+                                        }
+                                    }
+                                }
+                                if (copyFileAtomic(defaultDb, targetDb, verifySqliteHeader = true)) {
+                                    val defaultWal = java.io.File(defaultDb.path + "-wal")
+                                    if (defaultWal.exists() && defaultWal.length() > 0L) {
+                                        copyFileAtomic(defaultWal, java.io.File(targetDb.path + "-wal"), verifySqliteHeader = false)
+                                    }
+                                    val defaultShm = java.io.File(defaultDb.path + "-shm")
+                                    if (defaultShm.exists() && defaultShm.length() > 0L) {
+                                        copyFileAtomic(defaultShm, java.io.File(targetDb.path + "-shm"), verifySqliteHeader = false)
+                                    }
+                                    prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
+                                    Log.d("AppDatabase", "Migrated default salary_friend_database atomically to $key for legacy owner $userName")
+                                }
+                            } else if (!defaultDb.exists()) {
                                 prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
                             }
                         }
@@ -291,6 +393,20 @@ abstract class AppDatabase : RoomDatabase() {
             } catch (e: Exception) {
                 Log.w("AppDatabase", "Checkpoint failed or not needed", e)
             }
+        }
+
+        fun exportDatabaseSnapshotAtomic(
+            context: Context,
+            userName: String?,
+            targetFile: java.io.File
+        ): Boolean {
+            checkpointDatabase(context, userName)
+            val dbName = getDatabaseNameForUser(userName)
+            val dbFile = context.getDatabasePath(dbName)
+            if (!dbFile.exists() || !hasValidSqliteHeader(dbFile)) {
+                return false
+            }
+            return copyFileAtomic(dbFile, targetFile, verifySqliteHeader = true)
         }
     }
 }

@@ -143,6 +143,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val isAdminLoading by viewModel.isAdminLoading.collectAsStateWithLifecycle()
     val adminError by viewModel.adminError.collectAsStateWithLifecycle()
     val adminIsOfflineError by viewModel.adminIsOfflineError.collectAsStateWithLifecycle()
+    val hasActiveFinancialTransactions by viewModel.hasActiveFinancialTransactions.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         viewModel.refreshSubscriptionStatus()
         viewModel.userNotice.collect { notice ->
@@ -228,19 +229,27 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     val currentActiveUser = viewModel.activeUser.value
-                    val dbName = AppDatabase.getDatabaseNameForUser(currentActiveUser)
-                    AppDatabase.checkpointDatabase(context, currentActiveUser)
-                    val dbFile = context.getDatabasePath(dbName)
-                    if (dbFile.exists()) {
-                        context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                            FileInputStream(dbFile).use { inputStream ->
-                                inputStream.copyTo(outputStream)
+                    val backupFileName = getSmartWorkerBackupFileName(viewModel)
+                    val tempExport = File(context.cacheDir, "saf_export_${System.currentTimeMillis()}_$backupFileName")
+                    val exported = try {
+                        AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, tempExport)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (exported && tempExport.exists()) {
+                        try {
+                            context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                                FileInputStream(tempExport).use { inputStream ->
+                                    inputStream.copyTo(outputStream)
+                                }
                             }
-                        }
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            val msg = "✅ تم حفظ ملف قاعدة البيانات (.db) بنجاح!"
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            fileOpNotification = Pair(true, msg)
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                val msg = "✅ تم حفظ ملف قاعدة البيانات (.db) بنجاح!"
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                fileOpNotification = Pair(true, msg)
+                            }
+                        } finally {
+                            tempExport.delete()
                         }
                     } else {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -1242,6 +1251,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     }
                 }
             },
+            onExportSafBackup = {
+                createDocumentLauncher.launch(getSmartWorkerBackupFileName(viewModel))
+            },
             onShareBackup = {
                 exportAndShareBackup(context, viewModel, coroutineScope) { success, msg ->
                     fileOpNotification = Pair(success, msg)
@@ -1335,6 +1347,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         UserSettingsDialog(
             currentSettings = settingsState ?: SalarySettings(),
             currencies = currenciesState,
+            hasActiveFinancialTransactions = hasActiveFinancialTransactions,
             onAddCustomCurrency = { name, symbol, flag ->
                 viewModel.addCustomCurrency(name, symbol, flag)
             },
@@ -1348,7 +1361,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showPieceTypesDialog = true
             },
             onDismiss = { showUserSettingsDialog = false },
-            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws, workMode ->
+            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws, workMode, confirmCurrencyChange ->
                 AdMobManager.showInterstitial(activity) {
                     val curr = settingsState ?: SalarySettings()
                     viewModel.updateSalarySettings(
@@ -1373,7 +1386,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         isWorkPaused = isWorkPaused,
                         themeMode = curr.themeMode,
                         appLanguage = curr.appLanguage,
-                        workMode = workMode
+                        workMode = workMode,
+                        confirmCurrencyChangeWithSettlement = confirmCurrencyChange
                     )
                 }
                 showUserSettingsDialog = false
@@ -1552,6 +1566,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onReviewPayment = { pid, decision, days, exp, rsn, onOk ->
                 viewModel.adminReviewPayment(pid, decision, days, exp, rsn, onOk)
             },
+            onLoadMorePayments = { viewModel.loadMoreAdminPayments() },
+            onLoadMoreActions = { viewModel.loadMoreAdminActions() },
             onDismiss = { showAdminDashboardDialog = false }
         )
     }
@@ -4162,6 +4178,7 @@ fun PdfOptionsDialog(
 fun UserSettingsDialog(
     currentSettings: SalarySettings,
     currencies: List<CurrencyItem> = emptyList(),
+    hasActiveFinancialTransactions: Boolean = false,
     onAddCustomCurrency: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteCurrency: ((CurrencyItem) -> Unit)? = null,
     onOpenSalaryHistory: (() -> Unit)? = null,
@@ -4180,13 +4197,16 @@ fun UserSettingsDialog(
         priorAbsences: Int,
         priorSpendings: Double,
         priorDraws: Double,
-        workMode: String
+        workMode: String,
+        confirmCurrencyChangeWithSettlement: Boolean
     ) -> Unit
 ) {
     var workMode by remember { mutableStateOf(currentSettings.workMode) }
     var employeeNameInput by remember { mutableStateOf(currentSettings.employeeName) }
     var salaryInput by remember { mutableStateOf(if (currentSettings.monthlySalary == 0.0) "" else currentSettings.monthlySalary.toInt().toString()) }
     var currencyInput by remember { mutableStateOf(currentSettings.currency) }
+    var confirmCurrencyChange by remember { mutableStateOf(false) }
+    var currencyWarningError by remember { mutableStateOf<String?>(null) }
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var standardSpendingInput by remember { mutableStateOf(currentSettings.standardSpendingAmount.toInt().toString()) }
     var autoAddDailySpending by remember { mutableStateOf(currentSettings.autoAddDailySpending) }
@@ -4483,7 +4503,11 @@ fun UserSettingsDialog(
                                     if (isSelected) Color.Transparent else LocalAppColors.current.border,
                                     shape = RoundedCornerShape(8.dp)
                                 )
-                                .clickable { currencyInput = currItem.name }
+                                .clickable {
+                                    currencyInput = currItem.name
+                                    confirmCurrencyChange = false
+                                    currencyWarningError = null
+                                }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
@@ -4492,6 +4516,65 @@ fun UserSettingsDialog(
                                 color = if (isSelected) Color.White else LocalAppColors.current.text,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
+                        }
+                    }
+                }
+
+                val isCurrencyChangedWithHistory = hasActiveFinancialTransactions &&
+                    currentSettings.currency.isNotBlank() &&
+                    currencyInput.trim().isNotBlank() &&
+                    currencyInput.trim() != currentSettings.currency.trim()
+
+                if (isCurrencyChangedWithHistory) {
+                    Surface(
+                        color = AmberOrange.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("currency_change_warning_box")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ تنبيه مالي: هذا الحساب يحتوي على معاملات مسجلة بعملة (${currentSettings.currency}). تغيير العملة بدون تصفية سيغيّر رمز العرض دون تحويل القيم السابقة تلقائياً.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.text
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        confirmCurrencyChange = !confirmCurrencyChange
+                                        currencyWarningError = null
+                                    }
+                            ) {
+                                Checkbox(
+                                    checked = confirmCurrencyChange,
+                                    onCheckedChange = {
+                                        confirmCurrencyChange = it
+                                        currencyWarningError = null
+                                    },
+                                    modifier = Modifier.testTag("confirm_currency_change_checkbox")
+                                )
+                                Text(
+                                    text = "أؤكد تغيير العملة مع تحمّل مسؤولية عدم تحويل الأرصدة السابقة",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                            }
+                            currencyWarningError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CrimsonRed,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -4732,6 +4815,14 @@ fun UserSettingsDialog(
                             val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                             val openingBalance = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
+                            val needsConfirm = hasActiveFinancialTransactions &&
+                                currentSettings.currency.isNotBlank() &&
+                                currencyVal != currentSettings.currency.trim()
+                            if (needsConfirm && !confirmCurrencyChange) {
+                                currencyWarningError = "يرجى تفعيل خانة تأكيد تغيير العملة أعلاه أو إرجاع العملة الأصلية."
+                                return@Button
+                            }
+
                             onSave(
                                 employeeNameVal,
                                 salary,
@@ -4745,11 +4836,14 @@ fun UserSettingsDialog(
                                 priorAbsences,
                                 priorSpendings,
                                 priorDraws,
-                                workMode
+                                workMode,
+                                confirmCurrencyChange
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("save_user_settings_button")
                     ) {
                         Text("حفظ البيانات", color = Color.White)
                     }
@@ -7618,70 +7712,27 @@ private fun getSmartWorkerBackupFileName(viewModel: SalaryViewModel): String {
     return "SmartWorker_${cleanAccountName}_$timeStamp.db"
 }
 
-private fun hasStoragePermission(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
-    } else {
-        androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    }
-}
-
-private fun requestStoragePermission(context: Context) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        try {
-            val intent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                data = android.net.Uri.parse("package:${context.packageName}")
-            }
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            try {
-                val intent = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                context.startActivity(intent)
-            } catch (_: Exception) {
-                Toast.makeText(context, "يرجى تفعيل صلاحية إدارة الملفات من إعدادات الهاتف", Toast.LENGTH_LONG).show()
-            }
-        }
-    } else {
-        val activity = context.findActivity()
-        if (activity != null) {
-            androidx.core.app.ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE),
-                1001
-            )
-        } else {
-            Toast.makeText(context, "يرجى منح صلاحية الوصول للملفات من إعدادات التطبيق", Toast.LENGTH_LONG).show()
-        }
-    }
-}
-
 private fun saveBackupToSmartWorkerFolder(context: Context, viewModel: SalaryViewModel): Pair<Boolean, String> {
-    try {
-        val currentActiveUser = viewModel.activeUser.value
-        val dbName = AppDatabase.getDatabaseNameForUser(currentActiveUser)
-        AppDatabase.checkpointDatabase(context, currentActiveUser)
-        val dbFile = context.getDatabasePath(dbName)
-        if (!dbFile.exists()) {
-            return Pair(false, "❌ لم يتم العثور على ملف قاعدة البيانات")
-        }
-        val backupFileName = getSmartWorkerBackupFileName(viewModel)
-        var saved = false
-
-        try {
-            val docsDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SmartWorker")
-            if (!docsDir.exists()) docsDir.mkdirs()
-            val targetDocsFile = File(docsDir, backupFileName)
-            FileInputStream(dbFile).use { input ->
-                FileOutputStream(targetDocsFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
-            saved = targetDocsFile.exists()
-        } catch (e: Exception) {
-            Log.e("BackupSave", "Direct file save failed", e)
+    val currentActiveUser = viewModel.activeUser.value
+    val backupFileName = getSmartWorkerBackupFileName(viewModel)
+    val tempSnapshot = File(context.cacheDir, "snapshot_${System.currentTimeMillis()}_$backupFileName")
+    return try {
+        val exported = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, tempSnapshot)
+        if (!exported || !tempSnapshot.exists()) {
+            return Pair(false, "❌ لم يتم العثور على ملف قاعدة البيانات أو تعذر تجهيزه")
         }
 
-        if (!saved && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // 1. Always keep an app-scoped private/external copy for direct restoration without storage permissions
+        val appBackupDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
+            "SmartWorker"
+        ).apply { if (!exists()) mkdirs() }
+        val appScopedTarget = File(appBackupDir, backupFileName)
+        var saved = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, appScopedTarget)
+
+        // 2. On Android Q+, also publish a copy cleanly via MediaStore (scoped storage, zero permissions required)
+        var publishedToMediaStore = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 val resolver = context.contentResolver
                 val contentValues = ContentValues().apply {
@@ -7692,39 +7743,53 @@ private fun saveBackupToSmartWorkerFolder(context: Context, viewModel: SalaryVie
                 val uri = resolver.insert(MediaStore.Files.getContentUri("external"), contentValues)
                 if (uri != null) {
                     resolver.openOutputStream(uri)?.use { out ->
-                        FileInputStream(dbFile).use { `in` -> `in`.copyTo(out) }
+                        FileInputStream(tempSnapshot).use { `in` -> `in`.copyTo(out) }
                     }
+                    publishedToMediaStore = true
                     saved = true
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                Log.w("BackupSave", "MediaStore insert skipped", e)
+            }
         }
 
         if (saved) {
             Log.d("SalaryApp", "BACKUP_SUCCESS")
-            return Pair(
+            val locationNote = if (publishedToMediaStore) {
+                "في مجلد المستندات (Documents/SmartWorker) ونسخة أمان داخل مجلد التطبيق"
+            } else {
+                "داخل مجلد التطبيق الآمن (SmartWorker)"
+            }
+            Pair(
                 true,
-                "✅ تم حفظ النسخة الاحتياطية بنجاح في مجلد (SmartWorker) داخل المستندات باسم:\n\n$backupFileName\n\n💡 ملاحظة: تم إنشاء ملف واحد فقط في المستندات لتجنب التكرار."
+                "✅ تم حفظ النسخة الاحتياطية بنجاح $locationNote باسم:\n\n$backupFileName"
             )
         } else {
-            return Pair(false, "❌ تعذر حفظ النسخة في ذاكرة الهاتف. يرجى التحقق من أذونات التخزين (اضغط على زر تفعيل أذونات الملفات) أو استخدم زر المشاركة.")
+            Pair(false, "❌ تعذر حفظ النسخة الاحتياطية. يمكنك استخدام التصدير عبر النظام (SAF) أو المشاركة.")
         }
     } catch (e: Exception) {
         Log.e("BackupSave", "Error in saveBackupToSmartWorkerFolder", e)
-        return Pair(false, "❌ حدث خطأ أثناء حفظ النسخة الاحتياطية: ${e.localizedMessage}")
+        Pair(false, "❌ حدث خطأ أثناء حفظ النسخة الاحتياطية: ${e.localizedMessage}")
+    } finally {
+        tempSnapshot.delete()
     }
 }
 
-private fun listSavedBackupFiles(): List<File> {
+private fun listSavedBackupFiles(context: Context): List<File> {
     val files = mutableMapOf<String, File>()
     try {
-        val dirs = listOf(
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "SmartWorker"),
-            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SmartWorker")
+        val dirs = listOfNotNull(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, "SmartWorker") },
+            context.getExternalFilesDir("SmartWorker"),
+            File(context.filesDir, "SmartWorker")
         )
         for (dir in dirs) {
             if (dir.exists() && dir.isDirectory) {
-                dir.listFiles { file -> file.isFile && file.name.endsWith(".db", ignoreCase = true) }?.forEach {
-                    if (!files.containsKey(it.name) || (it.lastModified() > (files[it.name]?.lastModified() ?: 0L))) {
+                dir.listFiles { file ->
+                    file.isFile && (file.name.endsWith(".db", ignoreCase = true) ||
+                        file.name.endsWith(".sqlite", ignoreCase = true))
+                }?.forEach {
+                    if (!files.containsKey(it.name) || it.lastModified() > (files[it.name]?.lastModified() ?: 0L)) {
                         files[it.name] = it
                     }
                 }
@@ -7746,16 +7811,6 @@ private fun launchUniversalFilePicker(context: Context, launcher: androidx.activ
         Intent(Intent.ACTION_GET_CONTENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-        },
-        Intent("com.sec.android.app.myfiles.PICK_DATA").apply {
-            putExtra("CONTENT_TYPE", "*/*")
-            addCategory(Intent.CATEGORY_DEFAULT)
-        },
-        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            type = "*/*"
-        },
-        Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "*/*"
         }
     )
 
@@ -7768,15 +7823,7 @@ private fun launchUniversalFilePicker(context: Context, launcher: androidx.activ
         }
     }
 
-    try {
-        val chooser = Intent.createChooser(Intent(Intent.ACTION_GET_CONTENT).apply { type = "*/*" }, "اختر ملف النسخة الاحتياطية")
-        launcher.launch(chooser)
-        return
-    } catch (e: Exception) {
-        Log.e("BackupPicker", "Chooser failed", e)
-    }
-
-    onFail("⚠️ تعذر فتح متصفح ملفات النظام في هاتفك. لا تقلق! يرجى استخدام (مستكشف الملفات الداخلي) بالضغط على الزر الأزرق في النافذة لتصفح جميع مجلدات هاتفك مباشرة واختيار نسختك بسهولة.")
+    onFail("⚠️ تعذر فتح منتقي الملفات في النظام على هذا الجهاز.")
 }
 
 private fun exportAndShareBackup(
@@ -7788,25 +7835,16 @@ private fun exportAndShareBackup(
     coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
         try {
             val currentActiveUser = viewModel.activeUser.value
-            val dbName = AppDatabase.getDatabaseNameForUser(currentActiveUser)
-            AppDatabase.checkpointDatabase(context, currentActiveUser)
-            val dbFile = context.getDatabasePath(dbName)
-            if (!dbFile.exists()) {
+            val backupFileName = getSmartWorkerBackupFileName(viewModel)
+            val cacheFile = File(context.cacheDir, backupFileName)
+            val exported = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, cacheFile)
+            if (!exported || !cacheFile.exists()) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    val msg = "❌ لم يتم العثور على ملف قاعدة البيانات"
+                    val msg = "❌ لم يتم العثور على ملف قاعدة البيانات أو تعذر تجهيزه"
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     onResult(false, msg)
                 }
                 return@launch
-            }
-
-            val backupFileName = getSmartWorkerBackupFileName(viewModel)
-            val cacheFile = File(context.cacheDir, backupFileName)
-            
-            FileInputStream(dbFile).use { input ->
-                FileOutputStream(cacheFile).use { output ->
-                    input.copyTo(output)
-                }
             }
 
             val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -8146,6 +8184,7 @@ fun BackupDialog(
     appLanguage: String = "ar",
     onDismiss: () -> Unit,
     onSaveToPhone: () -> Unit,
+    onExportSafBackup: () -> Unit = {},
     onShareBackup: () -> Unit,
     onRestoreFromFile: (File) -> Unit,
     onBrowseExternalFile: () -> Unit
@@ -8154,26 +8193,7 @@ fun BackupDialog(
     val strings = LanguageStrings(appLang)
     val context = LocalContext.current
     var confirmRestoreFile by remember { mutableStateOf<File?>(null) }
-    var hasPermission by remember { mutableStateOf(hasStoragePermission(context)) }
-    var showInternalExplorer by remember { mutableStateOf(false) }
-    var currentBrowseDir by remember { mutableStateOf(Environment.getExternalStorageDirectory()) }
-    var currentDirFolders by remember { mutableStateOf<List<File>>(emptyList()) }
-    var currentDirFiles by remember { mutableStateOf<List<File>>(emptyList()) }
-
-    LaunchedEffect(currentBrowseDir, showInternalExplorer, hasPermission) {
-        if (showInternalExplorer) {
-            try {
-                val all = currentBrowseDir.listFiles() ?: emptyArray()
-                currentDirFolders = all.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase() }
-                currentDirFiles = all.filter { 
-                    it.isFile && !it.name.startsWith(".") && (it.name.endsWith(".db", ignoreCase = true) || it.name.endsWith(".sqlite", ignoreCase = true) || it.name.endsWith(".db3", ignoreCase = true) || it.name.endsWith(".sqlite3", ignoreCase = true))
-                }.sortedByDescending { it.lastModified() }
-            } catch (e: Exception) {
-                currentDirFolders = emptyList()
-                currentDirFiles = emptyList()
-            }
-        }
-    }
+    var savedBackups by remember { mutableStateOf(listSavedBackupFiles(context)) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -8185,436 +8205,186 @@ fun BackupDialog(
             shape = RoundedCornerShape(24.dp),
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
-            if (showInternalExplorer) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                        .height(600.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            IconButton(onClick = { showInternalExplorer = false }) {
-                                Icon(imageVector = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.text)
-                            }
-                            Text("📂 مستكشف ملفات الهاتف", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
-                        }
-                        if (!hasPermission) {
-                            TextButton(onClick = { requestStoragePermission(context); hasPermission = hasStoragePermission(context) }) {
-                                Text("🔑 تفعيل الأذونات", color = AmberOrange, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = Color(0xFF8E24AA),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "إدارة النسخ الاحتياطية (.db)",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                }
 
-                    if (!hasPermission) {
+                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
+
+                Text(
+                    text = "📥 إنشاء ومشاركة نسخة احتياطية (.db)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldGreen,
+                    modifier = Modifier.align(Alignment.Start)
+                )
+                Text(
+                    text = "يتم حفظ النسخة بأمان عبر تخزين النظام (Scoped Storage / SAF) بدون الحاجة لأي أذونات تخزين حساسة.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.textSub,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        onSaveToPhone()
+                        savedBackups = listSavedBackupFiles(context)
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "نسخة احتياطية في الجوال",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExportSafBackup,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldGreen)
+                ) {
+                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "تصدير إلى مجلد مخصص (SAF)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldGreen
+                    )
+                }
+
+                Button(
+                    onClick = { onShareBackup() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "مشاركة النسخة الاحتياطية",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
+
+                Text(
+                    text = "🔄 استعادة البيانات من نسخة محفوظة",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1565C0),
+                    modifier = Modifier.align(Alignment.Start)
+                )
+
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onBrowseExternalFile()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "استرجاع من ملف عبر منتقي النظام (SAF)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                if (savedBackups.isNotEmpty()) {
+                    Text(
+                        text = "النسخ المحفوظة داخل مجلد التطبيق (${savedBackups.size}):",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text,
+                        modifier = Modifier.align(Alignment.Start)
+                    )
+                    savedBackups.take(5).forEach { file ->
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.15f)),
+                            colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, AmberOrange),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("⚠️ لتصفح مجلداتك (مثل WhatsApp والمستندات) بحرية، يرجى تفعيل الصلاحية:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.text, textAlign = TextAlign.Center)
-                                Button(
-                                    onClick = { requestStoragePermission(context); hasPermission = hasStoragePermission(context) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("🔑 منح صلاحية إدارة الملفات", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Button(
-                            onClick = { currentBrowseDir = Environment.getExternalStorageDirectory() },
-                            colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("🏠 الذاكرة الرئيسية", color = LocalAppColors.current.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = {
-                                val d = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "")
-                                if (d.exists()) currentBrowseDir = d else Toast.makeText(context, "المجلد غير موجود", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("📁 المستندات", color = LocalAppColors.current.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = {
-                                val d = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "")
-                                if (d.exists()) currentBrowseDir = d else Toast.makeText(context, "المجلد غير موجود", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.5f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("📥 التنزيلات", color = LocalAppColors.current.text, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = {
-                                val wa1 = File(Environment.getExternalStorageDirectory(), "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents")
-                                val wa2 = File(Environment.getExternalStorageDirectory(), "WhatsApp/Media/WhatsApp Documents")
-                                val wa3 = File(Environment.getExternalStorageDirectory(), "Android/media/com.whatsapp/WhatsApp/Media")
-                                val waTarget = when {
-                                    wa1.exists() -> wa1
-                                    wa2.exists() -> wa2
-                                    wa3.exists() -> wa3
-                                    else -> File(Environment.getExternalStorageDirectory(), "Android/media/com.whatsapp")
-                                }
-                                if (waTarget.exists()) currentBrowseDir = waTarget else Toast.makeText(context, "مجلد واتساب غير موجود في هذا المسار", Toast.LENGTH_SHORT).show()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366).copy(alpha = 0.2f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("💬 واتساب (WhatsApp)", color = Color(0xFF1B5E20), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
+                            border = BorderStroke(1.dp, EmeraldGreen),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .clickable { confirmRestoreFile = file }
                         ) {
-                            Text(
-                                text = "📍 ${currentBrowseDir.absolutePath.replace("/storage/emulated/0", "الذاكرة الداخلية")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.text,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (currentBrowseDir != Environment.getExternalStorageDirectory() && currentBrowseDir.parentFile != null) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Button(
-                                    onClick = { currentBrowseDir = currentBrowseDir.parentFile!! },
-                                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text("⬆️ للأعلى", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = file.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val dateStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date(file.lastModified()))
+                                    Text(
+                                        text = "$dateStr (${file.length() / 1024} KB)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textSub
+                                    )
+                                }
+                                TextButton(onClick = { confirmRestoreFile = file }) {
+                                    Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
-                    }
-
-                    if (currentDirFolders.isEmpty() && currentDirFiles.isEmpty()) {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (!hasPermission) "⚠️ لا يمكن عرض المحتوى بسبب عدم تفعيل أذونات الوصول للملفات. اضغط على زر (منح صلاحية إدارة الملفات) بالأعلى." else "📭 لا توجد مجلدات أو ملفات نسخ احتياطية (.db) في هذا المسار",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = LocalAppColors.current.textSub,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(20.dp)
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(currentDirFolders.size) { idx ->
-                                val folder = currentDirFolders[idx]
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(0.5.dp, LocalAppColors.current.border),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { currentBrowseDir = folder }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text("📁", style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            text = folder.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = LocalAppColors.current.text,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-
-                            items(currentDirFiles.size) { idx ->
-                                val file = currentDirFiles[idx]
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, EmeraldGreen),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { confirmRestoreFile = file }
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text("💾", style = MaterialTheme.typography.titleMedium)
-                                            Column {
-                                                Text(
-                                                    text = file.name,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = EmeraldGreen,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                val dateStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date(file.lastModified()))
-                                                val sizeKb = file.length() / 1024
-                                                Text(
-                                                    text = "$dateStr (${sizeKb} KB)",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = LocalAppColors.current.textSub
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Button(
-                                            onClick = { confirmRestoreFile = file },
-                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text("استعادة", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = { showInternalExplorer = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("الرجوع للقائمة السابقة", color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
                     }
                 }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp)
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            tint = Color(0xFF8E24AA),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Text(
-                            text = "إدارة النسخ الاحتياطية (.db)",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = LocalAppColors.current.text
-                        )
-                    }
-
-                    if (!hasPermission) {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.15f)),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, AmberOrange),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "⚠️ أذونات الوصول لملفات ومجلدات الهاتف غير مفعلة",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AmberOrange
-                                )
-                                Text(
-                                    text = "لتجنب مشاكل المتصفح الخارجي ولتمكين التطبيق من تصفح مجلداتك (مثل المستندات و WhatsApp) وحفظ واستعادة النسخ بحرية، يرجى منح الصلاحية:",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LocalAppColors.current.text,
-                                    textAlign = TextAlign.Center
-                                )
-                                Button(
-                                    onClick = {
-                                        requestStoragePermission(context)
-                                        hasPermission = hasStoragePermission(context)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(imageVector = Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("🔑 تفعيل صلاحية إدارة الملفات في الإعدادات", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
-
-                    Text(
-                        text = "📥 إنشاء ومشاركة نسخة احتياطية (.db)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = EmeraldGreen,
-                        modifier = Modifier.align(Alignment.Start)
-                    )
-                    Text(
-                        text = "يتم حفظ النسخة مباشرة في ذاكرة الهاتف في مجلد (SmartWorker) بتسمية ذكية تحتوي على اسم الحساب والتاريخ والوقت.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalAppColors.current.textSub,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Button(
-                        onClick = {
-                            onSaveToPhone()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "نسخة احتياطية في الجوال",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-
-                    Button(
-                        onClick = {
-                            onShareBackup()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "مشاركة النسخة الاحتياطية",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-
-                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
-
-                    Text(
-                        text = "🔄 استعادة البيانات من نسخة محفوظة",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1565C0),
-                        modifier = Modifier.align(Alignment.Start)
-                    )
-
-                    Button(
-                        onClick = {
-                            if (!hasPermission) {
-                                requestStoragePermission(context)
-                            }
-                            showInternalExplorer = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "استرجاع النسخة الاحتياطية من الهاتف",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onBrowseExternalFile()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color(0xFFE65100))
-                    ) {
-                        Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color(0xFFE65100))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "استرجاع عبر متصفح الملفات الخارجي (ملفاتي)",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFFE65100)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.4f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(strings.cancelBtn, color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
-                    }
+                    Text(strings.cancelBtn, color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
                 }
             }
         }

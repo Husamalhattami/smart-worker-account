@@ -57,16 +57,75 @@ object PdfPrintHelper {
         leaves: List<LeaveRecord> = emptyList(),
         onSuccess: (() -> Unit)? = null
     ) {
+        val empName = if (settings.employeeName.isBlank()) "حسام الحطامي" else settings.employeeName
+        val htmlContent = buildSalaryReportHtml(
+            settings = settings,
+            transactions = transactions,
+            metrics = metrics,
+            startDateFilter = startDateFilter,
+            endDateFilter = endDateFilter,
+            showTotalSummary = showTotalSummary,
+            balanceDisplayMode = balanceDisplayMode,
+            transactionTypeFilter = transactionTypeFilter,
+            salaryHistories = salaryHistories,
+            leaves = leaves
+        )
+
+        // Run on UI Thread to initialize WebView and print
+        (context as? Activity)?.runOnUiThread {
+            val webView = WebView(context)
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
+                    val employeeCleanName = empName.replace(" ", "_")
+                    val jobName = "كشف_حساب_$employeeCleanName"
+
+                    val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        webView.createPrintDocumentAdapter(jobName)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        webView.createPrintDocumentAdapter()
+                    }
+
+                    printManager.print(
+                        jobName,
+                        printAdapter,
+                        PrintAttributes.Builder().build()
+                    )
+                    Log.d("PdfPrintHelper", "PDF_SUCCESS")
+                    Toast.makeText(context, "جاري فتح كشف الحساب ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
+                    onSuccess?.invoke()
+                }
+            }
+
+            webView.loadDataWithBaseURL(null, htmlContent, "text/html", "utf-8", null)
+        }
+    }
+
+    internal fun buildSalaryReportHtml(
+        settings: SalarySettings,
+        transactions: List<Transaction>,
+        metrics: SalaryMetrics,
+        startDateFilter: Long? = null,
+        endDateFilter: Long? = null,
+        showTotalSummary: Boolean = true,
+        balanceDisplayMode: String = "AFTER_EACH_TX",
+        transactionTypeFilter: String = "ALL",
+        salaryHistories: List<SalaryHistory> = emptyList(),
+        leaves: List<LeaveRecord> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
         val sdf = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
-        val dateString = sdf.format(Date())
+        val dateString = sdf.format(Date(nowMs))
 
         val startSdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         val startWorkDateStr = startSdf.format(Date(settings.startWorkDate))
 
         val currency = if (settings.currency.isBlank()) "ريال" else settings.currency
 
-        // Determine effective report start and end timestamps
-        val nowMs = System.currentTimeMillis()
+        val activeAllTransactions = transactions.filter { !it.isDeleted }
+        val activeHistories = salaryHistories.filter { !it.isDeleted }
+        val activeLeaves = leaves.filter { !it.isDeleted }
 
         val startCal = Calendar.getInstance().apply {
             timeInMillis = startDateFilter ?: settings.startWorkDate
@@ -76,35 +135,26 @@ object PdfPrintHelper {
             set(Calendar.MILLISECOND, 0)
         }
 
+        // Clamp upper cutoff to minOf(endDateFilter, nowMs end-of-day, stopWorkDate end-of-day)
+        val maxAllowedEndMs = SalaryCalculationEngine.effectiveCutoffEndMs(nowMs, settings.stopWorkDate)
+        val rawEndMs = endDateFilter?.let { SalaryCalculationEngine.endOfDayMs(it) } ?: nowMs
+        val clampedEndMs = minOf(rawEndMs, maxAllowedEndMs)
+
         val endCal = Calendar.getInstance().apply {
-            if (endDateFilter != null) {
-                timeInMillis = endDateFilter
-                set(Calendar.HOUR_OF_DAY, 23)
-                set(Calendar.MINUTE, 59)
-                set(Calendar.SECOND, 59)
-                set(Calendar.MILLISECOND, 999)
-            } else {
-                timeInMillis = nowMs
-            }
+            timeInMillis = clampedEndMs
         }
 
         val effectiveStartMs = startCal.timeInMillis
         val effectiveEndMs = endCal.timeInMillis
 
         // The midnight timestamp of the last day to iterate through in loops
-        val lastDayMidnightMs = Calendar.getInstance().apply {
-            timeInMillis = endCal.timeInMillis
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val lastDayMidnightMs = SalaryCalculationEngine.startOfDayMs(effectiveEndMs)
 
         val isPieceMode = settings.workMode == "PIECE"
         val dailyWage = if (!isPieceMode && settings.monthlySalary > 0) settings.monthlySalary / 30.0 else if (!isPieceMode) 5000.0 else 0.0
 
-        // Filter transactions based on date range & type filter
-        val rawFilteredTransactions = transactions.filter { tx ->
+        // Filter active transactions based on clamped date range & type filter
+        val rawFilteredTransactions = activeAllTransactions.filter { tx ->
             val matchStart = tx.timestamp >= startCal.timeInMillis
             val matchEnd = tx.timestamp <= endCal.timeInMillis
             val matchType = when (transactionTypeFilter) {
@@ -144,14 +194,14 @@ object PdfPrintHelper {
         }
 
         // Calculate opening balance at report start date
-        val openingTx = transactions.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeAllTransactions.firstOrNull { it.type == "OPENING_BALANCE" }
         val initialOpeningAmount = openingTx?.amount ?: settings.openingBalance
         val initialStartDateMs = openingTx?.timestamp ?: settings.startWorkDate
 
         val (reportOpeningBalance, reportStartDateStr) = if (startCal.timeInMillis <= initialStartDateMs) {
             Pair(initialOpeningAmount, startSdf.format(Date(startCal.timeInMillis)))
         } else {
-            val priorSettlement = transactions.filter { it.type == "SETTLEMENT" && it.timestamp < startCal.timeInMillis }
+            val priorSettlement = activeAllTransactions.filter { it.type == "SETTLEMENT" && it.timestamp < startCal.timeInMillis }
                 .maxByOrNull { it.timestamp }
             val baseOpening = priorSettlement?.amount ?: initialOpeningAmount
             val baseMs = priorSettlement?.let {
@@ -165,7 +215,7 @@ object PdfPrintHelper {
                 }.timeInMillis
             } ?: initialStartDateMs
 
-            val priorTxs = transactions.filter { it.timestamp >= baseMs && it.timestamp < startCal.timeInMillis && it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE" }
+            val priorTxs = activeAllTransactions.filter { it.timestamp >= baseMs && it.timestamp < startCal.timeInMillis && it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE" }
             val priorSpendings = priorTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorSpendingsAmount else 0.0)
             val priorDraws = priorTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorDrawsAmount else 0.0)
             val priorDeposits = priorTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
@@ -186,35 +236,18 @@ object PdfPrintHelper {
                 }
                 while (priorCal.timeInMillis < startCal.timeInMillis) {
                     val dayMs = priorCal.timeInMillis
-                    val activeHist = salaryHistories.filter { hist ->
-                        val hMidnight = Calendar.getInstance().apply {
-                            timeInMillis = hist.effectiveStartDate
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-                        hMidnight <= dayMs
-                    }.maxByOrNull { it.effectiveStartDate }
+                    if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
+                        val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, settings, activeHistories)
+                        priorEarnedSalary += dayDailyWage
 
-                    val dayDailyWage = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
-                    priorEarnedSalary += dayDailyWage
-
-                    val dayAbsTxs = priorAbsenceTx.filter { tx ->
-                        val txCal = Calendar.getInstance().apply {
-                            timeInMillis = tx.timestamp
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
+                        val dayAbsTxs = priorAbsenceTx.filter { tx ->
+                            SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMs
                         }
-                        txCal.timeInMillis == dayMs
+                        for (tx in dayAbsTxs) {
+                            val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                            priorAbsenceDeduction += absHours * (dayDailyWage / 12.0)
+                        }
                     }
-                    for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                        priorAbsenceDeduction += absHours * (dayDailyWage / 12.0)
-                    }
-
                     priorCal.add(Calendar.DAY_OF_YEAR, 1)
                 }
 
@@ -232,21 +265,8 @@ object PdfPrintHelper {
         }
 
         // Determine effective work period bounds
-        val activeStartBound = settings.startWorkDate
-        val effectiveWorkStart = Calendar.getInstance().apply {
-            timeInMillis = activeStartBound
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
-        val todayMidnight = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val effectiveWorkStart = SalaryCalculationEngine.startOfDayMs(settings.startWorkDate)
+        val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
 
         val effectiveWorkStop = settings.stopWorkDate?.let { stopMs ->
             Calendar.getInstance().apply {
@@ -281,37 +301,19 @@ object PdfPrintHelper {
         while (preCalcCal.timeInMillis <= preCalcEndMs) {
             val dayMidnight = preCalcCal.timeInMillis
 
-            val activeHist = salaryHistories.filter { hist ->
-                val hMidnight = Calendar.getInstance().apply {
-                    timeInMillis = hist.effectiveStartDate
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                hMidnight <= dayMidnight
-            }.maxByOrNull { it.effectiveStartDate }
+            val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
 
-            val dayDailyWage = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
-
-            val inLeave = LeaveUtils.isDayInLeave(dayMidnight, leaves)
+            val inLeave = LeaveUtils.isDayInLeave(dayMidnight, activeLeaves)
             val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
-                    (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop) &&
-                    (dayMidnight < todayMidnight || settings.stopWorkDate != null)
+                    dayMidnight <= todayMidnight &&
+                    (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
             if (isWorkDay) {
                 workedDaysInPeriod++
                 totalEarnedSalaryInPeriod += dayDailyWage
             }
 
             val dayTxs = filteredTransactions.filter { tx ->
-                val txCal = Calendar.getInstance().apply {
-                    timeInMillis = tx.timestamp
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }
-                txCal.timeInMillis == dayMidnight
+                SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
             }
 
             for (tx in dayTxs) {
@@ -324,7 +326,7 @@ object PdfPrintHelper {
                         totalPiecesInPeriod += tx.pieceQuantity
                         pieceWorkDaysSet.add(dayMidnight)
                     }
-                    "ABSENCE" -> if (!isPieceMode) {
+                    "ABSENCE" -> if (!isPieceMode && !inLeave) {
                         val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                         absenceHoursTotal += absHours
                         val absDed = absHours * (dayDailyWage / 12.0)
@@ -886,22 +888,12 @@ object PdfPrintHelper {
                         sMonthPieceByType.clear()
                     }
 
-                    val activeHist = salaryHistories.filter { hist ->
-                        val hMidnight = Calendar.getInstance().apply {
-                            timeInMillis = hist.effectiveStartDate
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-                        hMidnight <= dayMidnight
-                    }.maxByOrNull { it.effectiveStartDate }
-                    val dayDailyWage = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
+                    val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
 
-                    val inLeave = LeaveUtils.isDayInLeave(dayMidnight, leaves)
+                    val inLeave = LeaveUtils.isDayInLeave(dayMidnight, activeLeaves)
                     val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
-                            (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop) &&
-                            (dayMidnight < todayMidnight || settings.stopWorkDate != null)
+                            dayMidnight <= todayMidnight &&
+                            (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
                     if (isWorkDay && transactionTypeFilter == "ALL") {
                         sMonthWorkDays++
                         sMonthEarned += dayDailyWage
@@ -909,14 +901,7 @@ object PdfPrintHelper {
                     }
 
                     val dayTxs = filteredTransactions.filter { tx ->
-                        val txCal = Calendar.getInstance().apply {
-                            timeInMillis = tx.timestamp
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        txCal.timeInMillis == dayMidnight
+                        SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
                     }
                     for (tx in dayTxs) {
                         when (tx.type) {
@@ -932,7 +917,7 @@ object PdfPrintHelper {
                                 sMonthEarned += tx.amount
                                 runningBalance += tx.amount
                             }
-                            "ABSENCE" -> if (!isPieceMode) {
+                            "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                 val absDed = absHours * (dayDailyWage / 12.0)
                                 sMonthAbsences += absDed
@@ -956,32 +941,11 @@ object PdfPrintHelper {
                 }
                 emitSummaryMonthRow()
             } else if (transactionTypeFilter == "ALL") {
-                // Detailed daily breakdown with daily wage accrual
-                val openingTx = transactions.firstOrNull { it.type == "OPENING_BALANCE" }
-                val firstTxMs = transactions.minOfOrNull { it.timestamp } ?: settings.startWorkDate
-                val activeStartBound = minOf(settings.startWorkDate, firstTxMs, openingTx?.timestamp ?: settings.startWorkDate)
-                val effectiveWorkStart = Calendar.getInstance().apply {
-                    timeInMillis = activeStartBound
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-
-                val effectiveWorkStop = settings.stopWorkDate?.let { stopMs ->
-                    Calendar.getInstance().apply {
-                        timeInMillis = stopMs
-                        set(Calendar.HOUR_OF_DAY, 23)
-                        set(Calendar.MINUTE, 59)
-                        set(Calendar.SECOND, 59)
-                        set(Calendar.MILLISECOND, 999)
-                    }.timeInMillis
-                }
-
-                val effectiveStartMs = maxOf(startCal.timeInMillis, effectiveWorkStart)
+                // Detailed daily breakdown with daily wage accrual aligned with summary loop bounds
+                val effectiveStartMsForLoop = maxOf(startCal.timeInMillis, effectiveWorkStart)
 
                 val currLoopCal = Calendar.getInstance().apply {
-                    timeInMillis = effectiveStartMs
+                    timeInMillis = effectiveStartMsForLoop
                     set(Calendar.HOUR_OF_DAY, 0)
                     set(Calendar.MINUTE, 0)
                     set(Calendar.SECOND, 0)
@@ -1005,33 +969,18 @@ object PdfPrintHelper {
                     val mKey = monthKeySdf.format(Date(dayMidnight))
 
                     // Check if current day is in a leave period
-                    val currentLeave = LeaveUtils.findLeaveForDay(dayMidnight, leaves)
+                    val currentLeave = LeaveUtils.findLeaveForDay(dayMidnight, activeLeaves)
                     val inLeave = currentLeave != null
 
                     // If entering a new leave period, handle consolidated banner or start banner
                     if (currentLeave != null && !processedLeaveIds.contains(currentLeave.id)) {
                         processedLeaveIds.add(currentLeave.id)
 
-                        val lStartMs = Calendar.getInstance().apply {
-                            timeInMillis = currentLeave.startDate
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-
-                        val lEndMs = currentLeave.endDate?.let { endMs ->
-                            Calendar.getInstance().apply {
-                                timeInMillis = endMs
-                                set(Calendar.HOUR_OF_DAY, 23)
-                                set(Calendar.MINUTE, 59)
-                                set(Calendar.SECOND, 59)
-                                set(Calendar.MILLISECOND, 999)
-                            }.timeInMillis
-                        } ?: endLoopMs
+                        val lStartMs = SalaryCalculationEngine.startOfDayMs(currentLeave.startDate)
+                        val lEndMs = currentLeave.endDate?.let { SalaryCalculationEngine.endOfDayMs(it) } ?: effectiveEndMs
 
                         val effectiveLeaveStartInReport = maxOf(startCal.timeInMillis, lStartMs)
-                        val effectiveLeaveEndInReport = minOf(endLoopMs, lEndMs)
+                        val effectiveLeaveEndInReport = minOf(effectiveEndMs, lEndMs)
 
                         val leaveTxs = filteredTransactions.filter { tx ->
                             tx.timestamp in effectiveLeaveStartInReport..effectiveLeaveEndInReport
@@ -1080,15 +1029,8 @@ object PdfPrintHelper {
                     }
 
                     // Determine daily wage rate for this specific day using salary history
-                    val activeHist = salaryHistories.filter { hist ->
-                        val hMidnight = Calendar.getInstance().apply {
-                            timeInMillis = hist.effectiveStartDate
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-                        hMidnight <= dayMidnight
+                    val activeHist = activeHistories.filter { hist ->
+                        SalaryCalculationEngine.startOfDayMs(hist.effectiveStartDate) <= dayMidnight
                     }.maxByOrNull { it.effectiveStartDate }
                     
                     val dayDailyWage = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
@@ -1143,19 +1085,12 @@ object PdfPrintHelper {
 
                     // Find transactions on this exact day
                     val dayTxList = filteredTransactions.filter { tx ->
-                        val txCal = Calendar.getInstance().apply {
-                            timeInMillis = tx.timestamp
-                            set(Calendar.HOUR_OF_DAY, 0)
-                            set(Calendar.MINUTE, 0)
-                            set(Calendar.SECOND, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        txCal.timeInMillis == dayMidnight
+                        SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
                     }
 
                     val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
-                            (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop) &&
-                            (dayMidnight < todayMidnight || settings.stopWorkDate != null)
+                            dayMidnight <= todayMidnight &&
+                            (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
 
                     if (dayTxList.isEmpty()) {
                         if (isWorkDay) {
@@ -1255,7 +1190,7 @@ object PdfPrintHelper {
                                         runningBalance -= tx.amount
                                     }
                                 }
-                                "ABSENCE" -> if (!isPieceMode) {
+                                "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                     val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                     val absDed = absHours * (dayDailyWage / 12.0)
                                     val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${AbsenceUtils.formatAbsenceHoursDescription(absHours)})"
@@ -1503,36 +1438,7 @@ object PdfPrintHelper {
                 </html>
             """.trimIndent())
         }
-
-        // Run on UI Thread to initialize WebView and print
-        (context as? Activity)?.runOnUiThread {
-            val webView = WebView(context)
-            webView.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
-                    val employeeCleanName = empName.replace(" ", "_")
-                    val jobName = "كشف_حساب_$employeeCleanName"
-
-                    val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        webView.createPrintDocumentAdapter(jobName)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        webView.createPrintDocumentAdapter()
-                    }
-
-                    printManager.print(
-                        jobName,
-                        printAdapter,
-                        PrintAttributes.Builder().build()
-                    )
-                    Log.d("PdfPrintHelper", "PDF_SUCCESS")
-                    Toast.makeText(context, "جاري فتح كشف الحساب ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
-                    onSuccess?.invoke()
-                }
-            }
-
-            webView.loadDataWithBaseURL(null, htmlContent, "text/html", "utf-8", null)
-        }
+        return htmlContent
     }
 
     fun printWorkerBalancesReport(

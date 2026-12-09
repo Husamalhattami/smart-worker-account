@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.salarycompanion.arifi"
     minSdk = 24
     targetSdk = 35
-    versionCode = 132
-    versionName = "1.3.2"
+    versionCode = 133
+    versionName = "1.3.3"
     val envPublishableKey = rootProject.file(".env").takeIf { it.exists() }?.readLines()
       ?.firstOrNull { it.trim().startsWith("SUPABASE_PUBLISHABLE_KEY=") }
       ?.substringAfter("=")?.trim()?.removeSurrounding("\"")
@@ -65,6 +65,10 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+}
+
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

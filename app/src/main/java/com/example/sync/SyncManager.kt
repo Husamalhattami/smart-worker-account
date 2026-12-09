@@ -358,6 +358,7 @@ object SyncManager {
             when (val batchRes = transport.processSyncBatch(context, session, account, meta, batch)) {
                 is TransportCallResult.Success -> {
                     val acked = batchRes.data.ackedEventIds
+                    val deferredFromServer = batchRes.data.deferredEventIds
                     val now = wallClockProvider()
                     if (acked.isNotEmpty()) {
                         dao.markSynced(acked.toList(), now)
@@ -365,8 +366,16 @@ object SyncManager {
                     }
                     val unacked = batchIds.filterNot { acked.contains(it) }
                     if (unacked.isNotEmpty()) {
-                        // Server refused data write (e.g. account expired/suspended) or partial ack
-                        dao.markFailedRetryable(unacked, now + 60_000L, "بانتظار صلاحية الحساب")
+                        val deferredIds = unacked.filter {
+                            deferredFromServer.contains(it) || !batchRes.data.canWrite
+                        }
+                        val retryableIds = unacked.filterNot { deferredIds.contains(it) }
+                        if (deferredIds.isNotEmpty()) {
+                            dao.markDeferredAccess(deferredIds, "الحساب مقيد بانتظار الاشتراك أو التفعيل")
+                        }
+                        if (retryableIds.isNotEmpty()) {
+                            dao.markFailedRetryable(retryableIds, now + 60_000L, "بانتظار إعادة المحاولة")
+                        }
                         account = applyServerStatus(context, dao, account, batchRes.data, session)
                         break
                     }
@@ -393,11 +402,11 @@ object SyncManager {
         return SyncRunResult.Success(syncedEventsCount = totalSynced, pendingEventsCount = remaining)
     }
 
-    suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? {
+    suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? = syncMutex.withLock {
         val account = ensureInitializedOffline(context)
-        if (!transport.isConfigured()) return account
+        if (!transport.isConfigured()) return@withLock account
         val sessionRes = transport.ensureSession(context)
-        val session = (sessionRes as? TransportCallResult.Success)?.data ?: return account
+        val session = (sessionRes as? TransportCallResult.Success)?.data ?: return@withLock account
         val dao = db(context).syncDao()
 
         val res = transport.fetchAccountStatus(context, session, account)
@@ -414,9 +423,9 @@ object SyncManager {
             } else {
                 applyServerStatus(context, dao, account, res.data, session)
             }
-            return verifyAndPersistAdminFlag(context, dao, updated, session)
+            return@withLock verifyAndPersistAdminFlag(context, dao, updated, session)
         }
-        return account
+        account
     }
 
     suspend fun registerCloudCredentials(
@@ -624,10 +633,20 @@ object SyncManager {
         }
     }
 
-    suspend fun adminLoadDashboardSnapshot(context: Context): AdminActionResult<AdminDashboardSnapshot> {
+    suspend fun adminLoadDashboardSnapshot(
+        context: Context,
+        paymentsLimit: Int = 50,
+        paymentsOffset: Int = 0,
+        actionsLimit: Int = 50,
+        actionsOffset: Int = 0
+    ): AdminActionResult<AdminDashboardSnapshot> {
         val (session, guardErr) = requireAdminOnlineSession(context)
         if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
-        return when (val res = transport.adminGetDashboardSnapshot(context, session)) {
+        return when (
+            val res = transport.adminGetDashboardSnapshot(
+                context, session, paymentsLimit, paymentsOffset, actionsLimit, actionsOffset
+            )
+        ) {
             is TransportCallResult.Success -> AdminActionResult.Success(res.data)
             else -> mapAdminTransportFailure(context, res)
         }
@@ -725,6 +744,13 @@ object SyncManager {
         return adminLoadDashboardSnapshot(context)
     }
 
+    private fun resolveServerUpdatedMs(obj: JSONObject, fallback: Long = 0L): Long {
+        val direct = obj.optLong("updated_at_ms", 0L)
+        if (direct > 0L) return direct
+        val parsed = SupabaseClient.parseIsoOrEpochMs(obj.opt("updated_at"))
+        return parsed ?: fallback
+    }
+
     private suspend fun recoverCloudWorkersIntoLocalRoom(context: Context, session: SupabaseSession): Int {
         val res = transport.pullUserCloudData(context, session)
         if (res !is TransportCallResult.Success || !res.data.found) return 0
@@ -736,22 +762,29 @@ object SyncManager {
         cloud.workers.forEach { w ->
             val key = w.optString("local_worker_key").ifBlank { w.optString("employee_name") }.trim()
             if (key.isBlank()) return@forEach
+            val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
+            val isWorkerDeleted = w.optBoolean("is_deleted", false)
+            if (isWorkerDeleted) {
+                registered.remove(key)
+                return@forEach
+            }
             val workerDb = AppDatabase.getDatabaseForUser(context, key)
             val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
-            if (existingSettings == null || existingSettings.employeeName.isBlank()) {
+            if (existingSettings == null || existingSettings.employeeName.isBlank() || serverUpdatedMs >= existingSettings.updatedAt) {
                 workerDb.salaryDao().insertOrUpdateSalarySettings(
                     SalarySettings(
                         id = 1,
                         employeeName = w.optString("employee_name", key),
-                        workMode = w.optString("work_mode", "MONTHLY"),
-                        monthlySalary = w.optDouble("monthly_salary", 0.0),
-                        currency = w.optString("currency", "ريال يمني"),
-                        standardSpendingAmount = w.optDouble("standard_spending_amount", 0.0),
-                        openingBalance = w.optDouble("opening_balance", 0.0),
-                        startWorkDate = w.optLong("start_work_date", System.currentTimeMillis()),
+                        workMode = w.optString("work_mode", existingSettings?.workMode ?: "MONTHLY"),
+                        monthlySalary = w.optDouble("monthly_salary", existingSettings?.monthlySalary ?: 0.0),
+                        currency = w.optString("currency", existingSettings?.currency ?: "ريال يمني"),
+                        standardSpendingAmount = w.optDouble("standard_spending_amount", existingSettings?.standardSpendingAmount ?: 0.0),
+                        openingBalance = w.optDouble("opening_balance", existingSettings?.openingBalance ?: 0.0),
+                        startWorkDate = w.optLong("start_work_date", existingSettings?.startWorkDate ?: System.currentTimeMillis()),
                         stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
-                        isWorkPaused = w.optBoolean("is_work_paused", false),
-                        isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", true),
+                        isWorkPaused = w.optBoolean("is_work_paused", existingSettings?.isWorkPaused ?: false),
+                        isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", existingSettings?.isSpendingDeductedFromSalary ?: true),
+                        updatedAt = serverUpdatedMs,
                         syncState = "SYNCED"
                     )
                 )
@@ -761,88 +794,119 @@ object SyncManager {
             count++
         }
 
-        // Restore transactions without duplicating existing clientUuid
-        val byWorkerTx = cloud.transactions.groupBy { it.optString("local_worker_key") }
-        byWorkerTx.forEach { (key, list) ->
+        // LWW merge + tombstone propagation for transactions
+        cloud.transactions.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
             if (key.isBlank()) return@forEach
             val db = AppDatabase.getDatabaseForUser(context, key)
-            val existingUuids = db.transactionDao().getAllTransactionsDirect().map { it.clientUuid }.toSet()
+            val txDao = db.transactionDao()
             list.forEach { t ->
-                val cuuid = t.optString("client_uuid")
-                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
-                    db.transactionDao().insertTransaction(
+                val cuuid = t.optString("client_uuid").trim()
+                if (cuuid.isBlank()) return@forEach
+                val serverUpdatedMs = resolveServerUpdatedMs(t, t.optLong("tx_timestamp", System.currentTimeMillis()))
+                val serverDeleted = t.optBoolean("is_deleted", false)
+                val existing = txDao.getTransactionByClientUuid(cuuid)
+                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    txDao.insertTransaction(
                         Transaction(
-                            type = t.optString("type", "SPENDING"),
-                            amount = t.optDouble("amount", 0.0),
-                            timestamp = t.optLong("tx_timestamp", System.currentTimeMillis()),
+                            id = existing?.id ?: 0,
+                            type = t.optString("type", existing?.type ?: "SPENDING"),
+                            amount = t.optDouble("amount", existing?.amount ?: 0.0),
+                            timestamp = t.optLong("tx_timestamp", existing?.timestamp ?: System.currentTimeMillis()),
+                            voiceNotePath = existing?.voiceNotePath,
                             voiceText = if (t.isNull("voice_text")) null else t.optString("voice_text"),
                             pieceName = if (t.isNull("piece_name")) null else t.optString("piece_name"),
-                            pieceQuantity = t.optDouble("piece_quantity", 0.0),
-                            pieceUnitPrice = t.optDouble("piece_unit_price", 0.0),
+                            pieceQuantity = t.optDouble("piece_quantity", existing?.pieceQuantity ?: 0.0),
+                            pieceUnitPrice = t.optDouble("piece_unit_price", existing?.pieceUnitPrice ?: 0.0),
                             clientUuid = cuuid,
-                            syncState = "SYNCED"
+                            updatedAt = serverUpdatedMs,
+                            syncState = "SYNCED",
+                            isDeleted = serverDeleted
                         )
                     )
                 }
             }
         }
 
+        // LWW merge + tombstone propagation for piece types
         cloud.pieceTypes.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
             if (key.isBlank()) return@forEach
             val db = AppDatabase.getDatabaseForUser(context, key)
-            val existingUuids = db.pieceTypeDao().getAllPieceTypesDirect().map { it.clientUuid }.toSet()
+            val ptDao = db.pieceTypeDao()
             list.forEach { pt ->
-                val cuuid = pt.optString("client_uuid")
-                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
-                    db.pieceTypeDao().insertPieceType(
+                val cuuid = pt.optString("client_uuid").trim()
+                if (cuuid.isBlank()) return@forEach
+                val serverUpdatedMs = resolveServerUpdatedMs(pt, pt.optLong("created_at", System.currentTimeMillis()))
+                val serverDeleted = pt.optBoolean("is_deleted", false)
+                val existing = ptDao.getPieceTypeByClientUuid(cuuid)
+                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    ptDao.insertPieceType(
                         PieceType(
-                            name = pt.optString("name", ""),
-                            unitPrice = pt.optDouble("unit_price", 0.0),
-                            createdAt = pt.optLong("created_at", System.currentTimeMillis()),
+                            id = existing?.id ?: 0,
+                            name = pt.optString("name", existing?.name ?: ""),
+                            unitPrice = pt.optDouble("unit_price", existing?.unitPrice ?: 0.0),
+                            createdAt = pt.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
                             clientUuid = cuuid,
-                            syncState = "SYNCED"
+                            updatedAt = serverUpdatedMs,
+                            syncState = "SYNCED",
+                            isDeleted = serverDeleted
                         )
                     )
                 }
             }
         }
 
+        // LWW merge + tombstone propagation for leaves
         cloud.leaves.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
             if (key.isBlank()) return@forEach
             val db = AppDatabase.getDatabaseForUser(context, key)
-            val existingUuids = db.leaveDao().getAllLeavesDirect().map { it.clientUuid }.toSet()
+            val lvDao = db.leaveDao()
             list.forEach { lv ->
-                val cuuid = lv.optString("client_uuid")
-                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
-                    db.leaveDao().insertLeave(
+                val cuuid = lv.optString("client_uuid").trim()
+                if (cuuid.isBlank()) return@forEach
+                val serverUpdatedMs = resolveServerUpdatedMs(lv, lv.optLong("created_at", System.currentTimeMillis()))
+                val serverDeleted = lv.optBoolean("is_deleted", false)
+                val existing = lvDao.getLeaveByClientUuid(cuuid)
+                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    lvDao.insertLeave(
                         LeaveRecord(
-                            startDate = lv.optLong("start_date", 0L),
+                            id = existing?.id ?: 0,
+                            startDate = lv.optLong("start_date", existing?.startDate ?: 0L),
                             endDate = if (lv.isNull("end_date")) null else lv.optLong("end_date"),
-                            reason = lv.optString("reason", "إجازة"),
-                            createdAt = lv.optLong("created_at", System.currentTimeMillis()),
+                            reason = lv.optString("reason", existing?.reason ?: "إجازة"),
+                            createdAt = lv.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
                             clientUuid = cuuid,
-                            syncState = "SYNCED"
+                            updatedAt = serverUpdatedMs,
+                            syncState = "SYNCED",
+                            isDeleted = serverDeleted
                         )
                     )
                 }
             }
         }
 
+        // LWW merge + tombstone propagation for salary histories
         cloud.salaryHistories.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
             if (key.isBlank()) return@forEach
             val db = AppDatabase.getDatabaseForUser(context, key)
-            val existingUuids = db.salaryHistoryDao().getAllSalaryHistoriesDirect().map { it.clientUuid }.toSet()
+            val shDao = db.salaryHistoryDao()
             list.forEach { sh ->
-                val cuuid = sh.optString("client_uuid")
-                if (cuuid.isNotBlank() && !existingUuids.contains(cuuid)) {
-                    db.salaryHistoryDao().insertSalaryHistory(
+                val cuuid = sh.optString("client_uuid").trim()
+                if (cuuid.isBlank()) return@forEach
+                val serverUpdatedMs = resolveServerUpdatedMs(sh, sh.optLong("effective_start_date", System.currentTimeMillis()))
+                val serverDeleted = sh.optBoolean("is_deleted", false)
+                val existing = shDao.getSalaryHistoryByClientUuid(cuuid)
+                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    shDao.insertSalaryHistory(
                         SalaryHistory(
-                            monthlySalary = sh.optDouble("monthly_salary", 0.0),
-                            dailyRate = sh.optDouble("daily_rate", 0.0),
-                            effectiveStartDate = sh.optLong("effective_start_date", 0L),
-                            note = sh.optString("note", ""),
+                            id = existing?.id ?: 0,
+                            monthlySalary = sh.optDouble("monthly_salary", existing?.monthlySalary ?: 0.0),
+                            dailyRate = sh.optDouble("daily_rate", existing?.dailyRate ?: 0.0),
+                            effectiveStartDate = sh.optLong("effective_start_date", existing?.effectiveStartDate ?: 0L),
+                            note = sh.optString("note", existing?.note ?: ""),
                             clientUuid = cuuid,
-                            syncState = "SYNCED"
+                            updatedAt = serverUpdatedMs,
+                            syncState = "SYNCED",
+                            isDeleted = serverDeleted
                         )
                     )
                 }
@@ -850,7 +914,8 @@ object SyncManager {
         }
 
         if (registered.isNotEmpty()) {
-            val active = prefs.getString("active_user", null) ?: registered.first()
+            val existingActive = prefs.getString("active_user", null)
+            val active = if (existingActive != null && registered.contains(existingActive)) existingActive else registered.first()
             prefs.edit().putStringSet("registered_users", registered).putString("active_user", active).apply()
         }
         return count
@@ -889,7 +954,8 @@ object SyncManager {
         }
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
         val formattedTime = sdf.format(java.util.Date(timestampMs))
-        val formattedAmount = String.format(java.util.Locale.US, "%.2f %s", amount, currency)
+        val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
+        val formattedAmount = MoneyUtils.formatMoney2(amount, safeCurrency)
 
         val message = buildString {
             appendLine("السلام عليكم، أرجو تفعيل اشتراكي في تطبيق حساب العامل الذكي:")
@@ -931,7 +997,8 @@ object SyncManager {
         val clientUuid = UUID.randomUUID().toString()
         val cleanRef = transferReference.trim()
         val cleanNote = userNote.trim()
-        val finalAmount = plan.price * (1.0 - plan.discountPercent / 100.0)
+        val finalAmount = MoneyUtils.computeDiscountedPrice(plan.price, plan.discountPercent)
+        val safeCurrency = MoneyUtils.normalizePlanCurrency(plan.currency)
 
         // 1. Always save locally first as PENDING_REVIEW (never active client-side!)
         val localPayment = CachedPaymentEntity(
@@ -940,7 +1007,7 @@ object SyncManager {
             planName = plan.name,
             billingPeriod = plan.billingPeriod,
             amount = finalAmount,
-            currency = plan.currency,
+            currency = safeCurrency,
             status = PaymentStatus.PENDING_REVIEW,
             provider = "MANUAL_TRANSFER",
             transferReference = cleanRef,
@@ -960,7 +1027,7 @@ object SyncManager {
             .put("plan_name", plan.name)
             .put("billing_period", plan.billingPeriod)
             .put("amount", finalAmount)
-            .put("currency", plan.currency)
+            .put("currency", safeCurrency)
             .put("transfer_reference", cleanRef)
             .put("user_note", cleanNote)
             .toString()
@@ -994,6 +1061,8 @@ object SyncManager {
                     dao.upsertPayment(
                         localPayment.copy(
                             id = rpcRes.data.paymentId.ifBlank { localPayment.id },
+                            amount = if (rpcRes.data.amount > 0.0) rpcRes.data.amount else localPayment.amount,
+                            currency = MoneyUtils.normalizePlanCurrency(rpcRes.data.currency, safeCurrency),
                             isSyncedToServer = true
                         )
                     )
@@ -1086,6 +1155,10 @@ object SyncManager {
         )
         dao.upsertAccount(updated)
 
+        if (server.canWrite) {
+            dao.requeueDeferredAccessItems()
+        }
+
         if (server.plans.isNotEmpty()) {
             dao.clearPlans()
             dao.upsertPlans(
@@ -1096,8 +1169,8 @@ object SyncManager {
                         name = it.name,
                         description = it.description,
                         billingPeriod = it.billingPeriod,
-                        price = it.price,
-                        currency = it.currency,
+                        price = MoneyUtils.roundMoney2(it.price),
+                        currency = MoneyUtils.normalizePlanCurrency(it.currency),
                         durationDays = it.durationDays,
                         discountPercent = it.discountPercent
                     )
@@ -1105,11 +1178,13 @@ object SyncManager {
             )
         }
         if (server.recentPayments.isNotEmpty()) {
-            val serverClientUuids = server.recentPayments.mapNotNull { it.clientUuid.takeIf(String::isNotBlank) }.toSet()
-            serverClientUuids.forEach { cuuid ->
-                dao.deleteUnsyncedByClientUuid(cuuid)
+            val serverClientUuids = server.recentPayments
+                .mapNotNull { it.clientUuid.takeIf(String::isNotBlank) }
+                .distinct()
+            if (serverClientUuids.isNotEmpty()) {
+                dao.deleteUnsyncedByClientUuids(serverClientUuids)
             }
-            dao.clearSyncedPayments()
+            // Merge without deleting historical synced payments so offline payment history stays intact
             dao.upsertPayments(
                 server.recentPayments.map {
                     CachedPaymentEntity(
@@ -1117,8 +1192,8 @@ object SyncManager {
                         clientUuid = it.clientUuid,
                         planName = it.planName,
                         billingPeriod = it.billingPeriod,
-                        amount = it.amount,
-                        currency = it.currency,
+                        amount = MoneyUtils.roundMoney2(it.amount),
+                        currency = MoneyUtils.normalizePlanCurrency(it.currency),
                         status = it.status,
                         provider = it.provider,
                         transferReference = it.transferReference,

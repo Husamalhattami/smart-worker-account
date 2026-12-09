@@ -62,6 +62,15 @@ interface SyncDao {
     @Query("UPDATE sync_queue SET status = 'FAILED_RETRYABLE', retryCount = retryCount + 1, nextRetryAt = :nextRetryAt, lastError = :error WHERE eventId IN (:eventIds)")
     suspend fun markFailedRetryable(eventIds: List<String>, nextRetryAt: Long, error: String?)
 
+    @Query("UPDATE sync_queue SET status = 'DEFERRED_ACCESS', nextRetryAt = 0, lastError = :error WHERE eventId IN (:eventIds)")
+    suspend fun markDeferredAccess(eventIds: List<String>, error: String?)
+
+    @Query("UPDATE sync_queue SET status = 'PENDING', nextRetryAt = 0, lastError = NULL WHERE status = 'DEFERRED_ACCESS'")
+    suspend fun requeueDeferredAccessItems(): Int
+
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE status = 'DEFERRED_ACCESS'")
+    suspend fun getDeferredAccessCountDirect(): Int
+
     @Query("DELETE FROM sync_queue WHERE status = 'SYNCED' AND syncedAt IS NOT NULL AND syncedAt < :olderThanMs")
     suspend fun pruneOldSyncedItems(olderThanMs: Long)
 
@@ -89,6 +98,9 @@ interface SyncDao {
 
     @Query("DELETE FROM cached_payments WHERE clientUuid = :clientUuid AND isSyncedToServer = 0")
     suspend fun deleteUnsyncedByClientUuid(clientUuid: String)
+
+    @Query("DELETE FROM cached_payments WHERE clientUuid IN (:clientUuids) AND isSyncedToServer = 0")
+    suspend fun deleteUnsyncedByClientUuids(clientUuids: List<String>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPayment(payment: CachedPaymentEntity)

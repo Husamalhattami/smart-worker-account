@@ -1,6 +1,6 @@
 {
-  "versionCode": 1,
-  "versionName": "1.2.0",
-  "updateUrl": "https://github.com/husamalhattami100/salary-companion/releases/download/v1.2.0/app-release.apk",
-  "changelog": "الإصدار الحالي المستقر للنسخة 1.2.0"
+  "versionCode": 133,
+  "versionName": "1.3.3",
+  "updateUrl": "https://workerapp-4szhbwnr.manus.space",
+  "changelog": "🔒 تحديث الأمان والدقة المالية والمزامنة (الإصدار v1.3.3):\n\n• 🛡️ تعزيز حماية بوابة الدفع وتوثيق ربط الحسابات عبر Supabase OTP.\n\n• 🧮 توحيد محرك حسابات الرواتب والتسويات والتقارير PDF ومعالجة أيام الإجازة بدقة.\n\n• 💱 دعم باقات الريال اليمني (YER) وتجميع الإيرادات حسب العملة وتأكيد تغيير العملة.\n\n• ☁️ دعم إعادة جدولة المزامنة المعلقة تلقائياً عند التفعيل والحذف الناعم (Tombstones) والنسخ الاحتياطي الذري بدون أذونات تخزين حساسة."
 }

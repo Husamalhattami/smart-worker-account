@@ -112,6 +112,7 @@ object SyncQueueStatus {
     const val IN_FLIGHT = "IN_FLIGHT"
     const val SYNCED = "SYNCED"
     const val FAILED_RETRYABLE = "FAILED_RETRYABLE"
+    const val DEFERRED_ACCESS = "DEFERRED_ACCESS"
 }
 
 object PaymentStatus {

@@ -42,6 +42,42 @@ private enum class AdminTab(val title: String, val tag: String) {
     AUDIT("السجل", "admin_tab_audit")
 }
 
+internal fun translateAccountStatus(status: String): String = when (status.uppercase(Locale.US)) {
+    AccountStatus.ACTIVE -> "نشط"
+    AccountStatus.TRIAL -> "تجريبي"
+    AccountStatus.GRACE_PERIOD -> "فترة سماح"
+    AccountStatus.EXPIRED -> "منتهي"
+    AccountStatus.SUSPENDED -> "موقوف"
+    AccountStatus.BLOCKED -> "محظور"
+    AccountStatus.PENDING_PAYMENT -> "بانتظار الدفع"
+    else -> status
+}
+
+internal fun translatePaymentStatus(status: String): String = when (status.uppercase(Locale.US)) {
+    PaymentStatus.APPROVED, PaymentStatus.PAID -> "معتمد"
+    PaymentStatus.REJECTED, PaymentStatus.FAILED -> "مرفوض"
+    PaymentStatus.PENDING_REVIEW, PaymentStatus.PENDING -> "بانتظار المراجعة"
+    else -> status
+}
+
+internal fun translateBillingPeriod(period: String): String = when (period.uppercase(Locale.US)) {
+    "MONTHLY" -> "شهري"
+    "YEARLY" -> "سنوي"
+    "CUSTOM" -> "مخصص"
+    else -> period
+}
+
+internal fun translateActionType(actionType: String): String = when (actionType.uppercase(Locale.US)) {
+    "UPDATE_USER_ACCESS" -> "تحديث صلاحية مستخدم"
+    "MANUAL_ACTIVATE_SUBSCRIPTION", "MANUAL_ACTIVATE" -> "تفعيل اشتراك يدوي"
+    "REVIEW_PAYMENT_APPROVE" -> "اعتماد طلب دفع"
+    "REVIEW_PAYMENT_REJECT" -> "رفض طلب دفع"
+    "REVIEW_PAYMENT" -> "مراجعة طلب دفع"
+    "MANAGE_PLAN", "CREATE_PLAN", "UPDATE_PLAN" -> "إدارة باقة اشتراك"
+    "UPDATE_TRIAL_CONFIG" -> "تحديث إعدادات التجربة والدفع"
+    else -> actionType
+}
+
 @Composable
 fun AdminDashboardDialog(
     account: LocalAccountEntity?,
@@ -99,6 +135,8 @@ fun AdminDashboardDialog(
         rejectionReason: String,
         onSuccess: () -> Unit
     ) -> Unit,
+    onLoadMorePayments: () -> Unit = {},
+    onLoadMoreActions: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler { onDismiss() }
@@ -357,6 +395,9 @@ fun AdminDashboardDialog(
                             )
                             AdminTab.PAYMENTS -> AdminPaymentsTab(
                                 payments = snapshot.payments,
+                                totalCount = snapshot.paymentsTotal.coerceAtLeast(snapshot.payments.size),
+                                isLoading = isLoading,
+                                onLoadMore = onLoadMorePayments,
                                 onOpenReview = { reviewingPayment = it }
                             )
                             AdminTab.PLANS -> AdminPlansTab(
@@ -390,7 +431,12 @@ fun AdminDashboardDialog(
                                     ) {}
                                 }
                             )
-                            AdminTab.AUDIT -> AdminAuditTab(actions = snapshot.adminActions)
+                            AdminTab.AUDIT -> AdminAuditTab(
+                                actions = snapshot.adminActions,
+                                totalCount = snapshot.actionsTotal.coerceAtLeast(snapshot.adminActions.size),
+                                isLoading = isLoading,
+                                onLoadMore = onLoadMoreActions
+                            )
                         }
                     }
                 }
@@ -464,9 +510,21 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
     val pendingRev = snapshot.payments.count {
         it.status == PaymentStatus.PENDING_REVIEW || it.status == PaymentStatus.PENDING
     }
-    val totalRevenue = snapshot.payments
-        .filter { it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID }
-        .sumOf { it.amount }
+    val revenueByCurrency = if (snapshot.revenueByCurrency.isNotEmpty()) {
+        snapshot.revenueByCurrency
+    } else {
+        snapshot.payments
+            .filter { it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID }
+            .groupBy { MoneyUtils.normalizePlanCurrency(it.currency) }
+            .mapValues { (_, items) -> MoneyUtils.roundMoney2(items.sumOf { it.amount }) }
+    }
+    val revenueSummaryText = if (revenueByCurrency.isEmpty()) {
+        MoneyUtils.formatMoney2(0.0, MoneyUtils.DEFAULT_CURRENCY_CODE)
+    } else {
+        revenueByCurrency.entries
+            .sortedBy { it.key }
+            .joinToString(" • ") { (curr, total) -> MoneyUtils.formatMoney2(total, curr) }
+    }
 
     val cards = listOf(
         Triple("إجمالي المستخدمين", "${users.size}", EarnedBlue),
@@ -474,10 +532,13 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
         Triple("فترة مجانية", "$trialCount", EarnedBlue),
         Triple("بانتظار المراجعة", "$pendingRev", AmberOrange),
         Triple("موقوف/محظور/منتهي", "$restrictedCount", CrimsonRed),
-        Triple("إجمالي التحصيل", String.format(Locale.US, "%.2f", totalRevenue), EmeraldGreen)
+        Triple("إجمالي التحصيل", revenueSummaryText, EmeraldGreen)
     )
 
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.testTag("admin_stats_strip")
+    ) {
         items(cards) { (title, value, color) ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -603,7 +664,7 @@ private fun AdminUsersTab(
                                     color = badgeColor.copy(alpha = 0.16f)
                                 ) {
                                     Text(
-                                        text = user.accountStatus,
+                                        text = translateAccountStatus(user.accountStatus),
                                         color = badgeColor,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.labelSmall,
@@ -707,6 +768,9 @@ private fun AdminUsersTab(
 @Composable
 private fun AdminPaymentsTab(
     payments: List<AdminPaymentDto>,
+    totalCount: Int = payments.size,
+    isLoading: Boolean = false,
+    onLoadMore: () -> Unit = {},
     onOpenReview: (AdminPaymentDto) -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
@@ -733,13 +797,19 @@ private fun AdminPaymentsTab(
                 Text("لا توجد طلبات دفع مطابقة", color = LocalAppColors.current.textMuted)
             }
         } else {
-            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("admin_payments_list"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(filtered, key = { it.id }) { pay ->
                     val statusColor = when (pay.status) {
                         PaymentStatus.APPROVED, PaymentStatus.PAID -> EmeraldGreen
                         PaymentStatus.REJECTED, PaymentStatus.FAILED -> CrimsonRed
                         else -> AmberOrange
                     }
+                    val isPendingReview = pay.status == PaymentStatus.PENDING_REVIEW || pay.status == PaymentStatus.PENDING
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = LocalAppColors.current.bg,
@@ -764,7 +834,7 @@ private fun AdminPaymentsTab(
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "${pay.planName.ifBlank { pay.billingPeriod }} • ${pay.amount} ${pay.currency}",
+                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatMoney2(pay.amount, pay.currency)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = EmeraldGreen,
                                         fontWeight = FontWeight.SemiBold
@@ -772,7 +842,7 @@ private fun AdminPaymentsTab(
                                 }
                                 Surface(shape = RoundedCornerShape(999.dp), color = statusColor.copy(alpha = 0.16f)) {
                                     Text(
-                                        text = pay.status,
+                                        text = translatePaymentStatus(pay.status),
                                         color = statusColor,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.labelSmall,
@@ -793,16 +863,33 @@ private fun AdminPaymentsTab(
                                 Text("سبب الرفض: ${pay.adminRejectionReason}", style = MaterialTheme.typography.labelSmall, color = CrimsonRed)
                             }
 
-                            Button(
-                                onClick = { onOpenReview(pay) },
-                                colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("admin_open_review_btn_${pay.id}")
-                            ) {
-                                Text("مراجعة / اتخاذ قرار", color = Color.White, fontWeight = FontWeight.Bold)
+                            if (isPendingReview) {
+                                Button(
+                                    onClick = { onOpenReview(pay) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_open_review_btn_${pay.id}")
+                                ) {
+                                    Text("مراجعة / اتخاذ قرار", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
                             }
+                        }
+                    }
+                }
+
+                if (payments.size < totalCount) {
+                    item {
+                        OutlinedButton(
+                            onClick = onLoadMore,
+                            enabled = !isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_load_more_payments")
+                        ) {
+                            Text("عرض المزيد (${payments.size} / $totalCount)", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -855,13 +942,13 @@ private fun AdminPlansTab(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(plan.name, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
                                 Text(
-                                    text = "${plan.code} • ${plan.billingPeriod} • ${plan.durationDays} يوم",
+                                    text = "${plan.code} • ${translateBillingPeriod(plan.billingPeriod)} • ${plan.durationDays} يوم",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LocalAppColors.current.textMuted
                                 )
                             }
                             Text(
-                                text = "${plan.price} ${plan.currency}",
+                                text = MoneyUtils.formatMoney2(plan.price, plan.currency),
                                 fontWeight = FontWeight.Bold,
                                 color = EmeraldGreen
                             )
@@ -1065,7 +1152,12 @@ private fun AdminTrialConfigTab(
 }
 
 @Composable
-private fun AdminAuditTab(actions: List<AdminActionLogDto>) {
+private fun AdminAuditTab(
+    actions: List<AdminActionLogDto>,
+    totalCount: Int = actions.size,
+    isLoading: Boolean = false,
+    onLoadMore: () -> Unit = {}
+) {
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
     if (actions.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1073,7 +1165,12 @@ private fun AdminAuditTab(actions: List<AdminActionLogDto>) {
         }
         return
     }
-    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("admin_audit_list"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         items(actions, key = { it.id }) { act ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -1083,7 +1180,7 @@ private fun AdminAuditTab(actions: List<AdminActionLogDto>) {
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(act.actionType, fontWeight = FontWeight.Bold, color = EarnedBlue, style = MaterialTheme.typography.labelLarge)
+                        Text(translateActionType(act.actionType), fontWeight = FontWeight.Bold, color = EarnedBlue, style = MaterialTheme.typography.labelLarge)
                         Text(act.createdAtMs?.let { dateFmt.format(Date(it)) } ?: "—", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
                     }
                     Text(
@@ -1097,6 +1194,20 @@ private fun AdminAuditTab(actions: List<AdminActionLogDto>) {
                     if (act.newValueJson.isNotBlank()) {
                         Text("التفاصيل: ${act.newValueJson}", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
                     }
+                }
+            }
+        }
+        if (actions.size < totalCount) {
+            item {
+                OutlinedButton(
+                    onClick = onLoadMore,
+                    enabled = !isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_load_more_actions")
+                ) {
+                    Text("عرض المزيد (${actions.size} / $totalCount)", fontWeight = FontWeight.Bold)
                 }
             }
         }

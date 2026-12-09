@@ -2,6 +2,9 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.AppDatabase
 import com.example.data.Transaction
 import com.example.sync.*
@@ -30,11 +33,15 @@ class SubscriptionAccessControlTest {
         context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences("supabase_auth_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         SyncManager.resetTestHooks()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
+        WorkManager.getInstance(context).cancelAllWork()
     }
 
     @After
     fun tearDown() {
+        WorkManager.getInstance(context).cancelAllWork()
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -92,6 +99,11 @@ class SubscriptionAccessControlTest {
 
     @Test
     fun trialOperationsLimitExpiresTrialEvenBefore30Days() = runTest {
+        val offlineTransport = object : FakeSupabaseTransport() {
+            override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
+                TransportCallResult.NetworkError("Offline test")
+        }
+        SyncManager.setTestHooks(testTransport = offlineTransport, isOnline = { false })
         val dao = SyncDatabase.getInstance(context).syncDao()
         val now = System.currentTimeMillis()
         val acc = LocalAccountEntity(
@@ -566,7 +578,11 @@ open class FakeSupabaseTransport : SupabaseTransport {
 
     override suspend fun adminGetDashboardSnapshot(
         context: Context,
-        session: SupabaseSession
+        session: SupabaseSession,
+        paymentsLimit: Int,
+        paymentsOffset: Int,
+        actionsLimit: Int,
+        actionsOffset: Int
     ): TransportCallResult<AdminDashboardSnapshot> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
 
     override suspend fun adminUpdateUserAccess(

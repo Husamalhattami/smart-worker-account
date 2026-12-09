@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
     description text NOT NULL DEFAULT '',
     billing_period text NOT NULL CHECK (billing_period IN ('MONTHLY', 'YEARLY', 'CUSTOM')),
     price numeric(12, 2) NOT NULL CHECK (price >= 0),
-    currency text NOT NULL DEFAULT 'USD',
+    currency text NOT NULL DEFAULT 'YER',
     duration_days integer NOT NULL CHECK (duration_days > 0),
     discount_percent numeric(5, 2) NOT NULL DEFAULT 0 CHECK (discount_percent >= 0 AND discount_percent <= 100),
     is_active boolean NOT NULL DEFAULT true,
@@ -90,11 +90,22 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.subscription_plans ALTER COLUMN currency SET DEFAULT 'YER';
+
 INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, duration_days, discount_percent, sort_order)
 VALUES
-    ('monthly_pro', 'الاشتراك الشهري', 'مزامنة سحابية غير محدودة، نسخ احتياطي آمن، وتقارير PDF كاملة', 'MONTHLY', 4.99, 'USD', 30, 0, 1),
-    ('yearly_pro', 'الاشتراك السنوي (وفر 33%)', 'جميع المزايا لمدة سنة كاملة مع أولوية الدعم والنسخ الاحتياطي', 'YEARLY', 39.99, 'USD', 365, 33, 2)
+    ('monthly_pro', 'الاشتراك الشهري', 'مزامنة سحابية غير محدودة، نسخ احتياطي آمن، وتقارير PDF كاملة', 'MONTHLY', 3000.00, 'YER', 30, 0, 1),
+    ('yearly_pro', 'الاشتراك السنوي (وفر 33%)', 'جميع المزايا لمدة سنة كاملة مع أولوية الدعم والنسخ الاحتياطي', 'YEARLY', 24000.00, 'YER', 365, 33, 2)
 ON CONFLICT (code) DO NOTHING;
+
+-- Migrate legacy placeholder USD default prices (4.99 / 39.99) to YER cleanly
+UPDATE public.subscription_plans
+SET price = 3000.00, currency = 'YER', updated_at = now()
+WHERE code = 'monthly_pro' AND currency = 'USD' AND price = 4.99;
+
+UPDATE public.subscription_plans
+SET price = 24000.00, currency = 'YER', updated_at = now()
+WHERE code = 'yearly_pro' AND currency = 'USD' AND price = 39.99;
 
 CREATE TABLE IF NOT EXISTS public.subscriptions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -120,7 +131,7 @@ CREATE TABLE IF NOT EXISTS public.payments (
     plan_name text NOT NULL DEFAULT '',
     billing_period text NOT NULL DEFAULT 'MONTHLY',
     amount numeric(12, 2) NOT NULL CHECK (amount >= 0),
-    currency text NOT NULL DEFAULT 'USD',
+    currency text NOT NULL DEFAULT 'YER',
     status text NOT NULL CHECK (status IN ('PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED')),
     provider text NOT NULL DEFAULT 'MANUAL_TRANSFER',
     provider_payment_id text UNIQUE,
@@ -135,6 +146,8 @@ CREATE TABLE IF NOT EXISTS public.payments (
     raw_reference jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.payments ALTER COLUMN currency SET DEFAULT 'YER';
 
 ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_status_check;
 ALTER TABLE public.payments
@@ -440,6 +453,11 @@ SET search_path = public
 AS $$
 DECLARE
     v_auth_uid uuid := auth.uid();
+    v_auth_email text;
+    v_auth_phone text;
+    v_email_confirmed timestamptz;
+    v_phone_confirmed timestamptz;
+    v_is_anon boolean := true;
     v_profile public.profiles%ROWTYPE;
     v_existing_profile_id uuid;
     v_cfg public.trial_config%ROWTYPE;
@@ -447,6 +465,8 @@ DECLARE
     v_trial_start timestamptz;
     v_access_until timestamptz;
     v_grace_until timestamptz;
+    v_verified_email text := '';
+    v_verified_phone text := '';
 BEGIN
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
@@ -460,37 +480,46 @@ BEGIN
 
     SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
 
-    -- 1) Look up central account first by auth_user_id, then local_user_id, then email/phone, then device_id (anti-reinstall protection)
+    -- Read verified auth.users claims (email/phone confirmation & non-anonymous state)
+    SELECT
+        u.email,
+        u.phone,
+        u.email_confirmed_at,
+        u.phone_confirmed_at,
+        COALESCE(u.is_anonymous, false)
+    INTO
+        v_auth_email,
+        v_auth_phone,
+        v_email_confirmed,
+        v_phone_confirmed,
+        v_is_anon
+    FROM auth.users u
+    WHERE u.id = v_auth_uid
+    LIMIT 1;
+
+    v_verified_email := CASE WHEN NOT v_is_anon AND v_email_confirmed IS NOT NULL THEN COALESCE(trim(v_auth_email), '') ELSE '' END;
+    v_verified_phone := CASE WHEN NOT v_is_anon AND v_phone_confirmed IS NOT NULL THEN COALESCE(trim(v_auth_phone), '') ELSE '' END;
+
+    -- 1) Look up ONLY by verified auth_user_id (or verified OTP/confirmed email/phone for unlinked profile).
+    -- NEVER match by unverified client-supplied local_user_id, email, phone, or device_id!
     SELECT id INTO v_existing_profile_id
     FROM public.profiles
     WHERE auth_user_id = v_auth_uid
     LIMIT 1;
 
-    IF v_existing_profile_id IS NULL THEN
+    IF v_existing_profile_id IS NULL AND NOT v_is_anon AND length(v_verified_email) > 0 THEN
         SELECT id INTO v_existing_profile_id
         FROM public.profiles
-        WHERE local_user_id = p_local_user_id
+        WHERE auth_user_id IS NULL
+          AND lower(email) = lower(v_verified_email)
         LIMIT 1;
     END IF;
 
-    IF v_existing_profile_id IS NULL AND length(trim(COALESCE(p_email, ''))) > 0 THEN
+    IF v_existing_profile_id IS NULL AND NOT v_is_anon AND length(v_verified_phone) > 0 THEN
         SELECT id INTO v_existing_profile_id
         FROM public.profiles
-        WHERE lower(email) = lower(trim(p_email))
-        LIMIT 1;
-    END IF;
-
-    IF v_existing_profile_id IS NULL AND length(trim(COALESCE(p_phone, ''))) > 0 THEN
-        SELECT id INTO v_existing_profile_id
-        FROM public.profiles
-        WHERE phone = trim(p_phone)
-        LIMIT 1;
-    END IF;
-
-    IF v_existing_profile_id IS NULL THEN
-        SELECT user_id INTO v_existing_profile_id
-        FROM public.devices
-        WHERE device_id = p_device_id
+        WHERE auth_user_id IS NULL
+          AND phone = v_verified_phone
         LIMIT 1;
     END IF;
 
@@ -509,11 +538,13 @@ BEGIN
             first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
         )
         VALUES (
-            v_auth_uid, p_local_user_id, COALESCE(trim(p_display_name), ''), COALESCE(trim(p_phone), ''), COALESCE(trim(p_email), ''),
+            v_auth_uid, p_local_user_id, COALESCE(trim(p_display_name), ''),
+            COALESCE(NULLIF(v_verified_phone, ''), COALESCE(trim(p_phone), '')),
+            COALESCE(NULLIF(v_verified_email, ''), COALESCE(trim(p_email), '')),
             'TRIAL', v_trial_start, v_access_until, v_access_until,
             CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
             0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
-            v_trial_start, COALESCE(p_app_version, '1.3.2'), now(), now(), now(), v_trial_start, now()
+            v_trial_start, COALESCE(p_app_version, '1.3.3'), now(), now(), now(), v_trial_start, now()
         )
         RETURNING * INTO v_profile;
 
@@ -525,12 +556,12 @@ BEGIN
             'فترة تجريبية مجانية (' || COALESCE(v_cfg.default_trial_days, 30) || ' يوماً)'
         );
     ELSE
-        -- Existing account found: link authenticated user & update login metadata, NEVER reset trial/access_until
+        -- Existing account verified via auth_user_id / confirmed OTP: bind auth_user_id if NULL, NEVER reset trial/access_until
         UPDATE public.profiles
         SET auth_user_id = COALESCE(auth_user_id, v_auth_uid),
             display_name = CASE WHEN length(trim(COALESCE(p_display_name, ''))) > 0 AND length(trim(display_name)) = 0 THEN trim(p_display_name) ELSE display_name END,
-            phone = CASE WHEN length(trim(COALESCE(p_phone, ''))) > 0 AND length(trim(phone)) = 0 THEN trim(p_phone) ELSE phone END,
-            email = CASE WHEN length(trim(COALESCE(p_email, ''))) > 0 AND length(trim(email)) = 0 THEN trim(p_email) ELSE email END,
+            phone = CASE WHEN length(v_verified_phone) > 0 AND length(trim(phone)) = 0 THEN v_verified_phone ELSE phone END,
+            email = CASE WHEN length(v_verified_email) > 0 AND length(trim(email)) = 0 THEN v_verified_email ELSE email END,
             app_version = COALESCE(NULLIF(p_app_version, ''), app_version),
             last_sync_at = now(),
             last_login_at = now(),
@@ -553,7 +584,7 @@ BEGIN
     )
     VALUES (
         p_device_id, v_profile.id, v_profile.local_user_id,
-        COALESCE(p_device_model, ''), COALESCE(p_os_version, ''), COALESCE(p_app_version, '1.3.2'),
+        COALESCE(p_device_model, ''), COALESCE(p_os_version, ''), COALESCE(p_app_version, '1.3.3'),
         COALESCE(p_installed_at, now()), now(), now()
     )
     ON CONFLICT (device_id) DO UPDATE
@@ -569,7 +600,7 @@ BEGIN
     )
     VALUES (
         p_install_id, v_profile.id, v_profile.local_user_id, p_device_id,
-        COALESCE(p_app_version, '1.3.2'), COALESCE(p_version_code, 0),
+        COALESCE(p_app_version, '1.3.3'), COALESCE(p_version_code, 0),
         COALESCE(p_is_upgraded_install, false), COALESCE(p_installed_at, now())
     )
     ON CONFLICT (install_id) DO NOTHING;
@@ -600,8 +631,7 @@ BEGIN
 
     SELECT * INTO v_profile
     FROM public.profiles
-    WHERE auth_user_id = v_auth_uid OR local_user_id = p_local_user_id
-    ORDER BY (auth_user_id = v_auth_uid) DESC
+    WHERE auth_user_id = v_auth_uid
     LIMIT 1;
 
     IF v_profile.id IS NULL THEN
@@ -616,7 +646,7 @@ BEGIN
         RETURNING * INTO v_profile;
     END IF;
 
-    UPDATE public.devices SET last_seen_at = now() WHERE device_id = p_device_id;
+    UPDATE public.devices SET last_seen_at = now() WHERE device_id = p_device_id AND user_id = v_profile.id;
 
     RETURN public.build_account_status_payload(v_profile);
 END;
@@ -646,8 +676,11 @@ DECLARE
     v_payload jsonb;
     v_inserted_event_id uuid;
     v_acked jsonb := '[]'::jsonb;
+    v_deferred jsonb := '[]'::jsonb;
     v_client_uuid uuid;
     v_new_ops integer := 0;
+    v_pay_plan public.subscription_plans%ROWTYPE;
+    v_pay_amount numeric(12, 2);
 BEGIN
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
@@ -657,8 +690,7 @@ BEGIN
 
     SELECT * INTO v_profile
     FROM public.profiles
-    WHERE auth_user_id = v_auth_uid OR local_user_id = p_local_user_id
-    ORDER BY (auth_user_id = v_auth_uid) DESC
+    WHERE auth_user_id = v_auth_uid
     LIMIT 1;
 
     IF v_profile.id IS NULL THEN
@@ -677,8 +709,9 @@ BEGIN
             v_client_created_ms := COALESCE((v_event->>'created_at')::bigint, (EXTRACT(EPOCH FROM now()) * 1000)::bigint);
             v_payload := COALESCE(v_event->'payload', '{}'::jsonb);
 
-            -- Server-authoritative write check for data mutations (always allow PROFILE & PAYMENT_REQUEST so expired users can submit receipts)
+            -- Server-authoritative write check: defer data mutations instead of silently acking/dropping them
             IF v_entity_type NOT IN ('PROFILE', 'PAYMENT_REQUEST') AND NOT v_eval.can_write THEN
+                v_deferred := v_deferred || to_jsonb(v_event_id::text);
                 CONTINUE;
             END IF;
 
@@ -846,6 +879,22 @@ BEGIN
 
                     WHEN 'PAYMENT_REQUEST' THEN
                         v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
+                        SELECT * INTO v_pay_plan
+                        FROM public.subscription_plans
+                        WHERE is_active = true
+                          AND (
+                              id::text = NULLIF(v_payload->>'plan_id', '')
+                              OR code = NULLIF(v_payload->>'plan_code', '')
+                              OR upper(billing_period) = upper(COALESCE(v_payload->>'billing_period', 'MONTHLY'))
+                          )
+                        ORDER BY (id::text = NULLIF(v_payload->>'plan_id', '')) DESC,
+                                 (code = NULLIF(v_payload->>'plan_code', '')) DESC,
+                                 sort_order ASC
+                        LIMIT 1;
+                        IF v_pay_plan.id IS NULL THEN
+                            RAISE EXCEPTION 'Active subscription plan not found for payment request';
+                        END IF;
+                        v_pay_amount := ROUND(v_pay_plan.price * (1.0 - (v_pay_plan.discount_percent / 100.0)), 2);
                         INSERT INTO public.payments (
                             client_uuid, user_id, plan_id, plan_name, billing_period, amount, currency,
                             status, provider, provider_payment_id, transfer_reference, user_note, created_at
@@ -853,11 +902,11 @@ BEGIN
                         VALUES (
                             v_client_uuid,
                             v_profile.id,
-                            (SELECT id FROM public.subscription_plans WHERE id::text = v_payload->>'plan_id' OR code = v_payload->>'plan_code' LIMIT 1),
-                            COALESCE(v_payload->>'plan_name', ''),
-                            COALESCE(v_payload->>'billing_period', 'MONTHLY'),
-                            COALESCE((v_payload->>'amount')::numeric, 0),
-                            COALESCE(v_payload->>'currency', 'USD'),
+                            v_pay_plan.id,
+                            v_pay_plan.name,
+                            v_pay_plan.billing_period,
+                            v_pay_amount,
+                            COALESCE(NULLIF(upper(trim(v_pay_plan.currency)), ''), 'YER'),
                             'PENDING_REVIEW',
                             'MANUAL_TRANSFER',
                             'manual_' || v_client_uuid::text,
@@ -895,13 +944,16 @@ BEGIN
     SET last_sync_at = now(),
         last_seen_at = now(),
         app_version = COALESCE(NULLIF(p_app_version, ''), app_version)
-    WHERE device_id = p_device_id;
+    WHERE device_id = p_device_id AND user_id = v_profile.id;
 
-    RETURN public.build_account_status_payload(v_profile) || jsonb_build_object('acked_event_ids', v_acked);
+    RETURN public.build_account_status_payload(v_profile) || jsonb_build_object(
+        'acked_event_ids', v_acked,
+        'deferred_event_ids', v_deferred
+    );
 END;
 $$;
 
--- Multi-device account data recovery RPC
+-- Multi-device account data recovery RPC (includes soft-deleted tombstones & updated_at_ms for LWW sync)
 CREATE OR REPLACE FUNCTION public.pull_user_cloud_data()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -923,11 +975,26 @@ BEGIN
 
     RETURN jsonb_build_object(
         'found', true,
-        'workers', COALESCE((SELECT jsonb_agg(row_to_json(w)) FROM public.worker_accounts w WHERE w.user_id = v_profile.id AND w.is_deleted = false), '[]'::jsonb),
-        'transactions', COALESCE((SELECT jsonb_agg(row_to_json(t)) FROM public.worker_transactions t WHERE t.user_id = v_profile.id AND t.is_deleted = false), '[]'::jsonb),
-        'salary_histories', COALESCE((SELECT jsonb_agg(row_to_json(h)) FROM public.worker_salary_histories h WHERE h.user_id = v_profile.id AND h.is_deleted = false), '[]'::jsonb),
-        'leaves', COALESCE((SELECT jsonb_agg(row_to_json(l)) FROM public.worker_leaves l WHERE l.user_id = v_profile.id AND l.is_deleted = false), '[]'::jsonb),
-        'piece_types', COALESCE((SELECT jsonb_agg(row_to_json(pt)) FROM public.worker_piece_types pt WHERE pt.user_id = v_profile.id AND pt.is_deleted = false), '[]'::jsonb)
+        'workers', COALESCE((
+            SELECT jsonb_agg(to_jsonb(w) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM w.updated_at) * 1000)::bigint) ORDER BY w.updated_at DESC)
+            FROM public.worker_accounts w WHERE w.user_id = v_profile.id
+        ), '[]'::jsonb),
+        'transactions', COALESCE((
+            SELECT jsonb_agg(to_jsonb(t) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM t.updated_at) * 1000)::bigint) ORDER BY t.updated_at DESC)
+            FROM public.worker_transactions t WHERE t.user_id = v_profile.id
+        ), '[]'::jsonb),
+        'salary_histories', COALESCE((
+            SELECT jsonb_agg(to_jsonb(h) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM h.updated_at) * 1000)::bigint) ORDER BY h.updated_at DESC)
+            FROM public.worker_salary_histories h WHERE h.user_id = v_profile.id
+        ), '[]'::jsonb),
+        'leaves', COALESCE((
+            SELECT jsonb_agg(to_jsonb(l) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM l.updated_at) * 1000)::bigint) ORDER BY l.updated_at DESC)
+            FROM public.worker_leaves l WHERE l.user_id = v_profile.id
+        ), '[]'::jsonb),
+        'piece_types', COALESCE((
+            SELECT jsonb_agg(to_jsonb(pt) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM pt.updated_at) * 1000)::bigint) ORDER BY pt.updated_at DESC)
+            FROM public.worker_piece_types pt WHERE pt.user_id = v_profile.id
+        ), '[]'::jsonb)
     );
 END;
 $$;
@@ -1013,19 +1080,39 @@ DECLARE
     v_start timestamptz := now();
     v_end timestamptz;
     v_grace_until timestamptz;
+    v_jwt_role text := COALESCE(current_setting('request.jwt.claim.role', true), '');
 BEGIN
-    -- Idempotency check if provider_payment_id was already recorded as PAID
-    SELECT * INTO v_payment FROM public.payments WHERE provider_payment_id = p_provider_payment_id LIMIT 1;
-    IF v_payment.id IS NOT NULL AND v_payment.status = 'PAID' THEN
-        RETURN jsonb_build_object('already_processed', true, 'payment_id', v_payment.id, 'status', v_payment.status);
+    -- Runtime caller check: block anon, authenticated, or untrusted callers
+    IF NOT (
+        current_user IN ('service_role', 'postgres', 'supabase_admin')
+        OR v_jwt_role = 'service_role'
+    ) THEN
+        RAISE EXCEPTION 'Forbidden: apply_verified_payment requires trusted webhook or service_role caller';
+    END IF;
+
+    -- Lock target row exclusively to prevent concurrent webhook replays
+    IF NULLIF(trim(COALESCE(p_provider_payment_id, '')), '') IS NOT NULL THEN
+        SELECT * INTO v_payment
+        FROM public.payments
+        WHERE provider_payment_id = p_provider_payment_id
+        LIMIT 1
+        FOR UPDATE;
     END IF;
 
     IF v_payment.id IS NULL AND p_payment_id IS NOT NULL THEN
-        SELECT * INTO v_payment FROM public.payments WHERE id = p_payment_id LIMIT 1;
+        SELECT * INTO v_payment
+        FROM public.payments
+        WHERE id = p_payment_id
+        LIMIT 1
+        FOR UPDATE;
     END IF;
 
     IF v_payment.id IS NULL THEN
         RAISE EXCEPTION 'Payment record not found';
+    END IF;
+
+    IF v_payment.status IN ('PAID', 'APPROVED') THEN
+        RETURN jsonb_build_object('already_processed', true, 'payment_id', v_payment.id, 'status', v_payment.status);
     END IF;
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
@@ -1036,12 +1123,12 @@ BEGIN
             provider_payment_id = COALESCE(NULLIF(p_provider_payment_id, ''), provider_payment_id),
             failure_reason = p_failure_reason,
             raw_reference = COALESCE(p_raw_reference, '{}'::jsonb)
-        WHERE id = v_payment.id;
+        WHERE id = v_payment.id AND status NOT IN ('PAID', 'APPROVED');
 
         RETURN jsonb_build_object('already_processed', false, 'payment_id', v_payment.id, 'status', p_status);
     END IF;
 
-    IF p_paid_amount < v_payment.amount OR upper(p_currency) <> upper(v_payment.currency) THEN
+    IF p_paid_amount < v_payment.amount OR upper(trim(p_currency)) <> upper(trim(v_payment.currency)) THEN
         UPDATE public.payments
         SET status = 'FAILED',
             failure_reason = 'Amount or currency mismatch',
@@ -1051,7 +1138,7 @@ BEGIN
     END IF;
 
     SELECT * INTO v_plan FROM public.subscription_plans WHERE id = v_payment.plan_id;
-    SELECT * INTO v_profile FROM public.profiles WHERE id = v_payment.user_id;
+    SELECT * INTO v_profile FROM public.profiles WHERE id = v_payment.user_id FOR UPDATE;
 
     v_start := GREATEST(now(), COALESCE(v_profile.access_until, now()));
     IF v_profile.account_status <> 'ACTIVE' THEN
@@ -1074,7 +1161,11 @@ BEGIN
         provider_payment_id = COALESCE(NULLIF(p_provider_payment_id, ''), provider_payment_id),
         paid_at = now(),
         raw_reference = COALESCE(p_raw_reference, '{}'::jsonb)
-    WHERE id = v_payment.id;
+    WHERE id = v_payment.id AND status NOT IN ('PAID', 'APPROVED');
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Payment already processed concurrently';
+    END IF;
 
     UPDATE public.profiles
     SET account_status = 'ACTIVE',
@@ -1138,7 +1229,14 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.admin_get_dashboard_snapshot()
+DROP FUNCTION IF EXISTS public.admin_get_dashboard_snapshot();
+
+CREATE OR REPLACE FUNCTION public.admin_get_dashboard_snapshot(
+    p_payments_limit integer DEFAULT 50,
+    p_payments_offset integer DEFAULT 0,
+    p_actions_limit integer DEFAULT 50,
+    p_actions_offset integer DEFAULT 0
+)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1146,6 +1244,10 @@ SET search_path = public
 AS $$
 DECLARE
     v_admin_uid uuid := public.require_admin_uid();
+    v_pay_limit integer := GREATEST(1, LEAST(COALESCE(p_payments_limit, 50), 200));
+    v_pay_offset integer := GREATEST(0, COALESCE(p_payments_offset, 0));
+    v_act_limit integer := GREATEST(1, LEAST(COALESCE(p_actions_limit, 50), 200));
+    v_act_offset integer := GREATEST(0, COALESCE(p_actions_offset, 0));
 BEGIN
     RETURN jsonb_build_object(
         'trial_config', (SELECT row_to_json(tc) FROM public.trial_config tc WHERE id = 1),
@@ -1177,51 +1279,70 @@ BEGIN
             FROM public.profiles p
         ), '[]'::jsonb),
         'payments', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_object(
-                    'id', py.id,
-                    'client_uuid', py.client_uuid,
-                    'user_id', py.user_id,
-                    'user_name', p.display_name,
-                    'user_email', p.email,
-                    'user_phone', p.phone,
-                    'plan_id', py.plan_id,
-                    'plan_name', COALESCE(NULLIF(py.plan_name, ''), ''),
-                    'billing_period', py.billing_period,
-                    'amount', py.amount,
-                    'currency', py.currency,
-                    'status', py.status,
-                    'provider', py.provider,
-                    'transfer_reference', py.transfer_reference,
-                    'user_note', py.user_note,
-                    'admin_rejection_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, '')),
-                    'failure_reason', py.failure_reason,
-                    'reviewed_at', py.reviewed_at,
-                    'paid_at', py.paid_at,
-                    'created_at', py.created_at
-                ) ORDER BY py.created_at DESC
-            )
-            FROM public.payments py
-            JOIN public.profiles p ON p.id = py.user_id
-            LIMIT 200
+            SELECT jsonb_agg(sub.item ORDER BY sub.created_at DESC)
+            FROM (
+                SELECT
+                    py.created_at,
+                    jsonb_build_object(
+                        'id', py.id,
+                        'client_uuid', py.client_uuid,
+                        'user_id', py.user_id,
+                        'user_name', p.display_name,
+                        'user_email', p.email,
+                        'user_phone', p.phone,
+                        'plan_id', py.plan_id,
+                        'plan_name', COALESCE(NULLIF(py.plan_name, ''), ''),
+                        'billing_period', py.billing_period,
+                        'amount', py.amount,
+                        'currency', py.currency,
+                        'status', py.status,
+                        'provider', py.provider,
+                        'transfer_reference', py.transfer_reference,
+                        'user_note', py.user_note,
+                        'admin_rejection_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, '')),
+                        'failure_reason', py.failure_reason,
+                        'reviewed_at', py.reviewed_at,
+                        'paid_at', py.paid_at,
+                        'created_at', py.created_at
+                    ) AS item
+                FROM public.payments py
+                JOIN public.profiles p ON p.id = py.user_id
+                ORDER BY py.created_at DESC
+                LIMIT v_pay_limit OFFSET v_pay_offset
+            ) sub
         ), '[]'::jsonb),
+        'payments_total', (SELECT COUNT(*)::integer FROM public.payments),
+        'revenue_by_currency', COALESCE((
+            SELECT jsonb_object_agg(currency, total_amount)
+            FROM (
+                SELECT COALESCE(NULLIF(upper(trim(currency)), ''), 'YER') AS currency, ROUND(SUM(amount), 2) AS total_amount
+                FROM public.payments
+                WHERE status IN ('PAID', 'APPROVED')
+                GROUP BY COALESCE(NULLIF(upper(trim(currency)), ''), 'YER')
+            ) rc
+        ), '{}'::jsonb),
         'admin_actions', COALESCE((
-            SELECT jsonb_agg(
-                jsonb_build_object(
-                    'id', aa.id,
-                    'user_id', aa.user_id,
-                    'user_name', COALESCE(p.display_name, ''),
-                    'action_type', aa.action_type,
-                    'old_value', aa.old_value,
-                    'new_value', aa.new_value,
-                    'reason', aa.reason,
-                    'created_at', aa.created_at
-                ) ORDER BY aa.created_at DESC
-            )
-            FROM public.admin_actions aa
-            LEFT JOIN public.profiles p ON p.id = aa.user_id
-            LIMIT 200
-        ), '[]'::jsonb)
+            SELECT jsonb_agg(sub.item ORDER BY sub.created_at DESC)
+            FROM (
+                SELECT
+                    aa.created_at,
+                    jsonb_build_object(
+                        'id', aa.id,
+                        'user_id', aa.user_id,
+                        'user_name', COALESCE(p.display_name, ''),
+                        'action_type', aa.action_type,
+                        'old_value', aa.old_value,
+                        'new_value', aa.new_value,
+                        'reason', aa.reason,
+                        'created_at', aa.created_at
+                    ) AS item
+                FROM public.admin_actions aa
+                LEFT JOIN public.profiles p ON p.id = aa.user_id
+                ORDER BY aa.created_at DESC
+                LIMIT v_act_limit OFFSET v_act_offset
+            ) sub
+        ), '[]'::jsonb),
+        'actions_total', (SELECT COUNT(*)::integer FROM public.admin_actions)
     );
 END;
 $$;
@@ -1376,14 +1497,23 @@ AS $$
 DECLARE
     v_admin_uid uuid := public.require_admin_uid();
     v_plan_id uuid;
+    v_clean_currency text := COALESCE(NULLIF(upper(trim(p_currency)), ''), 'YER');
+    v_clean_price numeric(12, 2) := ROUND(COALESCE(p_price, 0), 2);
 BEGIN
+    IF v_clean_currency NOT IN ('YER', 'SAR', 'USD', 'AED', 'EGP', 'OMR', 'KWD', 'QAR', 'BHD', 'JOD', 'IQD', 'EUR') THEN
+        RAISE EXCEPTION 'Unsupported currency code: %', v_clean_currency;
+    END IF;
+    IF v_clean_price < 0 THEN
+        RAISE EXCEPTION 'Plan price cannot be negative';
+    END IF;
+
     IF p_id IS NOT NULL THEN
         UPDATE public.subscription_plans
-        SET name = p_name,
-            description = p_description,
-            billing_period = p_billing_period,
-            price = p_price,
-            currency = p_currency,
+        SET name = trim(p_name),
+            description = trim(COALESCE(p_description, '')),
+            billing_period = upper(trim(p_billing_period)),
+            price = v_clean_price,
+            currency = v_clean_currency,
             duration_days = p_duration_days,
             discount_percent = COALESCE(p_discount_percent, 0),
             is_active = p_is_active,
@@ -1392,7 +1522,7 @@ BEGIN
         RETURNING id INTO v_plan_id;
     ELSE
         INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, duration_days, discount_percent, is_active)
-        VALUES (p_code, p_name, p_description, p_billing_period, p_price, p_currency, p_duration_days, COALESCE(p_discount_percent, 0), p_is_active)
+        VALUES (trim(p_code), trim(p_name), trim(COALESCE(p_description, '')), upper(trim(p_billing_period)), v_clean_price, v_clean_currency, p_duration_days, COALESCE(p_discount_percent, 0), p_is_active)
         ON CONFLICT (code) DO UPDATE
         SET name = EXCLUDED.name,
             description = EXCLUDED.description,
@@ -1407,9 +1537,9 @@ BEGIN
     END IF;
 
     INSERT INTO public.admin_actions (admin_id, user_id, action_type, new_value, reason)
-    VALUES (v_admin_uid, NULL, 'MANAGE_PLAN', jsonb_build_object('plan_id', v_plan_id, 'name', p_name, 'price', p_price), 'تحديث باقات الاشتراك');
+    VALUES (v_admin_uid, NULL, 'MANAGE_PLAN', jsonb_build_object('plan_id', v_plan_id, 'name', p_name, 'price', v_clean_price, 'currency', v_clean_currency), 'تحديث باقات الاشتراك');
 
-    RETURN jsonb_build_object('success', true, 'plan_id', v_plan_id);
+    RETURN jsonb_build_object('success', true, 'plan_id', v_plan_id, 'currency', v_clean_currency, 'price', v_clean_price);
 END;
 $$;
 
@@ -1443,14 +1573,22 @@ BEGIN
     END IF;
 
     SELECT * INTO v_plan FROM public.subscription_plans
-    WHERE (p_plan_id IS NOT NULL AND id = p_plan_id) OR (p_plan_code IS NOT NULL AND code = p_plan_code)
+    WHERE is_active = true
+      AND (
+          (p_plan_id IS NOT NULL AND id = p_plan_id)
+          OR (NULLIF(trim(COALESCE(p_plan_code, '')), '') IS NOT NULL AND code = trim(p_plan_code))
+          OR upper(billing_period) = upper(COALESCE(p_billing_period, 'MONTHLY'))
+      )
+    ORDER BY (p_plan_id IS NOT NULL AND id = p_plan_id) DESC,
+             (NULLIF(trim(COALESCE(p_plan_code, '')), '') IS NOT NULL AND code = trim(p_plan_code)) DESC,
+             sort_order ASC
     LIMIT 1;
 
-    v_final_amount := CASE
-        WHEN v_plan.id IS NOT NULL THEN ROUND(v_plan.price * (1.0 - (v_plan.discount_percent / 100.0)), 2)
-        WHEN upper(COALESCE(p_billing_period, 'MONTHLY')) = 'YEARLY' THEN 39.99
-        ELSE 4.99
-    END;
+    IF v_plan.id IS NULL THEN
+        RAISE EXCEPTION 'Active subscription plan not found';
+    END IF;
+
+    v_final_amount := ROUND(v_plan.price * (1.0 - (v_plan.discount_percent / 100.0)), 2);
 
     -- Strictly creates PENDING_REVIEW; NEVER activates subscription until admin reviews!
     INSERT INTO public.payments (
@@ -1461,10 +1599,10 @@ BEGIN
         p_client_uuid,
         v_profile.id,
         v_plan.id,
-        COALESCE(v_plan.name, CASE WHEN upper(COALESCE(p_billing_period, 'MONTHLY')) = 'YEARLY' THEN 'الاشتراك السنوي' ELSE 'الاشتراك الشهري' END),
-        COALESCE(v_plan.billing_period, upper(COALESCE(p_billing_period, 'MONTHLY'))),
+        v_plan.name,
+        v_plan.billing_period,
         v_final_amount,
-        COALESCE(v_plan.currency, 'USD'),
+        COALESCE(NULLIF(upper(trim(v_plan.currency)), ''), 'YER'),
         'PENDING_REVIEW',
         'MANUAL_TRANSFER',
         'manual_' || p_client_uuid::text,
@@ -1508,25 +1646,39 @@ DECLARE
     v_expires timestamptz;
     v_grace_until timestamptz;
     v_sub_id uuid;
+    v_decision text := upper(trim(COALESCE(p_decision, '')));
 BEGIN
-    SELECT * INTO v_payment FROM public.payments WHERE id = p_payment_id;
+    IF v_decision NOT IN ('APPROVE', 'REJECT') THEN
+        RAISE EXCEPTION 'Invalid review decision: %', v_decision;
+    END IF;
+
+    -- Lock payment row exclusively to guarantee idempotent single review
+    SELECT * INTO v_payment FROM public.payments WHERE id = p_payment_id FOR UPDATE;
     IF v_payment.id IS NULL THEN
         RAISE EXCEPTION 'Payment not found';
     END IF;
 
-    SELECT * INTO v_profile FROM public.profiles WHERE id = v_payment.user_id;
+    IF v_payment.status NOT IN ('PENDING', 'PENDING_REVIEW') THEN
+        RAISE EXCEPTION 'Payment has already been finalized with status: %', v_payment.status;
+    END IF;
+
+    SELECT * INTO v_profile FROM public.profiles WHERE id = v_payment.user_id FOR UPDATE;
     IF v_payment.plan_id IS NOT NULL THEN
         SELECT * INTO v_plan FROM public.subscription_plans WHERE id = v_payment.plan_id;
     END IF;
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
 
-    IF upper(p_decision) = 'APPROVE' THEN
+    IF v_decision = 'APPROVE' THEN
         v_days := COALESCE(
             p_custom_days,
             v_plan.duration_days,
             CASE WHEN upper(v_payment.billing_period) = 'YEARLY' THEN 365 ELSE 30 END
         );
+        v_start := CASE
+            WHEN v_profile.account_status = 'ACTIVE' AND v_profile.access_until > now() THEN v_profile.access_until
+            ELSE now()
+        END;
         v_expires := COALESCE(p_custom_expires_at, v_start + (v_days || ' days')::interval);
         v_grace_until := CASE WHEN v_profile.grace_days > 0 THEN v_expires + (v_profile.grace_days || ' days')::interval ELSE NULL END;
 
@@ -1534,7 +1686,7 @@ BEGIN
             user_id, plan_id, status, started_at, expires_at, grace_until, provider
         )
         VALUES (
-            v_profile.id, v_plan.id, 'ACTIVE', v_start, v_expires, v_grace_until, 'MANUAL_TRANSFER'
+            v_profile.id, v_plan.id, 'ACTIVE', now(), v_expires, v_grace_until, 'MANUAL_TRANSFER'
         )
         RETURNING id INTO v_sub_id;
 
@@ -1545,7 +1697,11 @@ BEGIN
             reviewed_by = v_admin_uid,
             reviewed_at = now(),
             admin_rejection_reason = ''
-        WHERE id = v_payment.id;
+        WHERE id = v_payment.id AND status IN ('PENDING', 'PENDING_REVIEW');
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Payment status changed concurrently during approval';
+        END IF;
 
         UPDATE public.profiles
         SET account_status = 'ACTIVE',
@@ -1556,7 +1712,7 @@ BEGIN
 
         INSERT INTO public.access_grants (user_id, grant_type, status, starts_at, expires_at, granted_by, reason)
         VALUES (
-            v_profile.id, 'MANUAL_ACTIVATION', 'ACTIVE', v_start, v_expires, v_admin_uid,
+            v_profile.id, 'MANUAL_ACTIVATION', 'ACTIVE', now(), v_expires, v_admin_uid,
             'موافقة الأدمن على إيصال الدفع #' || COALESCE(NULLIF(v_payment.transfer_reference, ''), v_payment.id::text)
         );
 
@@ -1578,7 +1734,11 @@ BEGIN
             failure_reason = COALESCE(NULLIF(trim(p_rejection_reason), ''), 'لم يتم تأكيد وصول الحوالة'),
             reviewed_by = v_admin_uid,
             reviewed_at = now()
-        WHERE id = v_payment.id;
+        WHERE id = v_payment.id AND status IN ('PENDING', 'PENDING_REVIEW');
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Payment status changed concurrently during rejection';
+        END IF;
 
         INSERT INTO public.admin_actions (admin_id, user_id, action_type, old_value, new_value, reason)
         VALUES (
@@ -1637,12 +1797,16 @@ BEGIN
 END;
 $$;
 
+-- Explicitly restrict apply_verified_payment strictly to service_role (never PUBLIC / anon / authenticated)
+REVOKE ALL ON FUNCTION public.apply_verified_payment(uuid, text, text, numeric, text, jsonb, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.apply_verified_payment(uuid, text, text, numeric, text, jsonb, text) TO service_role;
+
 GRANT EXECUTE ON FUNCTION public.is_current_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.pull_user_cloud_data() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.create_checkout_payment(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.submit_manual_payment_request(uuid, uuid, text, text, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_review_payment(uuid, text, integer, timestamptz, text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_user_access(uuid, text, timestamptz, integer, integer, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_manual_activate_subscription(uuid, uuid, integer, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean) TO authenticated;

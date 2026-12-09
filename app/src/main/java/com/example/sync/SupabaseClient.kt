@@ -71,7 +71,8 @@ data class ServerAccountStatus(
     val plans: List<ServerPlanDto> = emptyList(),
     val recentPayments: List<ServerPaymentDto> = emptyList(),
     val serverNow: Long = System.currentTimeMillis(),
-    val ackedEventIds: Set<String> = emptySet()
+    val ackedEventIds: Set<String> = emptySet(),
+    val deferredEventIds: Set<String> = emptySet()
 )
 
 data class AdminTrialConfigDto(
@@ -139,7 +140,7 @@ data class AdminPaymentDto(
     val planName: String = "",
     val billingPeriod: String = "MONTHLY",
     val amount: Double = 0.0,
-    val currency: String = "USD",
+    val currency: String = MoneyUtils.DEFAULT_CURRENCY_CODE,
     val status: String = PaymentStatus.PENDING_REVIEW,
     val provider: String = "MANUAL_TRANSFER",
     val transferReference: String = "",
@@ -166,7 +167,10 @@ data class AdminDashboardSnapshot(
     val plans: List<AdminPlanDto> = emptyList(),
     val users: List<AdminUserDto> = emptyList(),
     val payments: List<AdminPaymentDto> = emptyList(),
-    val adminActions: List<AdminActionLogDto> = emptyList()
+    val adminActions: List<AdminActionLogDto> = emptyList(),
+    val paymentsTotal: Int = 0,
+    val actionsTotal: Int = 0,
+    val revenueByCurrency: Map<String, Double> = emptyMap()
 )
 
 data class CheckoutInitResult(
@@ -275,7 +279,11 @@ interface SupabaseTransport {
 
     suspend fun adminGetDashboardSnapshot(
         context: Context,
-        session: SupabaseSession
+        session: SupabaseSession,
+        paymentsLimit: Int = 50,
+        paymentsOffset: Int = 0,
+        actionsLimit: Int = 50,
+        actionsOffset: Int = 0
     ): TransportCallResult<AdminDashboardSnapshot>
 
     suspend fun adminUpdateUserAccess(
@@ -414,6 +422,19 @@ object SupabaseClient : SupabaseTransport {
         if (existing != null) {
             val refreshed = refreshSession(context, existing.refreshToken)
             if (refreshed is TransportCallResult.Success) return refreshed
+            // Authenticated non-anonymous sessions MUST NOT be silently downgraded to an anonymous session
+            if (!existing.isAnonymous) {
+                return when (refreshed) {
+                    is TransportCallResult.HttpError -> TransportCallResult.HttpError(
+                        code = refreshed.code,
+                        message = "REAUTH_REQUIRED: انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول",
+                        isRetryable = false
+                    )
+                    is TransportCallResult.NetworkError -> refreshed
+                    TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+                    is TransportCallResult.Success -> refreshed
+                }
+            }
         }
         return signInAnonymously(context)
     }
@@ -667,6 +688,14 @@ object SupabaseClient : SupabaseTransport {
                 if (id.isNotBlank()) acked.add(id)
             }
         }
+        val deferred = mutableSetOf<String>()
+        val defArr = obj.optJSONArray("deferred_event_ids")
+        if (defArr != null) {
+            for (i in 0 until defArr.length()) {
+                val id = defArr.optString(i, "")
+                if (id.isNotBlank()) deferred.add(id)
+            }
+        }
 
         val plansList = mutableListOf<ServerPlanDto>()
         val plansArr = obj.optJSONArray("available_plans")
@@ -680,8 +709,8 @@ object SupabaseClient : SupabaseTransport {
                         name = p.optString("name"),
                         description = p.optString("description"),
                         billingPeriod = p.optString("billing_period", "MONTHLY"),
-                        price = p.optDouble("price", 0.0),
-                        currency = p.optString("currency", "USD"),
+                        price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
                         durationDays = p.optInt("duration_days", 30),
                         discountPercent = p.optDouble("discount_percent", 0.0)
                     )
@@ -700,8 +729,8 @@ object SupabaseClient : SupabaseTransport {
                         clientUuid = py.optString("client_uuid", ""),
                         planName = py.optString("plan_name", ""),
                         billingPeriod = py.optString("billing_period", "MONTHLY"),
-                        amount = py.optDouble("amount", 0.0),
-                        currency = py.optString("currency", "USD"),
+                        amount = MoneyUtils.roundMoney2(py.optDouble("amount", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
                         status = py.optString("status", PaymentStatus.PENDING_REVIEW),
                         provider = py.optString("provider", "MANUAL_TRANSFER"),
                         transferReference = py.optString("transfer_reference", ""),
@@ -742,7 +771,8 @@ object SupabaseClient : SupabaseTransport {
             plans = plansList,
             recentPayments = paymentsList,
             serverNow = obj.optLong("server_now", System.currentTimeMillis()),
-            ackedEventIds = acked
+            ackedEventIds = acked,
+            deferredEventIds = deferred
         )
     }
 
@@ -880,8 +910,8 @@ object SupabaseClient : SupabaseTransport {
                         paymentId = obj.optString("payment_id"),
                         planId = obj.optString("plan_id"),
                         planName = obj.optString("plan_name"),
-                        amount = obj.optDouble("amount", 0.0),
-                        currency = obj.optString("currency", "USD"),
+                        amount = MoneyUtils.roundMoney2(obj.optDouble("amount", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
                         status = obj.optString("status", "PENDING"),
                         provider = obj.optString("provider", provider)
                     )
@@ -921,8 +951,8 @@ object SupabaseClient : SupabaseTransport {
                         paymentId = obj.optString("payment_id"),
                         clientUuid = obj.optString("client_uuid", clientUuid),
                         status = obj.optString("status", PaymentStatus.PENDING_REVIEW),
-                        amount = obj.optDouble("amount", 0.0),
-                        currency = obj.optString("currency", "USD")
+                        amount = MoneyUtils.roundMoney2(obj.optDouble("amount", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
                     )
                 )
             }
@@ -999,8 +1029,8 @@ object SupabaseClient : SupabaseTransport {
                         name = p.optString("name"),
                         description = p.optString("description"),
                         billingPeriod = p.optString("billing_period", "MONTHLY"),
-                        price = p.optDouble("price", 0.0),
-                        currency = p.optString("currency", "USD"),
+                        price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
                         durationDays = p.optInt("duration_days", 30),
                         discountPercent = p.optDouble("discount_percent", 0.0),
                         isActive = p.optBoolean("is_active", true),
@@ -1072,8 +1102,8 @@ object SupabaseClient : SupabaseTransport {
                         planId = if (py.isNull("plan_id")) null else py.optString("plan_id").takeIf(String::isNotBlank),
                         planName = py.optString("plan_name", ""),
                         billingPeriod = py.optString("billing_period", "MONTHLY"),
-                        amount = py.optDouble("amount", 0.0),
-                        currency = py.optString("currency", "USD"),
+                        amount = MoneyUtils.roundMoney2(py.optDouble("amount", 0.0)),
+                        currency = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
                         status = py.optString("status", PaymentStatus.PENDING_REVIEW),
                         provider = py.optString("provider", "MANUAL_TRANSFER"),
                         transferReference = py.optString("transfer_reference", ""),
@@ -1107,21 +1137,44 @@ object SupabaseClient : SupabaseTransport {
             }
         }
 
+        val revByCurr = linkedMapOf<String, Double>()
+        val revObj = obj.optJSONObject("revenue_by_currency")
+        if (revObj != null) {
+            val keys = revObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val normalized = MoneyUtils.normalizePlanCurrency(k, k)
+                revByCurr[normalized] = MoneyUtils.roundMoney2((revByCurr[normalized] ?: 0.0) + revObj.optDouble(k, 0.0))
+            }
+        }
+
         return AdminDashboardSnapshot(
             trialConfig = trialCfg,
             plans = plansList,
             users = usersList,
             payments = paymentsList,
-            adminActions = actionsList
+            adminActions = actionsList,
+            paymentsTotal = obj.optInt("payments_total", paymentsList.size),
+            actionsTotal = obj.optInt("actions_total", actionsList.size),
+            revenueByCurrency = revByCurr
         )
     }
 
     override suspend fun adminGetDashboardSnapshot(
         context: Context,
-        session: SupabaseSession
+        session: SupabaseSession,
+        paymentsLimit: Int,
+        paymentsOffset: Int,
+        actionsLimit: Int,
+        actionsOffset: Int
     ): TransportCallResult<AdminDashboardSnapshot> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
-        return when (val res = callRpc(session, "admin_get_dashboard_snapshot", JSONObject())) {
+        val params = JSONObject()
+            .put("p_payments_limit", paymentsLimit)
+            .put("p_payments_offset", paymentsOffset)
+            .put("p_actions_limit", actionsLimit)
+            .put("p_actions_offset", actionsOffset)
+        return when (val res = callRpc(session, "admin_get_dashboard_snapshot", params)) {
             is TransportCallResult.Success -> TransportCallResult.Success(parseAdminSnapshot(res.data))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
@@ -1200,14 +1253,15 @@ object SupabaseClient : SupabaseTransport {
         val validId = id?.takeIf {
             it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
         }
+        val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
         val params = JSONObject()
             .put("p_id", validId ?: JSONObject.NULL)
             .put("p_code", code.trim())
             .put("p_name", name.trim())
             .put("p_description", description.trim())
             .put("p_billing_period", billingPeriod)
-            .put("p_price", price)
-            .put("p_currency", currency.trim().ifBlank { "USD" })
+            .put("p_price", MoneyUtils.roundMoney2(price))
+            .put("p_currency", safeCurrency)
             .put("p_duration_days", durationDays)
             .put("p_discount_percent", discountPercent)
             .put("p_is_active", isActive)

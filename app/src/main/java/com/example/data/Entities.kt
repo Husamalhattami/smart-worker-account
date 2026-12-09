@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.util.UUID
 
@@ -34,7 +35,10 @@ data class SalarySettings(
     val syncState: String = "PENDING"
 )
 
-@Entity(tableName = "transactions")
+@Entity(
+    tableName = "transactions",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
 data class Transaction(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val type: String, // "SPENDING" (صرفة), "DRAW" (سحبية), "ABSENCE" (غياب), "DEPOSIT" (إيداع/دفعة للحساب), "PIECE_WORK" (إنتاج بالقطعة)
@@ -60,7 +64,10 @@ data class CurrencyItem(
     val isCustom: Boolean = false
 )
 
-@Entity(tableName = "salary_histories")
+@Entity(
+    tableName = "salary_histories",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
 data class SalaryHistory(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val monthlySalary: Double,
@@ -73,7 +80,10 @@ data class SalaryHistory(
     val isDeleted: Boolean = false
 )
 
-@Entity(tableName = "leave_records")
+@Entity(
+    tableName = "leave_records",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
 data class LeaveRecord(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val startDate: Long,
@@ -86,7 +96,10 @@ data class LeaveRecord(
     val isDeleted: Boolean = false
 )
 
-@Entity(tableName = "piece_types")
+@Entity(
+    tableName = "piece_types",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
 data class PieceType(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val name: String,

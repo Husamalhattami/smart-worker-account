@@ -299,16 +299,31 @@ private class InMemoryAdminSupabaseTransport(
 
     override suspend fun adminGetDashboardSnapshot(
         context: Context,
-        session: SupabaseSession
+        session: SupabaseSession,
+        paymentsLimit: Int,
+        paymentsOffset: Int,
+        actionsLimit: Int,
+        actionsOffset: Int
     ): TransportCallResult<AdminDashboardSnapshot> {
         if (!defaultIsAdmin) return TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+        val safePayOff = paymentsOffset.coerceIn(0, payments.size)
+        val safePayEnd = (safePayOff + paymentsLimit).coerceIn(safePayOff, payments.size)
+        val safeActOff = actionsOffset.coerceIn(0, auditLog.size)
+        val safeActEnd = (safeActOff + actionsLimit).coerceIn(safeActOff, auditLog.size)
+        val revByCurr = payments
+            .filter { it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID }
+            .groupBy { MoneyUtils.normalizePlanCurrency(it.currency) }
+            .mapValues { (_, list) -> MoneyUtils.roundMoney2(list.sumOf { it.amount }) }
         return TransportCallResult.Success(
             AdminDashboardSnapshot(
                 trialConfig = trialCfg,
                 plans = plans.toList(),
                 users = users.toList(),
-                payments = payments.toList(),
-                adminActions = auditLog.toList()
+                payments = payments.subList(safePayOff, safePayEnd).toList(),
+                adminActions = auditLog.subList(safeActOff, safeActEnd).toList(),
+                paymentsTotal = payments.size,
+                actionsTotal = auditLog.size,
+                revenueByCurrency = revByCurr
             )
         )
     }

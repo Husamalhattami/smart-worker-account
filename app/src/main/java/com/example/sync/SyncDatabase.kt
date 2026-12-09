@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedPaymentEntity::class
     ],
     version = 4,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class SyncDatabase : RoomDatabase() {
     abstract fun syncDao(): SyncDao
@@ -25,33 +25,42 @@ abstract class SyncDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: SyncDatabase? = null
 
+        private fun safeExec(db: SupportSQLiteDatabase, sql: String) {
+            try {
+                db.execSQL(sql)
+            } catch (e: Exception) {
+                val msg = e.message?.lowercase().orEmpty()
+                val isIdempotent = msg.contains("duplicate column name") ||
+                    (msg.contains("already exists") && (msg.contains("table") || msg.contains("index")))
+                if (!isIdempotent) {
+                    throw e
+                }
+            }
+        }
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                fun safeExec(sql: String) {
-                    try {
-                        db.execSQL(sql)
-                    } catch (_: Exception) {
-                    }
-                }
-                safeExec("ALTER TABLE local_account ADD COLUMN email TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE local_account ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE local_account ADD COLUMN trialEndsAt INTEGER NOT NULL DEFAULT 0")
-                safeExec("ALTER TABLE local_account ADD COLUMN trialOperationsLimit INTEGER NOT NULL DEFAULT 150")
-                safeExec("ALTER TABLE local_account ADD COLUMN trialOperationsUsed INTEGER NOT NULL DEFAULT 0")
-                safeExec("ALTER TABLE local_account ADD COLUMN graceDays INTEGER NOT NULL DEFAULT 3")
-                safeExec("ALTER TABLE local_account ADD COLUMN graceUntil INTEGER")
-                safeExec("ALTER TABLE local_account ADD COLUMN adminNote TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE local_account ADD COLUMN supportContact TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE local_account ADD COLUMN activePlanName TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE local_account ADD COLUMN canWrite INTEGER NOT NULL DEFAULT 1")
-                safeExec("ALTER TABLE local_account ADD COLUMN serverTimeOffsetMs INTEGER NOT NULL DEFAULT 0")
-                safeExec("ALTER TABLE local_account ADD COLUMN isAuthenticatedUser INTEGER NOT NULL DEFAULT 0")
-                safeExec("UPDATE local_account SET trialEndsAt = accessUntil WHERE trialEndsAt = 0")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN trialEndsAt INTEGER NOT NULL DEFAULT 0")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN trialOperationsLimit INTEGER NOT NULL DEFAULT 150")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN trialOperationsUsed INTEGER NOT NULL DEFAULT 0")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN graceDays INTEGER NOT NULL DEFAULT 3")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN graceUntil INTEGER")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN adminNote TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN supportContact TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN activePlanName TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN canWrite INTEGER NOT NULL DEFAULT 1")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN serverTimeOffsetMs INTEGER NOT NULL DEFAULT 0")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN isAuthenticatedUser INTEGER NOT NULL DEFAULT 0")
+                safeExec(db, "UPDATE local_account SET trialEndsAt = accessUntil WHERE trialEndsAt = 0")
 
                 safeExec(
+                    db,
                     "CREATE TABLE IF NOT EXISTS `cached_subscription_plans` (`id` TEXT NOT NULL, `code` TEXT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `billingPeriod` TEXT NOT NULL, `price` REAL NOT NULL, `currency` TEXT NOT NULL, `durationDays` INTEGER NOT NULL, `discountPercent` REAL NOT NULL, PRIMARY KEY(`id`))"
                 )
                 safeExec(
+                    db,
                     "CREATE TABLE IF NOT EXISTS `cached_payments` (`id` TEXT NOT NULL, `amount` REAL NOT NULL, `currency` TEXT NOT NULL, `status` TEXT NOT NULL, `provider` TEXT NOT NULL, `paidAt` INTEGER, `createdAt` INTEGER NOT NULL, `failureReason` TEXT NOT NULL, PRIMARY KEY(`id`))"
                 )
             }
@@ -59,32 +68,20 @@ abstract class SyncDatabase : RoomDatabase() {
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                fun safeExec(sql: String) {
-                    try {
-                        db.execSQL(sql)
-                    } catch (_: Exception) {
-                    }
-                }
-                safeExec("ALTER TABLE local_account ADD COLUMN adminWhatsappNumber TEXT NOT NULL DEFAULT '967778383570'")
-                safeExec("ALTER TABLE local_account ADD COLUMN transferInstructions TEXT NOT NULL DEFAULT 'التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن.'")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN planName TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN billingPeriod TEXT NOT NULL DEFAULT 'MONTHLY'")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN transferReference TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN userNote TEXT NOT NULL DEFAULT ''")
-                safeExec("ALTER TABLE cached_payments ADD COLUMN isSyncedToServer INTEGER NOT NULL DEFAULT 1")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN adminWhatsappNumber TEXT NOT NULL DEFAULT '967778383570'")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN transferInstructions TEXT NOT NULL DEFAULT 'التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن.'")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN clientUuid TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN planName TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN billingPeriod TEXT NOT NULL DEFAULT 'MONTHLY'")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN transferReference TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN userNote TEXT NOT NULL DEFAULT ''")
+                safeExec(db, "ALTER TABLE cached_payments ADD COLUMN isSyncedToServer INTEGER NOT NULL DEFAULT 1")
             }
         }
 
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                fun safeExec(sql: String) {
-                    try {
-                        db.execSQL(sql)
-                    } catch (_: Exception) {
-                    }
-                }
-                safeExec("ALTER TABLE local_account ADD COLUMN isAdmin INTEGER NOT NULL DEFAULT 0")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN isAdmin INTEGER NOT NULL DEFAULT 0")
             }
         }
 

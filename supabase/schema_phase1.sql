@@ -308,19 +308,11 @@ BEGIN
         RAISE EXCEPTION 'device_id is required';
     END IF;
 
-    -- 1) Look up by auth_user_id, local_user_id, or existing device_id (prevents duplicate accounts/trials on reinstall)
+    -- 1) Look up ONLY by verified auth_user_id (never link existing accounts by unverified local_user_id or device_id)
     SELECT id INTO v_existing_profile_id
     FROM public.profiles
     WHERE auth_user_id = v_auth_uid
-       OR local_user_id = p_local_user_id
     LIMIT 1;
-
-    IF v_existing_profile_id IS NULL THEN
-        SELECT user_id INTO v_existing_profile_id
-        FROM public.devices
-        WHERE device_id = p_device_id
-        LIMIT 1;
-    END IF;
 
     IF v_existing_profile_id IS NULL THEN
         -- Brand new cloud account: preserve local offline creation & 30-day trial dates
@@ -334,7 +326,7 @@ BEGIN
         )
         VALUES (
             v_auth_uid, p_local_user_id, COALESCE(p_display_name, ''), COALESCE(p_phone, ''), COALESCE(p_email, ''),
-            'TRIAL', v_trial_start, v_access_until, COALESCE(p_app_version, '1.3.1'),
+            'TRIAL', v_trial_start, v_access_until, COALESCE(p_app_version, '1.3.3'),
             now(), now(), v_trial_start, now()
         )
         RETURNING * INTO v_profile;
@@ -346,10 +338,9 @@ BEGIN
             v_profile.id, 'INITIAL_TRIAL', 'TRIAL', v_trial_start, v_access_until, 'فترة تجريبية مجانية 30 يوماً'
         );
     ELSE
-        -- Existing profile found: link auth_user_id if needed, NEVER reset trial/access_until
+        -- Existing profile owned by v_auth_uid: update profile metadata, NEVER reset trial/access_until
         UPDATE public.profiles
-        SET auth_user_id = COALESCE(auth_user_id, v_auth_uid),
-            display_name = CASE WHEN length(trim(COALESCE(p_display_name, ''))) > 0 AND length(trim(display_name)) = 0 THEN p_display_name ELSE display_name END,
+        SET display_name = CASE WHEN length(trim(COALESCE(p_display_name, ''))) > 0 AND length(trim(display_name)) = 0 THEN p_display_name ELSE display_name END,
             phone = CASE WHEN length(trim(COALESCE(p_phone, ''))) > 0 AND length(trim(phone)) = 0 THEN p_phone ELSE phone END,
             email = CASE WHEN length(trim(COALESCE(p_email, ''))) > 0 AND length(trim(email)) = 0 THEN p_email ELSE email END,
             app_version = COALESCE(NULLIF(p_app_version, ''), app_version),
@@ -439,8 +430,7 @@ BEGIN
 
     SELECT * INTO v_profile
     FROM public.profiles
-    WHERE auth_user_id = v_auth_uid OR local_user_id = p_local_user_id
-    ORDER BY (auth_user_id = v_auth_uid) DESC
+    WHERE auth_user_id = v_auth_uid
     LIMIT 1;
 
     IF v_profile.id IS NULL THEN
@@ -680,8 +670,7 @@ BEGIN
 
     SELECT * INTO v_profile
     FROM public.profiles
-    WHERE auth_user_id = v_auth_uid OR local_user_id = p_local_user_id
-    ORDER BY (auth_user_id = v_auth_uid) DESC
+    WHERE auth_user_id = v_auth_uid
     LIMIT 1;
 
     IF v_profile.id IS NULL THEN
