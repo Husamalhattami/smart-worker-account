@@ -314,14 +314,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 when (val res = SyncManager.signInCloudCredentials(getApplication(), emailOrPhone, password)) {
                     is AuthActionResult.Success -> {
-                        reloadRegisteredUsersFromPrefs()
                         val msg = if (res.recoveredWorkersCount > 0) {
                             "✅ تم تسجيل الدخول واستعادة ${res.recoveredWorkersCount} حساب عامل"
                         } else {
                             "✅ تم تسجيل الدخول ومزامنة حالة الاشتراك"
                         }
-                        _userNotice.tryEmit(msg)
-                        withContext(Dispatchers.Main) { onSuccess() }
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            _userNotice.tryEmit(msg)
+                            onSuccess()
+                        }
                     }
                     is AuthActionResult.Error -> {
                         _cloudAuthError.value = res.message
@@ -500,13 +502,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         durationDays: Int,
         discountPercent: Double,
         isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = "",
         onSuccess: () -> Unit = {}
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             _isAdminLoading.value = true
             try {
                 val res = SyncManager.adminManagePlan(
-                    getApplication(), id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive
+                    getApplication(), id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive, currencyName, currencySymbol
                 )
                 handleAdminActionResult(res, "✅ تم حفظ الباقة بنجاح", onSuccess)
             } finally {
@@ -561,12 +565,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun reloadRegisteredUsersFromPrefs() {
-        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-        val savedActive = sharedPrefs.getString("active_user", null)
-        if (!savedActive.isNullOrBlank()) usersSet.add(savedActive.trim())
-        registeredUsers.value = usersSet.toList().sorted()
-        val target = savedActive?.takeIf { it.isNotBlank() } ?: registeredUsers.value.firstOrNull()
+    internal fun reloadRegisteredUsersFromPrefs() {
+        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.toMutableSet() ?: mutableSetOf()
+        val savedActive = sharedPrefs.getString("active_user", null)?.trim()
+        if (!savedActive.isNullOrBlank()) usersSet.add(savedActive)
+        val sortedUsers = usersSet.toList().sorted()
+        registeredUsers.value = sortedUsers
+        val target = savedActive?.takeIf { it.isNotBlank() && usersSet.contains(it) } ?: sortedUsers.firstOrNull()
         if (!target.isNullOrBlank()) {
             activeUser.value = target
             currentRepoFlow.value = getRepoForUser(target)
@@ -2204,15 +2212,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val trimmedSymbol = symbol.trim().ifEmpty { trimmedName }
             if (trimmedName.isNotEmpty()) {
                 val id = "CUSTOM_${System.currentTimeMillis()}"
-                repository.insertCurrency(
-                    CurrencyItem(
-                        id = id,
-                        name = trimmedName,
-                        symbol = trimmedSymbol,
-                        flag = flag.trim().ifEmpty { "💱" },
-                        isCustom = true
-                    )
+                val item = CurrencyItem(
+                    id = id,
+                    name = trimmedName,
+                    symbol = trimmedSymbol,
+                    flag = flag.trim().ifEmpty { "💱" },
+                    isCustom = true
                 )
+                repository.insertCurrency(item)
+                SyncManager.enqueueCurrency(getApplication(), activeUser.value, item, "UPSERT")
                 _userNotice.tryEmit("✅ تم إضافة العملة الجديدة: $trimmedName")
             }
         }
@@ -2221,6 +2229,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteCurrency(currencyItem: CurrencyItem) {
         viewModelScope.launch {
             repository.deleteCurrency(currencyItem)
+            SyncManager.enqueueCurrency(getApplication(), activeUser.value, currencyItem, "DELETE")
             _userNotice.tryEmit("🗑️ تم حذف العملة")
         }
     }

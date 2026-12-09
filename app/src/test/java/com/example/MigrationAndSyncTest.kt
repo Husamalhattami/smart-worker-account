@@ -186,7 +186,12 @@ class MigrationAndSyncTest {
         sqlite.close()
 
         val upgraded = Room.databaseBuilder(context, SyncDatabase::class.java, dbName)
-            .addMigrations(SyncDatabase.MIGRATION_1_2, SyncDatabase.MIGRATION_2_3, SyncDatabase.MIGRATION_3_4)
+            .addMigrations(
+                SyncDatabase.MIGRATION_1_2,
+                SyncDatabase.MIGRATION_2_3,
+                SyncDatabase.MIGRATION_3_4,
+                SyncDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 

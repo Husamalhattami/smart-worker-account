@@ -85,6 +85,8 @@ data class CachedPlanEntity(
     val billingPeriod: String,
     val price: Double,
     val currency: String,
+    val currencyName: String = "",
+    val currencySymbol: String = "",
     val durationDays: Int,
     val discountPercent: Double
 )
@@ -97,6 +99,8 @@ data class CachedPaymentEntity(
     val billingPeriod: String = "MONTHLY",
     val amount: Double,
     val currency: String,
+    val currencyName: String = "",
+    val currencySymbol: String = "",
     val status: String,
     val provider: String,
     val transferReference: String = "",

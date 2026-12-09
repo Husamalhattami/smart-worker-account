@@ -1557,8 +1557,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onManualActivate = { uid, planId, days, rsn, onOk ->
                 viewModel.adminManualActivateSubscription(uid, planId, days, rsn, onOk)
             },
-            onManagePlan = { id, code, name, desc, period, price, curr, days, disc, active, onOk ->
-                viewModel.adminManagePlan(id, code, name, desc, period, price, curr, days, disc, active, onOk)
+            onManagePlan = { id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, onOk ->
+                viewModel.adminManagePlan(id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, onOk)
             },
             onUpdateTrialConfig = { mode, days, ops, trigger, grace, support, wa, instructions, onOk ->
                 viewModel.adminUpdateTrialConfig(mode, days, ops, trigger, grace, support, wa, instructions, onOk)
@@ -1585,6 +1585,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onSignIn = { contact, pass ->
                 viewModel.signInCloudAccount(contact, pass) {
                     showCloudAuthDialog = false
+                    userRequestedAccountSwitch = false
+                    hasGreeted = false
                 }
             },
             onDismiss = { showCloudAuthDialog = false }

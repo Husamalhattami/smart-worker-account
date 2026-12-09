@@ -40,6 +40,16 @@ object DeviceIdentityProvider {
         return generated
     }
 
+    @Synchronized
+    fun persistLocalUserId(context: Context, localUserId: String) {
+        val clean = localUserId.trim()
+        if (clean.isBlank()) return
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LOCAL_USER_ID, clean)
+            .apply()
+    }
+
     fun getDeviceMetadata(context: Context): DeviceMetadata {
         val deviceId = getOrCreateDeviceId(context)
         val model = listOfNotNull(

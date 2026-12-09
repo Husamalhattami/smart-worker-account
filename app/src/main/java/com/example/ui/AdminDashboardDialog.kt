@@ -36,6 +36,7 @@ import java.util.Locale
 
 private enum class AdminTab(val title: String, val tag: String) {
     USERS("المستخدمون", "admin_tab_users"),
+    WORKER_ACCOUNTS("حسابات العمال داخل المستخدمين", "admin_tab_worker_accounts"),
     PAYMENTS("المدفوعات", "admin_tab_payments"),
     PLANS("الباقات", "admin_tab_plans"),
     TRIAL("التجربة والدفع", "admin_tab_trial"),
@@ -114,6 +115,8 @@ fun AdminDashboardDialog(
         durationDays: Int,
         discountPercent: Double,
         isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String,
         onSuccess: () -> Unit
     ) -> Unit,
     onUpdateTrialConfig: (
@@ -322,7 +325,9 @@ fun AdminDashboardDialog(
                 } ?: 0
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_tabs_row")
                 ) {
                     items(AdminTab.entries) { tab ->
                         val label = if (tab == AdminTab.PAYMENTS && pendingPayCount > 0) {
@@ -393,6 +398,9 @@ fun AdminDashboardDialog(
                                     ) {}
                                 }
                             )
+                            AdminTab.WORKER_ACCOUNTS -> AdminWorkerAccountsTab(
+                                workerAccounts = snapshot.workerAccounts
+                            )
                             AdminTab.PAYMENTS -> AdminPaymentsTab(
                                 payments = snapshot.payments,
                                 totalCount = snapshot.paymentsTotal.coerceAtLeast(snapshot.payments.size),
@@ -417,7 +425,9 @@ fun AdminDashboardDialog(
                                         plan.currency,
                                         plan.durationDays,
                                         plan.discountPercent,
-                                        nextActive
+                                        nextActive,
+                                        plan.currencyName,
+                                        plan.currencySymbol
                                     ) {}
                                 }
                             )
@@ -469,8 +479,8 @@ fun AdminDashboardDialog(
             existingPlan = editingPlan,
             isBusy = isLoading,
             isOnline = isOnline,
-            onSavePlan = { id, code, name, desc, period, price, curr, days, disc, active ->
-                onManagePlan(id, code, name, desc, period, price, curr, days, disc, active) {
+            onSavePlan = { id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol ->
+                onManagePlan(id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol) {
                     showNewPlanModal = false
                     editingPlan = null
                 }
@@ -528,6 +538,7 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
 
     val cards = listOf(
         Triple("إجمالي المستخدمين", "${users.size}", EarnedBlue),
+        Triple("حسابات العمال التابعة", "${snapshot.workerAccounts.size}", EmeraldGreen),
         Triple("مشترك نشط", "$activeCount", EmeraldGreen),
         Triple("فترة مجانية", "$trialCount", EarnedBlue),
         Triple("بانتظار المراجعة", "$pendingRev", AmberOrange),
@@ -593,6 +604,22 @@ private fun AdminUsersTab(
     )
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = EarnedBlue.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.25f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_users_profiles_notice")
+        ) {
+            Text(
+                text = "مستخدمو التطبيق المستقلون (profiles): أصحاب الحسابات والاشتراكات المستقلة. حسابات العمال التابعة لهم معروضة في تبويب «حسابات العمال داخل المستخدمين» ولا يُنشأ لهم مستخدمون مستقلون تلقائياً.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LocalAppColors.current.textSub,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -834,7 +861,7 @@ private fun AdminPaymentsTab(
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatMoney2(pay.amount, pay.currency)}",
+                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatPlanDisplayPrice(pay.amount, pay.currency, pay.currencyName, pay.currencySymbol)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = EmeraldGreen,
                                         fontWeight = FontWeight.SemiBold
@@ -948,7 +975,7 @@ private fun AdminPlansTab(
                                 )
                             }
                             Text(
-                                text = MoneyUtils.formatMoney2(plan.price, plan.currency),
+                                text = MoneyUtils.formatPlanDisplayPrice(plan.price, plan.currency, plan.currencyName, plan.currencySymbol),
                                 fontWeight = FontWeight.Bold,
                                 color = EmeraldGreen
                             )

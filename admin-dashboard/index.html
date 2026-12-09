@@ -89,6 +89,7 @@
 
       <div class="tabs">
         <button class="tab-btn active" onclick="switchTab('users', this)">👥 المستخدمون والاشتراكات</button>
+        <button class="tab-btn" onclick="switchTab('workers', this)">👷 حسابات العمال داخل المستخدمين</button>
         <button class="tab-btn" onclick="switchTab('plans', this)">💳 الباقات والأسعار</button>
         <button class="tab-btn" onclick="switchTab('trial', this)">⏱️ إعدادات التجربة المجانية</button>
         <button class="tab-btn" onclick="switchTab('payments', this)">🧾 المدفوعات والفواتير</button>
@@ -96,6 +97,9 @@
       </div>
 
       <div id="tab-users" class="card">
+        <div style="background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.35); border-radius:10px; padding:10px 12px; margin-bottom:12px; font-size:13px; color:var(--text);">
+          <b>تنبيه البنية:</b> <code>profiles</code> هم مستخدمو التطبيق المستقلون (أصحاب الحسابات والاشتراكات)، بينما <code>worker_accounts</code> عمال تابعون لحساب المستخدم الرئيسي في التبويب المخصص ولا يُنشأ لهم مستخدمون مستقلون تلقائياً.
+        </div>
         <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
           <input id="userSearch" placeholder="ابحث بالاسم، البريد، الهاتف أو معرف الجهاز..." style="min-width: 280px; flex: 1;" oninput="renderUsers()" />
           <select id="statusFilter" onchange="renderUsers()">
@@ -124,6 +128,17 @@
             <tbody id="usersTbody"></tbody>
           </table>
         </div>
+      </div>
+
+      <div id="tab-workers" class="card hidden">
+        <div style="background:rgba(16,185,129,0.10); border:1px solid rgba(16,185,129,0.35); border-radius:10px; padding:12px; margin-bottom:12px; font-size:13px;">
+          <b>حسابات العمال داخل المستخدمين:</b>
+          مستخدمو التطبيق المستقلون يُحفظون في <code>profiles</code>، أما <code>worker_accounts</code> فهم عمال تابعون لحساب المستخدم الرئيسي. لا يتم إنشاء مستخدمين مستقلين للعمال تلقائياً ولا يتم الخلط بين النوعين.
+        </div>
+        <div class="row" style="justify-content: space-between; margin-bottom: 12px;">
+          <input id="workerSearch" placeholder="ابحث باسم العامل، المستخدم، العملة أو القطع..." style="min-width: 280px; flex: 1;" oninput="renderWorkerAccounts()" />
+        </div>
+        <div id="workersContainer"></div>
       </div>
 
       <div id="tab-plans" class="card hidden">
@@ -252,7 +267,9 @@
       <div class="grid-2">
         <div><label>الدورة</label><select id="planPeriod" style="width:100%"><option value="MONTHLY">MONTHLY</option><option value="YEARLY">YEARLY</option><option value="CUSTOM">CUSTOM</option></select></div>
         <div><label>السعر</label><input id="planPrice" type="number" step="0.01" style="width:100%" /></div>
-        <div><label>العملة</label><input id="planCurrency" style="width:100%" value="USD" /></div>
+        <div><label>العملة (الكود)</label><input id="planCurrency" style="width:100%" value="YER" oninput="syncPlanCurrencyDefaults()" /></div>
+        <div><label>اسم العملة</label><input id="planCurrencyName" style="width:100%" value="ريال يمني" /></div>
+        <div><label>رمز العملة</label><input id="planCurrencySymbol" style="width:100%" value="ر.ي" /></div>
         <div><label>المدة (أيام)</label><input id="planDays" type="number" style="width:100%" value="30" /></div>
         <div><label>نسبة الخصم %</label><input id="planDiscount" type="number" style="width:100%" value="0" /></div>
         <div><label>فعالة؟</label><select id="planActive" style="width:100%"><option value="true">نعم</option><option value="false">لا</option></select></div>
@@ -286,7 +303,7 @@
 
   <script>
     let sb = null;
-    let snapshot = { users: [], plans: [], payments: [], admin_actions: [], trial_config: {} };
+    let snapshot = { users: [], worker_accounts: [], plans: [], payments: [], admin_actions: [], trial_config: {} };
 
     function fmtDate(d) {
       if (!d) return "—";
@@ -324,6 +341,7 @@
       document.getElementById("dashboard").classList.remove("hidden");
       renderStats();
       renderUsers();
+      renderWorkerAccounts();
       renderPlans();
       renderTrialCfg();
       renderPayments();
@@ -332,17 +350,74 @@
 
     function renderStats() {
       const u = snapshot.users || [];
+      const wa = snapshot.worker_accounts || [];
       const count = (s) => u.filter(x => x.account_status === s).length;
-      const paid = (snapshot.payments || []).filter(p => p.status === "PAID" || p.status === "APPROVED").reduce((a, b) => a + Number(b.amount || 0), 0);
+      const revByCur = snapshot.revenue_by_currency || {};
+      const revEntries = Object.entries(revByCur).map(([cur, amt]) => `${Number(amt || 0).toFixed(2)} ${cur}`);
+      const revText = revEntries.length ? revEntries.join(" • ") : "0.00 YER";
       const pendingRev = (snapshot.payments || []).filter(p => p.status === "PENDING_REVIEW" || p.status === "PENDING").length;
       document.getElementById("statsRow").innerHTML = `
-        <div class="stat-card"><div>إجمالي المستخدمين</div><div class="stat-val">${u.length}</div></div>
+        <div class="stat-card"><div>إجمالي المستخدمين المستقلين</div><div class="stat-val">${u.length}</div></div>
+        <div class="stat-card"><div>حسابات العمال التابعة</div><div class="stat-val" style="color:var(--emerald)">${wa.length}</div></div>
         <div class="stat-card"><div>تجريبي (TRIAL)</div><div class="stat-val" style="color:var(--blue)">${count("TRIAL")}</div></div>
         <div class="stat-card"><div>مشترك نشط (ACTIVE)</div><div class="stat-val" style="color:var(--emerald)">${count("ACTIVE")}</div></div>
         <div class="stat-card"><div>طلبات بانتظار المراجعة</div><div class="stat-val" style="color:var(--amber)">${pendingRev}</div></div>
         <div class="stat-card"><div>موقوف / محظور / منتهي</div><div class="stat-val" style="color:var(--red)">${count("EXPIRED") + count("SUSPENDED") + count("BLOCKED")}</div></div>
-        <div class="stat-card"><div>إجمالي المدفوعات المعتمدة</div><div class="stat-val" style="color:var(--emerald)">$${paid.toFixed(2)}</div></div>
+        <div class="stat-card"><div>إجمالي المدفوعات المعتمدة</div><div class="stat-val" style="color:var(--emerald); font-size:18px;">${revText}</div></div>
       `;
+    }
+
+    function escHtml(v) {
+      return String(v ?? "").replace(/[&<>"']/g, s => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[s]));
+    }
+
+    function renderWorkerAccounts() {
+      const q = (document.getElementById("workerSearch")?.value || "").toLowerCase().trim();
+      const list = (snapshot.worker_accounts || []).filter(w => {
+        if (!q) return true;
+        return JSON.stringify(w).toLowerCase().includes(q);
+      });
+      const container = document.getElementById("workersContainer");
+      if (!list.length) {
+        container.innerHTML = `<div style="color:var(--muted); padding:16px;">لا توجد حسابات عمال متزامنة مطابقة</div>`;
+        return;
+      }
+      container.innerHTML = list.map(w => {
+        const txs = w.transactions || [];
+        const shs = w.salary_histories || [];
+        const lvs = w.leaves || [];
+        const pts = w.piece_types || [];
+        const mode = (w.work_mode || "").toUpperCase() === "PIECE" ? "نظام بالقطعة" : "راتب شهري";
+        return `
+          <div style="background:var(--surface-alt); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:12px;">
+            <div class="row" style="justify-content:space-between;">
+              <div>
+                <b>اسم العامل: ${escHtml(w.employee_name || w.local_worker_key)}</b>
+                <div style="color:var(--muted); font-size:12px;">المستخدم المستقل (profile): ${escHtml(w.owner_display_name || "بدون اسم")} (${escHtml(w.owner_email || w.owner_phone || w.owner_local_user_id)})</div>
+              </div>
+              <div>
+                <span class="badge b-ACTIVE">العملة: ${escHtml(w.currency)}</span>
+                <span class="badge b-TRIAL">الراتب: ${Number(w.monthly_salary || 0).toFixed(2)} ${escHtml(w.currency)} (${mode})</span>
+              </div>
+            </div>
+            <div style="margin-top:8px; font-size:12px; color:var(--muted);">
+              العمليات: <b>${w.transactions_count ?? txs.length}</b> •
+              سجلات الرواتب: <b>${w.salary_histories_count ?? shs.length}</b> •
+              الإجازات: <b>${w.leaves_count ?? lvs.length}</b> •
+              أنواع القطع: <b>${w.piece_types_count ?? pts.length}</b>
+            </div>
+            <details style="margin-top:8px;">
+              <summary style="cursor:pointer; color:var(--emerald); font-weight:700; font-size:13px;">عرض العمليات وسجلات الرواتب والإجازات والقطع</summary>
+              <div style="margin-top:8px; font-size:12px; line-height:1.8;">
+                <div><b>العمليات (${w.transactions_count ?? txs.length}):</b> ${txs.length ? txs.slice(0, 15).map(t => `${escHtml(t.type)} (${Number(t.amount || 0).toFixed(2)} ${escHtml(w.currency)})`).join(" | ") : "لا توجد"}</div>
+                <div><b>سجلات الرواتب (${w.salary_histories_count ?? shs.length}):</b> ${shs.length ? shs.map(s => `${Number(s.monthly_salary || 0).toFixed(2)} ${escHtml(w.currency)} (${escHtml(s.note || "بدون ملاحظة")})`).join(" | ") : "لا توجد"}</div>
+                <div><b>الإجازات (${w.leaves_count ?? lvs.length}):</b> ${lvs.length ? lvs.map(l => `${escHtml(l.reason || "إجازة")} (${fmtDate(l.start_date)} -> ${l.end_date ? fmtDate(l.end_date) : "مستمرة"})`).join(" | ") : "لا توجد"}</div>
+                <div><b>أنواع القطع (${w.piece_types_count ?? pts.length}):</b> ${pts.length ? pts.map(p => `${escHtml(p.name)}: ${Number(p.unit_price || 0).toFixed(2)}`).join(" | ") : "لا توجد"}</div>
+              </div>
+            </details>
+          </div>
+        `;
+      }).join("");
     }
 
     function renderUsers() {
@@ -365,13 +440,37 @@
       `).join("");
     }
 
+    const CURRENCY_META = {
+      YER: { name: "ريال يمني", symbol: "ر.ي" },
+      SAR: { name: "ريال سعودي", symbol: "ر.س" },
+      USD: { name: "دولار أمريكي", symbol: "$" },
+      AED: { name: "درهم إماراتي", symbol: "د.إ" },
+      EGP: { name: "جنيه مصري", symbol: "ج.م" },
+      OMR: { name: "ريال عماني", symbol: "ر.ع" },
+      KWD: { name: "دينار كويتي", symbol: "د.ك" },
+      QAR: { name: "ريال قطري", symbol: "ر.ق" },
+      BHD: { name: "دينار بحريني", symbol: "د.ب" },
+      JOD: { name: "دينار أردني", symbol: "د.أ" },
+      IQD: { name: "دينار عراقي", symbol: "د.ع" },
+      EUR: { name: "يورو", symbol: "€" }
+    };
+
+    function syncPlanCurrencyDefaults() {
+      const code = (document.getElementById("planCurrency").value || "").trim().toUpperCase();
+      const meta = CURRENCY_META[code];
+      if (meta) {
+        document.getElementById("planCurrencyName").value = meta.name;
+        document.getElementById("planCurrencySymbol").value = meta.symbol;
+      }
+    }
+
     function renderPlans() {
       document.getElementById("plansTbody").innerHTML = (snapshot.plans || []).map(p => `
         <tr>
           <td><code>${p.code}</code></td>
           <td>${p.name}</td>
           <td>${p.billing_period}</td>
-          <td>${p.price} ${p.currency}</td>
+          <td>${Number(p.price).toFixed(2)} ${p.currency_symbol || p.currency} <small style="color:var(--muted)">(${p.currency_name || p.currency})</small></td>
           <td>${p.discount_percent || 0}%</td>
           <td>${p.duration_days}</td>
           <td>${p.is_active ? "فعالة" : "معطلة"}</td>
@@ -396,7 +495,7 @@
       document.getElementById("paymentsTbody").innerHTML = (snapshot.payments || []).map(p => `
         <tr>
           <td><b>${p.user_name || "بدون اسم"}</b><br><small style="color:var(--muted)">${p.user_phone || p.user_email || p.user_id}</small></td>
-          <td><b>${p.plan_name || p.billing_period || "اشتراك"}</b><br><span style="color:var(--emerald)">${p.amount} ${p.currency}</span> <small style="color:var(--muted)">(${p.provider})</small></td>
+          <td><b>${p.plan_name || p.billing_period || "اشتراك"}</b><br><span style="color:var(--emerald)">${Number(p.amount).toFixed(2)} ${p.currency_symbol || p.currency} (${p.currency_name || p.currency})</span> <small style="color:var(--muted)">(${p.provider})</small></td>
           <td>
             <div>رقم الحوالة: <b>${p.transfer_reference || "—"}</b></div>
             <small style="color:var(--muted)">${p.user_note || ""}</small>
@@ -468,13 +567,17 @@
     }
 
     function openPlanModal(p = null) {
+      const cur = p?.currency || "YER";
+      const meta = CURRENCY_META[cur] || { name: cur, symbol: cur };
       document.getElementById("planId").value = p?.id || "";
       document.getElementById("planCode").value = p?.code || "";
       document.getElementById("planName").value = p?.name || "";
       document.getElementById("planDesc").value = p?.description || "";
       document.getElementById("planPeriod").value = p?.billing_period || "MONTHLY";
-      document.getElementById("planPrice").value = p?.price ?? 4.99;
-      document.getElementById("planCurrency").value = p?.currency || "USD";
+      document.getElementById("planPrice").value = p?.price ?? 3000.00;
+      document.getElementById("planCurrency").value = cur;
+      document.getElementById("planCurrencyName").value = p?.currency_name || meta.name;
+      document.getElementById("planCurrencySymbol").value = p?.currency_symbol || meta.symbol;
       document.getElementById("planDays").value = p?.duration_days ?? 30;
       document.getElementById("planDiscount").value = p?.discount_percent ?? 0;
       document.getElementById("planActive").value = String(p?.is_active ?? true);
@@ -483,6 +586,8 @@
 
     async function savePlan() {
       const id = document.getElementById("planId").value || null;
+      const cur = document.getElementById("planCurrency").value.trim().toUpperCase();
+      const meta = CURRENCY_META[cur] || { name: cur, symbol: cur };
       const { error } = await sb.rpc("admin_manage_plan", {
         p_id: id,
         p_code: document.getElementById("planCode").value.trim(),
@@ -490,10 +595,12 @@
         p_description: document.getElementById("planDesc").value.trim(),
         p_billing_period: document.getElementById("planPeriod").value,
         p_price: parseFloat(document.getElementById("planPrice").value),
-        p_currency: document.getElementById("planCurrency").value.trim(),
+        p_currency: cur,
         p_duration_days: parseInt(document.getElementById("planDays").value, 10),
         p_discount_percent: parseFloat(document.getElementById("planDiscount").value || "0"),
-        p_is_active: document.getElementById("planActive").value === "true"
+        p_is_active: document.getElementById("planActive").value === "true",
+        p_currency_name: document.getElementById("planCurrencyName").value.trim() || meta.name,
+        p_currency_symbol: document.getElementById("planCurrencySymbol").value.trim() || meta.symbol
       });
       if (error) { alert(error.message); return; }
       document.getElementById("planModalBackdrop").style.display = "none";
@@ -554,7 +661,7 @@
     }
 
     function switchTab(id, btn) {
-      ["users", "plans", "trial", "payments", "audit"].forEach(t => document.getElementById("tab-" + t).classList.add("hidden"));
+      ["users", "workers", "plans", "trial", "payments", "audit"].forEach(t => document.getElementById("tab-" + t).classList.add("hidden"));
       document.getElementById("tab-" + id).classList.remove("hidden");
       document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");

@@ -69,11 +69,11 @@ Deno.serve(async (req: Request) => {
     const providerPaymentId: string = String(event.provider_payment_id ?? event.id ?? "");
     const status: string = String(event.status ?? "FAILED").toUpperCase();
     const paidAmount = Number(event.amount ?? 0);
-    const currency = String(event.currency ?? "USD");
+    const currency = String(event.currency ?? "").trim().toUpperCase();
     const failureReason: string | null = event.failure_reason ?? null;
 
-    if (!providerPaymentId) {
-      return new Response(JSON.stringify({ error: "provider_payment_id required" }), {
+    if (!providerPaymentId || !currency) {
+      return new Response(JSON.stringify({ error: "provider_payment_id and currency required" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

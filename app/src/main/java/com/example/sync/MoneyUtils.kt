@@ -70,6 +70,51 @@ object MoneyUtils {
         return cleaned in APPROVED_PLAN_CURRENCIES
     }
 
+    data class CurrencyMetadata(
+        val code: String,
+        val name: String,
+        val symbol: String,
+        val flag: String
+    )
+
+    val CURRENCY_CATALOG: Map<String, CurrencyMetadata> = linkedMapOf(
+        "YER" to CurrencyMetadata("YER", "ريال يمني", "ر.ي", "🇾🇪"),
+        "SAR" to CurrencyMetadata("SAR", "ريال سعودي", "ر.س", "🇸🇦"),
+        "USD" to CurrencyMetadata("USD", "دولار أمريكي", "$", "💵"),
+        "AED" to CurrencyMetadata("AED", "درهم إماراتي", "د.إ", "🇦🇪"),
+        "EGP" to CurrencyMetadata("EGP", "جنيه مصري", "ج.م", "🇪🇬"),
+        "OMR" to CurrencyMetadata("OMR", "ريال عماني", "ر.ع", "🇴🇲"),
+        "KWD" to CurrencyMetadata("KWD", "دينار كويتي", "د.ك", "🇰🇼"),
+        "QAR" to CurrencyMetadata("QAR", "ريال قطري", "ر.ق", "🇶🇦"),
+        "BHD" to CurrencyMetadata("BHD", "دينار بحريني", "د.ب", "🇧🇭"),
+        "JOD" to CurrencyMetadata("JOD", "دينار أردني", "د.أ", "🇯🇴"),
+        "IQD" to CurrencyMetadata("IQD", "دينار عراقي", "د.ع", "🇮🇶"),
+        "EUR" to CurrencyMetadata("EUR", "يورو", "€", "🇪🇺")
+    )
+
+    fun getCurrencyMetadata(
+        currency: String?,
+        explicitName: String? = null,
+        explicitSymbol: String? = null
+    ): CurrencyMetadata {
+        val code = normalizePlanCurrency(currency)
+        val base = CURRENCY_CATALOG[code] ?: CurrencyMetadata(code, code, code, "💱")
+        val resolvedName = explicitName?.trim().takeIf { !it.isNullOrBlank() } ?: base.name
+        val resolvedSymbol = explicitSymbol?.trim().takeIf { !it.isNullOrBlank() } ?: base.symbol
+        return base.copy(name = resolvedName, symbol = resolvedSymbol)
+    }
+
+    fun formatPlanDisplayPrice(
+        amount: Double,
+        currency: String = DEFAULT_CURRENCY_CODE,
+        currencyName: String = "",
+        currencySymbol: String = ""
+    ): String {
+        val meta = getCurrencyMetadata(currency, currencyName, currencySymbol)
+        val num = formatNumber2(amount)
+        return "$num ${meta.symbol} (${meta.name})"
+    }
+
     fun roundMoney2(value: Double): Double {
         if (!value.isFinite()) return 0.0
         return BigDecimal.valueOf(value)

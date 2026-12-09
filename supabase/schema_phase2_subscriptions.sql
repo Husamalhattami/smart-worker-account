@@ -74,6 +74,43 @@ ON CONFLICT (id) DO NOTHING;
 -- 3. Subscription Plans, Subscriptions, Payments & Admin Audit Log
 -- ----------------------------------------------------------------------------
 
+CREATE OR REPLACE FUNCTION public.resolve_currency_metadata(
+    p_code text,
+    p_name text DEFAULT NULL,
+    p_symbol text DEFAULT NULL
+)
+RETURNS TABLE(currency_code text, currency_name text, currency_symbol text)
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_code text := COALESCE(NULLIF(upper(trim(p_code)), ''), 'YER');
+    v_default_name text;
+    v_default_symbol text;
+BEGIN
+    CASE v_code
+        WHEN 'YER' THEN v_default_name := 'ريال يمني'; v_default_symbol := 'ر.ي';
+        WHEN 'SAR' THEN v_default_name := 'ريال سعودي'; v_default_symbol := 'ر.س';
+        WHEN 'USD' THEN v_default_name := 'دولار أمريكي'; v_default_symbol := '$';
+        WHEN 'AED' THEN v_default_name := 'درهم إماراتي'; v_default_symbol := 'د.إ';
+        WHEN 'EGP' THEN v_default_name := 'جنيه مصري'; v_default_symbol := 'ج.م';
+        WHEN 'OMR' THEN v_default_name := 'ريال عماني'; v_default_symbol := 'ر.ع';
+        WHEN 'KWD' THEN v_default_name := 'دينار كويتي'; v_default_symbol := 'د.ك';
+        WHEN 'QAR' THEN v_default_name := 'ريال قطري'; v_default_symbol := 'ر.ق';
+        WHEN 'BHD' THEN v_default_name := 'دينار بحريني'; v_default_symbol := 'د.ب';
+        WHEN 'JOD' THEN v_default_name := 'دينار أردني'; v_default_symbol := 'د.أ';
+        WHEN 'IQD' THEN v_default_name := 'دينار عراقي'; v_default_symbol := 'د.ع';
+        WHEN 'EUR' THEN v_default_name := 'يورو'; v_default_symbol := '€';
+        ELSE v_default_name := v_code; v_default_symbol := v_code;
+    END CASE;
+
+    RETURN QUERY SELECT
+        v_code,
+        COALESCE(NULLIF(trim(p_name), ''), v_default_name),
+        COALESCE(NULLIF(trim(p_symbol), ''), v_default_symbol);
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS public.subscription_plans (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     code text UNIQUE NOT NULL,
@@ -82,6 +119,8 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
     billing_period text NOT NULL CHECK (billing_period IN ('MONTHLY', 'YEARLY', 'CUSTOM')),
     price numeric(12, 2) NOT NULL CHECK (price >= 0),
     currency text NOT NULL DEFAULT 'YER',
+    currency_name text NOT NULL DEFAULT 'ريال يمني',
+    currency_symbol text NOT NULL DEFAULT 'ر.ي',
     duration_days integer NOT NULL CHECK (duration_days > 0),
     discount_percent numeric(5, 2) NOT NULL DEFAULT 0 CHECK (discount_percent >= 0 AND discount_percent <= 100),
     is_active boolean NOT NULL DEFAULT true,
@@ -91,20 +130,33 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
 );
 
 ALTER TABLE public.subscription_plans ALTER COLUMN currency SET DEFAULT 'YER';
+ALTER TABLE public.subscription_plans
+    ADD COLUMN IF NOT EXISTS currency_name text NOT NULL DEFAULT 'ريال يمني',
+    ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي';
 
-INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, duration_days, discount_percent, sort_order)
+INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, currency_name, currency_symbol, duration_days, discount_percent, sort_order)
 VALUES
-    ('monthly_pro', 'الاشتراك الشهري', 'مزامنة سحابية غير محدودة، نسخ احتياطي آمن، وتقارير PDF كاملة', 'MONTHLY', 3000.00, 'YER', 30, 0, 1),
-    ('yearly_pro', 'الاشتراك السنوي (وفر 33%)', 'جميع المزايا لمدة سنة كاملة مع أولوية الدعم والنسخ الاحتياطي', 'YEARLY', 24000.00, 'YER', 365, 33, 2)
+    ('monthly_pro', 'الاشتراك الشهري', 'مزامنة سحابية غير محدودة، نسخ احتياطي آمن، وتقارير PDF كاملة', 'MONTHLY', 3000.00, 'YER', 'ريال يمني', 'ر.ي', 30, 0, 1),
+    ('yearly_pro', 'الاشتراك السنوي (وفر 33%)', 'جميع المزايا لمدة سنة كاملة مع أولوية الدعم والنسخ الاحتياطي', 'YEARLY', 24000.00, 'YER', 'ريال يمني', 'ر.ي', 365, 33, 2)
 ON CONFLICT (code) DO NOTHING;
+
+-- Backfill currency display metadata on existing plans without altering admin-configured prices or non-placeholder currencies
+UPDATE public.subscription_plans sp
+SET currency = meta.currency_code,
+    currency_name = CASE WHEN sp.currency <> 'YER' AND sp.currency_name = 'ريال يمني' THEN meta.currency_name ELSE COALESCE(NULLIF(trim(sp.currency_name), ''), meta.currency_name) END,
+    currency_symbol = CASE WHEN sp.currency <> 'YER' AND sp.currency_symbol = 'ر.ي' THEN meta.currency_symbol ELSE COALESCE(NULLIF(trim(sp.currency_symbol), ''), meta.currency_symbol) END
+FROM public.resolve_currency_metadata(sp.currency, NULL, NULL) meta
+WHERE length(trim(COALESCE(sp.currency_name, ''))) = 0
+   OR length(trim(COALESCE(sp.currency_symbol, ''))) = 0
+   OR (sp.currency <> 'YER' AND sp.currency_name = 'ريال يمني');
 
 -- Migrate legacy placeholder USD default prices (4.99 / 39.99) to YER cleanly
 UPDATE public.subscription_plans
-SET price = 3000.00, currency = 'YER', updated_at = now()
+SET price = 3000.00, currency = 'YER', currency_name = 'ريال يمني', currency_symbol = 'ر.ي', updated_at = now()
 WHERE code = 'monthly_pro' AND currency = 'USD' AND price = 4.99;
 
 UPDATE public.subscription_plans
-SET price = 24000.00, currency = 'YER', updated_at = now()
+SET price = 24000.00, currency = 'YER', currency_name = 'ريال يمني', currency_symbol = 'ر.ي', updated_at = now()
 WHERE code = 'yearly_pro' AND currency = 'USD' AND price = 39.99;
 
 CREATE TABLE IF NOT EXISTS public.subscriptions (
@@ -132,6 +184,8 @@ CREATE TABLE IF NOT EXISTS public.payments (
     billing_period text NOT NULL DEFAULT 'MONTHLY',
     amount numeric(12, 2) NOT NULL CHECK (amount >= 0),
     currency text NOT NULL DEFAULT 'YER',
+    currency_name text NOT NULL DEFAULT 'ريال يمني',
+    currency_symbol text NOT NULL DEFAULT 'ر.ي',
     status text NOT NULL CHECK (status IN ('PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED')),
     provider text NOT NULL DEFAULT 'MANUAL_TRANSFER',
     provider_payment_id text UNIQUE,
@@ -154,6 +208,8 @@ ALTER TABLE public.payments
     ADD COLUMN IF NOT EXISTS client_uuid uuid UNIQUE,
     ADD COLUMN IF NOT EXISTS plan_name text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS billing_period text NOT NULL DEFAULT 'MONTHLY',
+    ADD COLUMN IF NOT EXISTS currency_name text NOT NULL DEFAULT 'ريال يمني',
+    ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي',
     ADD COLUMN IF NOT EXISTS transfer_reference text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS user_note text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS admin_rejection_reason text NOT NULL DEFAULT '',
@@ -162,6 +218,34 @@ ALTER TABLE public.payments
 ALTER TABLE public.payments
     ADD CONSTRAINT payments_status_check
     CHECK (status IN ('PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED'));
+
+UPDATE public.payments py
+SET currency = meta.currency_code,
+    currency_name = CASE WHEN py.currency <> 'YER' AND py.currency_name = 'ريال يمني' THEN meta.currency_name ELSE COALESCE(NULLIF(trim(py.currency_name), ''), meta.currency_name) END,
+    currency_symbol = CASE WHEN py.currency <> 'YER' AND py.currency_symbol = 'ر.ي' THEN meta.currency_symbol ELSE COALESCE(NULLIF(trim(py.currency_symbol), ''), meta.currency_symbol) END
+FROM public.resolve_currency_metadata(py.currency, NULL, NULL) meta
+WHERE length(trim(COALESCE(py.currency_name, ''))) = 0
+   OR length(trim(COALESCE(py.currency_symbol, ''))) = 0
+   OR (py.currency <> 'YER' AND py.currency_name = 'ريال يمني');
+
+CREATE TABLE IF NOT EXISTS public.worker_currencies (
+    client_uuid uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    local_worker_key text NOT NULL DEFAULT '',
+    local_currency_id text NOT NULL,
+    name text NOT NULL DEFAULT '',
+    symbol text NOT NULL DEFAULT '',
+    flag text NOT NULL DEFAULT '💱',
+    is_custom boolean NOT NULL DEFAULT false,
+    is_deleted boolean NOT NULL DEFAULT false,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_worker_currency_per_user UNIQUE (user_id, local_currency_id)
+);
+
+ALTER TABLE public.worker_currencies
+    ADD COLUMN IF NOT EXISTS local_worker_key text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS idx_worker_currencies_user ON public.worker_currencies(user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS public.admin_actions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -227,6 +311,7 @@ ALTER TABLE public.subscription_plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admin_actions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.worker_currencies ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS trial_config_read_all ON public.trial_config;
 CREATE POLICY trial_config_read_all ON public.trial_config
@@ -252,6 +337,12 @@ DROP POLICY IF EXISTS admin_actions_select_admin ON public.admin_actions;
 CREATE POLICY admin_actions_select_admin ON public.admin_actions
     FOR SELECT TO authenticated
     USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.auth_user_id = auth.uid() AND p.is_admin = true));
+
+DROP POLICY IF EXISTS worker_currencies_rw_own ON public.worker_currencies;
+CREATE POLICY worker_currencies_rw_own ON public.worker_currencies
+    FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND p.auth_user_id = auth.uid()))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND p.auth_user_id = auth.uid()));
 
 -- ----------------------------------------------------------------------------
 -- 5. Server-Authoritative Status Evaluation Helper
@@ -356,6 +447,8 @@ BEGIN
         'billing_period', sp.billing_period,
         'price', sp.price,
         'currency', sp.currency,
+        'currency_name', COALESCE(NULLIF(trim(sp.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
+        'currency_symbol', COALESCE(NULLIF(trim(sp.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
         'duration_days', sp.duration_days,
         'discount_percent', sp.discount_percent
     ) ORDER BY sp.sort_order ASC, sp.price ASC), '[]'::jsonb)
@@ -370,6 +463,8 @@ BEGIN
         'billing_period', py.billing_period,
         'amount', py.amount,
         'currency', py.currency,
+        'currency_name', COALESCE(NULLIF(trim(py.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
+        'currency_symbol', COALESCE(NULLIF(trim(py.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
         'status', py.status,
         'provider', py.provider,
         'transfer_reference', py.transfer_reference,
@@ -877,6 +972,32 @@ BEGIN
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = now();
 
+                    WHEN 'CURRENCY' THEN
+                        v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
+                        INSERT INTO public.worker_currencies (
+                            client_uuid, user_id, local_worker_key, local_currency_id, name, symbol, flag, is_custom, is_deleted, updated_at
+                        )
+                        VALUES (
+                            v_client_uuid,
+                            v_profile.id,
+                            COALESCE(NULLIF(trim(v_payload->>'local_worker_key'), ''), NULLIF(trim(v_local_key), ''), 'default'),
+                            COALESCE(NULLIF(trim(v_payload->>'local_currency_id'), ''), NULLIF(trim(v_payload->>'local_id'), ''), v_local_key),
+                            COALESCE(v_payload->>'name', ''),
+                            COALESCE(v_payload->>'symbol', ''),
+                            COALESCE(NULLIF(v_payload->>'flag', ''), '💱'),
+                            COALESCE((v_payload->>'is_custom')::boolean, false),
+                            (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
+                            now()
+                        )
+                        ON CONFLICT (user_id, local_currency_id) DO UPDATE
+                        SET local_worker_key = COALESCE(NULLIF(trim(EXCLUDED.local_worker_key), ''), public.worker_currencies.local_worker_key),
+                            name = EXCLUDED.name,
+                            symbol = EXCLUDED.symbol,
+                            flag = EXCLUDED.flag,
+                            is_custom = EXCLUDED.is_custom,
+                            is_deleted = EXCLUDED.is_deleted,
+                            updated_at = now();
+
                     WHEN 'PAYMENT_REQUEST' THEN
                         v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
                         SELECT * INTO v_pay_plan
@@ -897,7 +1018,8 @@ BEGIN
                         v_pay_amount := ROUND(v_pay_plan.price * (1.0 - (v_pay_plan.discount_percent / 100.0)), 2);
                         INSERT INTO public.payments (
                             client_uuid, user_id, plan_id, plan_name, billing_period, amount, currency,
-                            status, provider, provider_payment_id, transfer_reference, user_note, created_at
+                            currency_name, currency_symbol, status, provider, provider_payment_id,
+                            transfer_reference, user_note, created_at
                         )
                         VALUES (
                             v_client_uuid,
@@ -907,6 +1029,8 @@ BEGIN
                             v_pay_plan.billing_period,
                             v_pay_amount,
                             COALESCE(NULLIF(upper(trim(v_pay_plan.currency)), ''), 'YER'),
+                            COALESCE(NULLIF(trim(v_pay_plan.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(v_pay_plan.currency, NULL, NULL))),
+                            COALESCE(NULLIF(trim(v_pay_plan.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(v_pay_plan.currency, NULL, NULL))),
                             'PENDING_REVIEW',
                             'MANUAL_TRANSFER',
                             'manual_' || v_client_uuid::text,
@@ -994,6 +1118,10 @@ BEGIN
         'piece_types', COALESCE((
             SELECT jsonb_agg(to_jsonb(pt) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM pt.updated_at) * 1000)::bigint) ORDER BY pt.updated_at DESC)
             FROM public.worker_piece_types pt WHERE pt.user_id = v_profile.id
+        ), '[]'::jsonb),
+        'currencies', COALESCE((
+            SELECT jsonb_agg(to_jsonb(wc) || jsonb_build_object('updated_at_ms', (EXTRACT(EPOCH FROM wc.updated_at) * 1000)::bigint) ORDER BY wc.updated_at DESC)
+            FROM public.worker_currencies wc WHERE wc.user_id = v_profile.id
         ), '[]'::jsonb)
     );
 END;
@@ -1037,10 +1165,15 @@ BEGIN
 
     -- Create strictly PENDING payment; NEVER activate subscription here!
     INSERT INTO public.payments (
-        user_id, plan_id, amount, currency, status, provider, provider_payment_id
+        user_id, plan_id, plan_name, billing_period, amount, currency, currency_name, currency_symbol,
+        status, provider, provider_payment_id
     )
     VALUES (
-        v_profile.id, v_plan.id, v_final_amount, v_plan.currency, 'PENDING', p_provider,
+        v_profile.id, v_plan.id, v_plan.name, v_plan.billing_period, v_final_amount,
+        v_plan.currency,
+        COALESCE(NULLIF(trim(v_plan.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(v_plan.currency, NULL, NULL))),
+        COALESCE(NULLIF(trim(v_plan.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(v_plan.currency, NULL, NULL))),
+        'PENDING', p_provider,
         'pending_' || gen_random_uuid()::text
     )
     RETURNING * INTO v_payment;
@@ -1051,6 +1184,8 @@ BEGIN
         'plan_name', v_plan.name,
         'amount', v_payment.amount,
         'currency', v_payment.currency,
+        'currency_name', v_payment.currency_name,
+        'currency_symbol', v_payment.currency_symbol,
         'status', v_payment.status,
         'provider', v_payment.provider
     );
@@ -1295,6 +1430,8 @@ BEGIN
                         'billing_period', py.billing_period,
                         'amount', py.amount,
                         'currency', py.currency,
+                        'currency_name', COALESCE(NULLIF(trim(py.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
+                        'currency_symbol', COALESCE(NULLIF(trim(py.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
                         'status', py.status,
                         'provider', py.provider,
                         'transfer_reference', py.transfer_reference,
@@ -1342,7 +1479,148 @@ BEGIN
                 LIMIT v_act_limit OFFSET v_act_offset
             ) sub
         ), '[]'::jsonb),
-        'actions_total', (SELECT COUNT(*)::integer FROM public.admin_actions)
+        'actions_total', (SELECT COUNT(*)::integer FROM public.admin_actions),
+        'worker_accounts', COALESCE((
+            SELECT jsonb_agg(
+                jsonb_build_object(
+                    'id', w.id,
+                    'user_id', w.user_id,
+                    'owner_display_name', COALESCE(p.display_name, ''),
+                    'owner_email', COALESCE(p.email, ''),
+                    'owner_phone', COALESCE(p.phone, ''),
+                    'owner_local_user_id', p.local_user_id,
+                    'local_worker_key', w.local_worker_key,
+                    'employee_name', w.employee_name,
+                    'work_mode', w.work_mode,
+                    'monthly_salary', w.monthly_salary,
+                    'currency', w.currency,
+                    'standard_spending_amount', w.standard_spending_amount,
+                    'opening_balance', w.opening_balance,
+                    'is_work_paused', w.is_work_paused,
+                    'is_deleted', w.is_deleted,
+                    'updated_at', w.updated_at,
+                    'transactions_count', (
+                        SELECT COUNT(*)::integer
+                        FROM public.worker_transactions t
+                        WHERE t.user_id = w.user_id
+                          AND COALESCE(t.is_deleted, false) = false
+                          AND (
+                              t.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(t.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ),
+                    'transactions', COALESCE((
+                        SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'client_uuid', t.client_uuid,
+                                'type', t.type,
+                                'amount', t.amount,
+                                'tx_timestamp', t.tx_timestamp,
+                                'voice_text', COALESCE(t.voice_text, ''),
+                                'piece_name', COALESCE(t.piece_name, ''),
+                                'piece_quantity', t.piece_quantity,
+                                'piece_unit_price', t.piece_unit_price
+                            ) ORDER BY t.tx_timestamp DESC
+                        )
+                        FROM (
+                            SELECT t0.*
+                            FROM public.worker_transactions t0
+                            WHERE t0.user_id = w.user_id
+                              AND COALESCE(t0.is_deleted, false) = false
+                              AND (
+                                  t0.local_worker_key = w.local_worker_key
+                                  OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(t0.local_worker_key), ''), 'default') = 'default')
+                              )
+                            ORDER BY t0.tx_timestamp DESC
+                            LIMIT 100
+                        ) t
+                    ), '[]'::jsonb),
+                    'salary_histories_count', (
+                        SELECT COUNT(*)::integer
+                        FROM public.worker_salary_histories sh
+                        WHERE sh.user_id = w.user_id
+                          AND COALESCE(sh.is_deleted, false) = false
+                          AND (
+                              sh.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(sh.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ),
+                    'salary_histories', COALESCE((
+                        SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'client_uuid', sh.client_uuid,
+                                'monthly_salary', sh.monthly_salary,
+                                'daily_rate', sh.daily_rate,
+                                'effective_start_date', sh.effective_start_date,
+                                'note', COALESCE(sh.note, '')
+                            ) ORDER BY sh.effective_start_date DESC
+                        )
+                        FROM public.worker_salary_histories sh
+                        WHERE sh.user_id = w.user_id
+                          AND COALESCE(sh.is_deleted, false) = false
+                          AND (
+                              sh.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(sh.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ), '[]'::jsonb),
+                    'leaves_count', (
+                        SELECT COUNT(*)::integer
+                        FROM public.worker_leaves lv
+                        WHERE lv.user_id = w.user_id
+                          AND COALESCE(lv.is_deleted, false) = false
+                          AND (
+                              lv.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(lv.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ),
+                    'leaves', COALESCE((
+                        SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'client_uuid', lv.client_uuid,
+                                'start_date', lv.start_date,
+                                'end_date', lv.end_date,
+                                'reason', COALESCE(lv.reason, '')
+                            ) ORDER BY lv.start_date DESC
+                        )
+                        FROM public.worker_leaves lv
+                        WHERE lv.user_id = w.user_id
+                          AND COALESCE(lv.is_deleted, false) = false
+                          AND (
+                              lv.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(lv.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ), '[]'::jsonb),
+                    'piece_types_count', (
+                        SELECT COUNT(*)::integer
+                        FROM public.worker_piece_types pt
+                        WHERE pt.user_id = w.user_id
+                          AND COALESCE(pt.is_deleted, false) = false
+                          AND (
+                              pt.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(pt.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ),
+                    'piece_types', COALESCE((
+                        SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'client_uuid', pt.client_uuid,
+                                'name', pt.name,
+                                'unit_price', pt.unit_price
+                            ) ORDER BY pt.created_at DESC
+                        )
+                        FROM public.worker_piece_types pt
+                        WHERE pt.user_id = w.user_id
+                          AND COALESCE(pt.is_deleted, false) = false
+                          AND (
+                              pt.local_worker_key = w.local_worker_key
+                              OR (COALESCE(NULLIF(trim(w.local_worker_key), ''), 'default') = 'default' AND COALESCE(NULLIF(trim(pt.local_worker_key), ''), 'default') = 'default')
+                          )
+                    ), '[]'::jsonb)
+                ) ORDER BY w.updated_at DESC
+            )
+            FROM public.worker_accounts w
+            JOIN public.profiles p ON p.id = w.user_id
+        ), '[]'::jsonb)
     );
 END;
 $$;
@@ -1477,6 +1755,8 @@ BEGIN
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean);
+
 CREATE OR REPLACE FUNCTION public.admin_manage_plan(
     p_id uuid,
     p_code text,
@@ -1487,7 +1767,9 @@ CREATE OR REPLACE FUNCTION public.admin_manage_plan(
     p_currency text,
     p_duration_days integer,
     p_discount_percent numeric,
-    p_is_active boolean
+    p_is_active boolean,
+    p_currency_name text DEFAULT NULL,
+    p_currency_symbol text DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1499,6 +1781,7 @@ DECLARE
     v_plan_id uuid;
     v_clean_currency text := COALESCE(NULLIF(upper(trim(p_currency)), ''), 'YER');
     v_clean_price numeric(12, 2) := ROUND(COALESCE(p_price, 0), 2);
+    v_meta record;
 BEGIN
     IF v_clean_currency NOT IN ('YER', 'SAR', 'USD', 'AED', 'EGP', 'OMR', 'KWD', 'QAR', 'BHD', 'JOD', 'IQD', 'EUR') THEN
         RAISE EXCEPTION 'Unsupported currency code: %', v_clean_currency;
@@ -1507,13 +1790,17 @@ BEGIN
         RAISE EXCEPTION 'Plan price cannot be negative';
     END IF;
 
+    SELECT * INTO v_meta FROM public.resolve_currency_metadata(v_clean_currency, p_currency_name, p_currency_symbol);
+
     IF p_id IS NOT NULL THEN
         UPDATE public.subscription_plans
         SET name = trim(p_name),
             description = trim(COALESCE(p_description, '')),
             billing_period = upper(trim(p_billing_period)),
             price = v_clean_price,
-            currency = v_clean_currency,
+            currency = v_meta.currency_code,
+            currency_name = v_meta.currency_name,
+            currency_symbol = v_meta.currency_symbol,
             duration_days = p_duration_days,
             discount_percent = COALESCE(p_discount_percent, 0),
             is_active = p_is_active,
@@ -1521,14 +1808,23 @@ BEGIN
         WHERE id = p_id
         RETURNING id INTO v_plan_id;
     ELSE
-        INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, duration_days, discount_percent, is_active)
-        VALUES (trim(p_code), trim(p_name), trim(COALESCE(p_description, '')), upper(trim(p_billing_period)), v_clean_price, v_clean_currency, p_duration_days, COALESCE(p_discount_percent, 0), p_is_active)
+        INSERT INTO public.subscription_plans (
+            code, name, description, billing_period, price, currency, currency_name, currency_symbol,
+            duration_days, discount_percent, is_active
+        )
+        VALUES (
+            trim(p_code), trim(p_name), trim(COALESCE(p_description, '')), upper(trim(p_billing_period)),
+            v_clean_price, v_meta.currency_code, v_meta.currency_name, v_meta.currency_symbol,
+            p_duration_days, COALESCE(p_discount_percent, 0), p_is_active
+        )
         ON CONFLICT (code) DO UPDATE
         SET name = EXCLUDED.name,
             description = EXCLUDED.description,
             billing_period = EXCLUDED.billing_period,
             price = EXCLUDED.price,
             currency = EXCLUDED.currency,
+            currency_name = EXCLUDED.currency_name,
+            currency_symbol = EXCLUDED.currency_symbol,
             duration_days = EXCLUDED.duration_days,
             discount_percent = EXCLUDED.discount_percent,
             is_active = EXCLUDED.is_active,
@@ -1537,9 +1833,27 @@ BEGIN
     END IF;
 
     INSERT INTO public.admin_actions (admin_id, user_id, action_type, new_value, reason)
-    VALUES (v_admin_uid, NULL, 'MANAGE_PLAN', jsonb_build_object('plan_id', v_plan_id, 'name', p_name, 'price', v_clean_price, 'currency', v_clean_currency), 'تحديث باقات الاشتراك');
+    VALUES (
+        v_admin_uid, NULL, 'MANAGE_PLAN',
+        jsonb_build_object(
+            'plan_id', v_plan_id,
+            'name', p_name,
+            'price', v_clean_price,
+            'currency', v_meta.currency_code,
+            'currency_name', v_meta.currency_name,
+            'currency_symbol', v_meta.currency_symbol
+        ),
+        'تحديث باقات الاشتراك'
+    );
 
-    RETURN jsonb_build_object('success', true, 'plan_id', v_plan_id, 'currency', v_clean_currency, 'price', v_clean_price);
+    RETURN jsonb_build_object(
+        'success', true,
+        'plan_id', v_plan_id,
+        'currency', v_meta.currency_code,
+        'currency_name', v_meta.currency_name,
+        'currency_symbol', v_meta.currency_symbol,
+        'price', v_clean_price
+    );
 END;
 $$;
 
@@ -1593,7 +1907,7 @@ BEGIN
     -- Strictly creates PENDING_REVIEW; NEVER activates subscription until admin reviews!
     INSERT INTO public.payments (
         client_uuid, user_id, plan_id, plan_name, billing_period, amount, currency,
-        status, provider, provider_payment_id, transfer_reference, user_note
+        currency_name, currency_symbol, status, provider, provider_payment_id, transfer_reference, user_note
     )
     VALUES (
         p_client_uuid,
@@ -1603,6 +1917,8 @@ BEGIN
         v_plan.billing_period,
         v_final_amount,
         COALESCE(NULLIF(upper(trim(v_plan.currency)), ''), 'YER'),
+        COALESCE(NULLIF(trim(v_plan.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(v_plan.currency, NULL, NULL))),
+        COALESCE(NULLIF(trim(v_plan.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(v_plan.currency, NULL, NULL))),
         'PENDING_REVIEW',
         'MANUAL_TRANSFER',
         'manual_' || p_client_uuid::text,
@@ -1619,7 +1935,9 @@ BEGIN
         'client_uuid', v_payment.client_uuid,
         'status', v_payment.status,
         'amount', v_payment.amount,
-        'currency', v_payment.currency
+        'currency', v_payment.currency,
+        'currency_name', v_payment.currency_name,
+        'currency_symbol', v_payment.currency_symbol
     );
 END;
 $$;
@@ -1809,5 +2127,5 @@ GRANT EXECUTE ON FUNCTION public.admin_review_payment(uuid, text, integer, times
 GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_user_access(uuid, text, timestamptz, integer, integer, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_manual_activate_subscription(uuid, uuid, integer, text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_trial_config(text, integer, integer, text, integer, text, text, text) TO authenticated;

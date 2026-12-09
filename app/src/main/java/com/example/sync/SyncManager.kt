@@ -296,6 +296,18 @@ object SyncManager {
                         eventId = UUID.nameUUIDFromBytes("backfill_pt:${pt.clientUuid}".toByteArray()).toString()
                     )
                 }
+                workerDb.currencyDao().getAllCurrenciesDirect()
+                    .filter { it.isCustom || (settings != null && it.name == settings.currency) }
+                    .forEach { cur ->
+                        enqueueInternal(
+                            dao = dao,
+                            entityType = "CURRENCY",
+                            operation = "UPSERT",
+                            localKey = normalizedKey,
+                            payload = currencyPayload(normalizedKey, cur, isDeleted = false),
+                            eventId = UUID.nameUUIDFromBytes("backfill_currency:$normalizedKey:${cur.id}".toByteArray()).toString()
+                        )
+                    }
             }
             dao.upsertAccount(account.copy(initialBackfillDone = true))
         } catch (e: Exception) {
@@ -696,12 +708,14 @@ object SyncManager {
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = ""
     ): AdminActionResult<AdminDashboardSnapshot> {
         val (session, guardErr) = requireAdminOnlineSession(context)
         if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
         val res = transport.adminManagePlan(
-            context, session, id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive
+            context, session, id, code, name, description, billingPeriod, price, currency, durationDays, discountPercent, isActive, currencyName, currencySymbol
         )
         if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
         return adminLoadDashboardSnapshot(context)
@@ -756,28 +770,77 @@ object SyncManager {
         if (res !is TransportCallResult.Success || !res.data.found) return 0
         val cloud = res.data
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
-        val registered = prefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-        var count = 0
+        val registered = prefs.getStringSet("registered_users", emptySet())
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.toMutableSet() ?: mutableSetOf()
+        val recoveredKeys = linkedSetOf<String>()
+        val deletedKeys = mutableSetOf<String>()
+        val defaultAliasTargets = linkedMapOf<String, String>()
+
+        fun normalizeWorkerKey(rawKey: String, employeeName: String = ""): String {
+            val trimmedKey = rawKey.trim()
+            val trimmedName = employeeName.trim()
+            return when {
+                trimmedKey.equals("default", ignoreCase = true) && trimmedName.isNotBlank() -> trimmedName
+                trimmedKey.isNotBlank() -> trimmedKey
+                else -> trimmedName
+            }
+        }
+
+        suspend fun ensureCurrenciesSeeded(workerDb: AppDatabase, preferredCurrencyName: String? = null) {
+            val curDao = workerDb.currencyDao()
+            if (curDao.getCurrencyCount() == 0) {
+                curDao.insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
+            }
+            val targetName = preferredCurrencyName?.trim().orEmpty()
+            if (targetName.isNotBlank()) {
+                val existing = curDao.getAllCurrenciesDirect()
+                if (existing.none { it.name.equals(targetName, ignoreCase = true) || it.id.equals(targetName, ignoreCase = true) }) {
+                    val code = MoneyUtils.normalizePlanCurrency(targetName, "")
+                    val meta = if (code.isNotBlank()) MoneyUtils.getCurrencyMetadata(code) else null
+                    curDao.insertCurrency(
+                        CurrencyItem(
+                            id = meta?.code ?: "CLOUD_${targetName.hashCode()}",
+                            name = targetName,
+                            symbol = meta?.symbol ?: targetName,
+                            flag = meta?.flag ?: "💱",
+                            isCustom = meta == null
+                        )
+                    )
+                }
+            }
+        }
 
         cloud.workers.forEach { w ->
-            val key = w.optString("local_worker_key").ifBlank { w.optString("employee_name") }.trim()
+            val rawKey = w.optString("local_worker_key").trim()
+            val rawEmpName = w.optString("employee_name").trim()
+            val key = normalizeWorkerKey(rawKey, rawEmpName)
             if (key.isBlank()) return@forEach
+            if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
+                defaultAliasTargets[rawKey.lowercase()] = key
+                defaultAliasTargets["default"] = key
+                defaultAliasTargets[""] = key
+            }
             val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
             val isWorkerDeleted = w.optBoolean("is_deleted", false)
             if (isWorkerDeleted) {
                 registered.remove(key)
+                deletedKeys.add(key)
                 return@forEach
             }
             val workerDb = AppDatabase.getDatabaseForUser(context, key)
             val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
+            val workerCurrency = w.optString("currency", existingSettings?.currency ?: "ريال يمني")
+                .ifBlank { "ريال يمني" }
             if (existingSettings == null || existingSettings.employeeName.isBlank() || serverUpdatedMs >= existingSettings.updatedAt) {
                 workerDb.salaryDao().insertOrUpdateSalarySettings(
                     SalarySettings(
                         id = 1,
-                        employeeName = w.optString("employee_name", key),
+                        employeeName = rawEmpName.ifBlank { key },
                         workMode = w.optString("work_mode", existingSettings?.workMode ?: "MONTHLY"),
                         monthlySalary = w.optDouble("monthly_salary", existingSettings?.monthlySalary ?: 0.0),
-                        currency = w.optString("currency", existingSettings?.currency ?: "ريال يمني"),
+                        currency = workerCurrency,
                         standardSpendingAmount = w.optDouble("standard_spending_amount", existingSettings?.standardSpendingAmount ?: 0.0),
                         openingBalance = w.optDouble("opening_balance", existingSettings?.openingBalance ?: 0.0),
                         startWorkDate = w.optLong("start_work_date", existingSettings?.startWorkDate ?: System.currentTimeMillis()),
@@ -789,15 +852,81 @@ object SyncManager {
                     )
                 )
             }
-            workerDb.currencyDao().insertCurrency(CurrencyItem("YER", "ريال يمني", "ر.ي", "🇾🇪"))
+            ensureCurrenciesSeeded(workerDb, workerCurrency)
             registered.add(key)
-            count++
+            recoveredKeys.add(key)
+        }
+
+        fun resolveCanonicalChildKey(rawKey: String): String {
+            val trimmed = rawKey.trim()
+            if (trimmed.isBlank() || trimmed.equals("default", ignoreCase = true)) {
+                defaultAliasTargets[trimmed.lowercase()]?.let { return it }
+                defaultAliasTargets["default"]?.let { return it }
+                if (recoveredKeys.size == 1) return recoveredKeys.first()
+            }
+            return trimmed
+        }
+
+        suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
+            val key = resolveCanonicalChildKey(rawKey)
+            if (key.isBlank() || deletedKeys.contains(key)) return null
+            val db = AppDatabase.getDatabaseForUser(context, key)
+            if (!recoveredKeys.contains(key)) {
+                val existingSettings = db.salaryDao().getSalarySettingsDirect()
+                if (existingSettings == null || existingSettings.employeeName.isBlank()) {
+                    db.salaryDao().insertOrUpdateSalarySettings(
+                        SalarySettings(
+                            id = 1,
+                            employeeName = key,
+                            updatedAt = existingSettings?.updatedAt ?: System.currentTimeMillis(),
+                            syncState = "SYNCED"
+                        )
+                    )
+                }
+                ensureCurrenciesSeeded(db, existingSettings?.currency)
+                registered.add(key)
+                recoveredKeys.add(key)
+            }
+            return db
+        }
+
+        // Restore custom & worker currencies across matched worker(s)
+        cloud.currencies.forEach { c ->
+            val localId = c.optString("local_currency_id").ifBlank { c.optString("local_id") }.trim()
+            if (localId.isBlank()) return@forEach
+            val rawWorkerKey = c.optString("local_worker_key").trim()
+            val isSharedLegacyCurrency = rawWorkerKey.isBlank() || rawWorkerKey.equals("default", ignoreCase = true)
+            val targetDbs: List<AppDatabase> = if (isSharedLegacyCurrency && recoveredKeys.isNotEmpty()) {
+                recoveredKeys.mapNotNull { key -> resolveWorkerDbForChild(key) }
+            } else {
+                listOfNotNull(resolveWorkerDbForChild(rawWorkerKey.ifBlank { "default" }))
+            }
+            val isDeleted = c.optBoolean("is_deleted", false)
+            val name = c.optString("name", "").trim()
+            val symbol = c.optString("symbol", name).ifBlank { name }
+            val flag = c.optString("flag", "💱").ifBlank { "💱" }
+            val isCustom = c.optBoolean("is_custom", true)
+            targetDbs.forEach { db ->
+                val curDao = db.currencyDao()
+                if (isDeleted) {
+                    curDao.deleteCurrencyById(localId)
+                } else if (name.isNotBlank()) {
+                    curDao.insertCurrency(
+                        CurrencyItem(
+                            id = localId,
+                            name = name,
+                            symbol = symbol,
+                            flag = flag,
+                            isCustom = isCustom
+                        )
+                    )
+                }
+            }
         }
 
         // LWW merge + tombstone propagation for transactions
-        cloud.transactions.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
-            if (key.isBlank()) return@forEach
-            val db = AppDatabase.getDatabaseForUser(context, key)
+        cloud.transactions.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+            val db = resolveWorkerDbForChild(key) ?: return@forEach
             val txDao = db.transactionDao()
             list.forEach { t ->
                 val cuuid = t.optString("client_uuid").trim()
@@ -828,9 +957,8 @@ object SyncManager {
         }
 
         // LWW merge + tombstone propagation for piece types
-        cloud.pieceTypes.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
-            if (key.isBlank()) return@forEach
-            val db = AppDatabase.getDatabaseForUser(context, key)
+        cloud.pieceTypes.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+            val db = resolveWorkerDbForChild(key) ?: return@forEach
             val ptDao = db.pieceTypeDao()
             list.forEach { pt ->
                 val cuuid = pt.optString("client_uuid").trim()
@@ -856,9 +984,8 @@ object SyncManager {
         }
 
         // LWW merge + tombstone propagation for leaves
-        cloud.leaves.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
-            if (key.isBlank()) return@forEach
-            val db = AppDatabase.getDatabaseForUser(context, key)
+        cloud.leaves.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+            val db = resolveWorkerDbForChild(key) ?: return@forEach
             val lvDao = db.leaveDao()
             list.forEach { lv ->
                 val cuuid = lv.optString("client_uuid").trim()
@@ -885,9 +1012,8 @@ object SyncManager {
         }
 
         // LWW merge + tombstone propagation for salary histories
-        cloud.salaryHistories.groupBy { it.optString("local_worker_key") }.forEach { (key, list) ->
-            if (key.isBlank()) return@forEach
-            val db = AppDatabase.getDatabaseForUser(context, key)
+        cloud.salaryHistories.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+            val db = resolveWorkerDbForChild(key) ?: return@forEach
             val shDao = db.salaryHistoryDao()
             list.forEach { sh ->
                 val cuuid = sh.optString("client_uuid").trim()
@@ -914,11 +1040,21 @@ object SyncManager {
         }
 
         if (registered.isNotEmpty()) {
-            val existingActive = prefs.getString("active_user", null)
-            val active = if (existingActive != null && registered.contains(existingActive)) existingActive else registered.first()
-            prefs.edit().putStringSet("registered_users", registered).putString("active_user", active).apply()
+            val existingActive = prefs.getString("active_user", null)?.trim()
+            val active = if (!existingActive.isNullOrBlank() && registered.contains(existingActive)) {
+                existingActive
+            } else {
+                recoveredKeys.firstOrNull() ?: registered.first()
+            }
+            val editor = prefs.edit()
+                .putStringSet("registered_users", HashSet(registered))
+                .putString("active_user", active)
+            if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
+                editor.putString("legacy_db_owner", active)
+            }
+            editor.commit()
         }
-        return count
+        return recoveredKeys.size
     }
 
     fun normalizeWhatsappDigits(raw: String?): String {
@@ -935,7 +1071,9 @@ object SyncManager {
         currency: String,
         transferReference: String,
         userNote: String,
-        timestampMs: Long = wallClockProvider()
+        timestampMs: Long = wallClockProvider(),
+        currencyName: String = "",
+        currencySymbol: String = ""
     ): String {
         val waNumber = normalizeWhatsappDigits(account?.adminWhatsappNumber)
         val userName = account?.displayName?.ifBlank { "مستخدم جديد" } ?: "مستخدم جديد"
@@ -955,7 +1093,8 @@ object SyncManager {
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
         val formattedTime = sdf.format(java.util.Date(timestampMs))
         val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
-        val formattedAmount = MoneyUtils.formatMoney2(amount, safeCurrency)
+        val currMeta = MoneyUtils.getCurrencyMetadata(safeCurrency, currencyName, currencySymbol)
+        val formattedAmount = "${MoneyUtils.formatMoney2(amount, safeCurrency)} (${currMeta.symbol} - ${currMeta.name})"
 
         val message = buildString {
             appendLine("السلام عليكم، أرجو تفعيل اشتراكي في تطبيق حساب العامل الذكي:")
@@ -999,6 +1138,7 @@ object SyncManager {
         val cleanNote = userNote.trim()
         val finalAmount = MoneyUtils.computeDiscountedPrice(plan.price, plan.discountPercent)
         val safeCurrency = MoneyUtils.normalizePlanCurrency(plan.currency)
+        val currMeta = MoneyUtils.getCurrencyMetadata(safeCurrency, plan.currencyName, plan.currencySymbol)
 
         // 1. Always save locally first as PENDING_REVIEW (never active client-side!)
         val localPayment = CachedPaymentEntity(
@@ -1008,6 +1148,8 @@ object SyncManager {
             billingPeriod = plan.billingPeriod,
             amount = finalAmount,
             currency = safeCurrency,
+            currencyName = currMeta.name,
+            currencySymbol = currMeta.symbol,
             status = PaymentStatus.PENDING_REVIEW,
             provider = "MANUAL_TRANSFER",
             transferReference = cleanRef,
@@ -1028,6 +1170,8 @@ object SyncManager {
             .put("billing_period", plan.billingPeriod)
             .put("amount", finalAmount)
             .put("currency", safeCurrency)
+            .put("currency_name", currMeta.name)
+            .put("currency_symbol", currMeta.symbol)
             .put("transfer_reference", cleanRef)
             .put("user_note", cleanNote)
             .toString()
@@ -1058,11 +1202,19 @@ object SyncManager {
                 if (rpcRes is TransportCallResult.Success) {
                     queuedOffline = false
                     dao.markSynced(listOf(clientUuid), wallClockProvider())
+                    val rpcCurr = MoneyUtils.normalizePlanCurrency(rpcRes.data.currency, safeCurrency)
+                    val rpcMeta = MoneyUtils.getCurrencyMetadata(
+                        rpcCurr,
+                        rpcRes.data.currencyName.ifBlank { currMeta.name },
+                        rpcRes.data.currencySymbol.ifBlank { currMeta.symbol }
+                    )
                     dao.upsertPayment(
                         localPayment.copy(
                             id = rpcRes.data.paymentId.ifBlank { localPayment.id },
                             amount = if (rpcRes.data.amount > 0.0) rpcRes.data.amount else localPayment.amount,
-                            currency = MoneyUtils.normalizePlanCurrency(rpcRes.data.currency, safeCurrency),
+                            currency = rpcCurr,
+                            currencyName = rpcMeta.name,
+                            currencySymbol = rpcMeta.symbol,
                             isSyncedToServer = true
                         )
                     )
@@ -1083,7 +1235,9 @@ object SyncManager {
             currency = plan.currency,
             transferReference = cleanRef,
             userNote = cleanNote,
-            timestampMs = nowMs
+            timestampMs = nowMs,
+            currencyName = currMeta.name,
+            currencySymbol = currMeta.symbol
         )
         return ManualPaymentSubmission(
             payment = localPayment,
@@ -1154,6 +1308,9 @@ object SyncManager {
             accountLinked = true
         )
         dao.upsertAccount(updated)
+        if (updated.localUserId.isNotBlank()) {
+            DeviceIdentityProvider.persistLocalUserId(context, updated.localUserId)
+        }
 
         if (server.canWrite) {
             dao.requeueDeferredAccessItems()
@@ -1163,6 +1320,8 @@ object SyncManager {
             dao.clearPlans()
             dao.upsertPlans(
                 server.plans.map {
+                    val curr = MoneyUtils.normalizePlanCurrency(it.currency)
+                    val meta = MoneyUtils.getCurrencyMetadata(curr, it.currencyName, it.currencySymbol)
                     CachedPlanEntity(
                         id = it.id,
                         code = it.code,
@@ -1170,7 +1329,9 @@ object SyncManager {
                         description = it.description,
                         billingPeriod = it.billingPeriod,
                         price = MoneyUtils.roundMoney2(it.price),
-                        currency = MoneyUtils.normalizePlanCurrency(it.currency),
+                        currency = curr,
+                        currencyName = meta.name,
+                        currencySymbol = meta.symbol,
                         durationDays = it.durationDays,
                         discountPercent = it.discountPercent
                     )
@@ -1187,13 +1348,17 @@ object SyncManager {
             // Merge without deleting historical synced payments so offline payment history stays intact
             dao.upsertPayments(
                 server.recentPayments.map {
+                    val curr = MoneyUtils.normalizePlanCurrency(it.currency)
+                    val meta = MoneyUtils.getCurrencyMetadata(curr, it.currencyName, it.currencySymbol)
                     CachedPaymentEntity(
                         id = it.id,
                         clientUuid = it.clientUuid,
                         planName = it.planName,
                         billingPeriod = it.billingPeriod,
                         amount = MoneyUtils.roundMoney2(it.amount),
-                        currency = MoneyUtils.normalizePlanCurrency(it.currency),
+                        currency = curr,
+                        currencyName = meta.name,
+                        currencySymbol = meta.symbol,
                         status = it.status,
                         provider = it.provider,
                         transferReference = it.transferReference,
@@ -1288,6 +1453,10 @@ object SyncManager {
 
     suspend fun enqueueSalaryHistory(context: Context, user: String?, value: SalaryHistory, operation: String = "UPSERT") {
         enqueue(context, "SALARY_HISTORY", user, operation, salaryHistoryPayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
+    suspend fun enqueueCurrency(context: Context, user: String?, value: CurrencyItem, operation: String = "UPSERT") {
+        enqueue(context, "CURRENCY", user, operation, currencyPayload(user, value, isDeleted = operation == "DELETE"))
     }
 
     suspend fun enqueueWorkerDeleted(context: Context, user: String?) {
@@ -1460,6 +1629,21 @@ object SyncManager {
             .put("unit_price", pt.unitPrice)
             .put("created_at", pt.createdAt)
             .put("is_deleted", isDeleted)
+            .toString()
+    }
+
+    private fun currencyPayload(user: String?, c: CurrencyItem, isDeleted: Boolean = false): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("local_worker_key", key)
+            .put("local_currency_id", c.id)
+            .put("local_id", c.id)
+            .put("name", c.name)
+            .put("symbol", c.symbol)
+            .put("flag", c.flag)
+            .put("is_custom", c.isCustom)
+            .put("is_deleted", isDeleted)
+            .put("updated_at_ms", wallClockProvider())
             .toString()
     }
 }

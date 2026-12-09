@@ -26,6 +26,8 @@ data class ServerPlanDto(
     val billingPeriod: String,
     val price: Double,
     val currency: String,
+    val currencyName: String = "",
+    val currencySymbol: String = "",
     val durationDays: Int,
     val discountPercent: Double
 )
@@ -37,6 +39,8 @@ data class ServerPaymentDto(
     val billingPeriod: String = "MONTHLY",
     val amount: Double,
     val currency: String,
+    val currencyName: String = "",
+    val currencySymbol: String = "",
     val status: String,
     val provider: String,
     val transferReference: String = "",
@@ -126,7 +130,9 @@ data class AdminPlanDto(
     val durationDays: Int,
     val discountPercent: Double,
     val isActive: Boolean = true,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val currencyName: String = "",
+    val currencySymbol: String = ""
 )
 
 data class AdminPaymentDto(
@@ -148,7 +154,9 @@ data class AdminPaymentDto(
     val adminRejectionReason: String = "",
     val reviewedAtMs: Long? = null,
     val paidAtMs: Long? = null,
-    val createdAtMs: Long? = null
+    val createdAtMs: Long? = null,
+    val currencyName: String = "",
+    val currencySymbol: String = ""
 )
 
 data class AdminActionLogDto(
@@ -162,12 +170,72 @@ data class AdminActionLogDto(
     val createdAtMs: Long? = null
 )
 
+data class AdminWorkerTransactionDto(
+    val clientUuid: String = "",
+    val type: String = "SPENDING",
+    val amount: Double = 0.0,
+    val txTimestampMs: Long = 0L,
+    val voiceText: String = "",
+    val pieceName: String = "",
+    val pieceQuantity: Double = 0.0,
+    val pieceUnitPrice: Double = 0.0
+)
+
+data class AdminWorkerSalaryHistoryDto(
+    val clientUuid: String = "",
+    val monthlySalary: Double = 0.0,
+    val dailyRate: Double = 0.0,
+    val effectiveStartDateMs: Long = 0L,
+    val note: String = ""
+)
+
+data class AdminWorkerLeaveDto(
+    val clientUuid: String = "",
+    val startDateMs: Long = 0L,
+    val endDateMs: Long? = null,
+    val reason: String = ""
+)
+
+data class AdminWorkerPieceTypeDto(
+    val clientUuid: String = "",
+    val name: String = "",
+    val unitPrice: Double = 0.0
+)
+
+data class AdminWorkerAccountDto(
+    val id: String = "",
+    val userId: String = "",
+    val ownerDisplayName: String = "",
+    val ownerEmail: String = "",
+    val ownerPhone: String = "",
+    val ownerLocalUserId: String = "",
+    val localWorkerKey: String = "",
+    val employeeName: String = "",
+    val workMode: String = "MONTHLY",
+    val monthlySalary: Double = 0.0,
+    val currency: String = "ريال يمني",
+    val standardSpendingAmount: Double = 0.0,
+    val openingBalance: Double = 0.0,
+    val isWorkPaused: Boolean = false,
+    val isDeleted: Boolean = false,
+    val updatedAtMs: Long? = null,
+    val transactionsCount: Int = 0,
+    val transactions: List<AdminWorkerTransactionDto> = emptyList(),
+    val salaryHistoriesCount: Int = 0,
+    val salaryHistories: List<AdminWorkerSalaryHistoryDto> = emptyList(),
+    val leavesCount: Int = 0,
+    val leaves: List<AdminWorkerLeaveDto> = emptyList(),
+    val pieceTypesCount: Int = 0,
+    val pieceTypes: List<AdminWorkerPieceTypeDto> = emptyList()
+)
+
 data class AdminDashboardSnapshot(
     val trialConfig: AdminTrialConfigDto = AdminTrialConfigDto(),
     val plans: List<AdminPlanDto> = emptyList(),
     val users: List<AdminUserDto> = emptyList(),
     val payments: List<AdminPaymentDto> = emptyList(),
     val adminActions: List<AdminActionLogDto> = emptyList(),
+    val workerAccounts: List<AdminWorkerAccountDto> = emptyList(),
     val paymentsTotal: Int = 0,
     val actionsTotal: Int = 0,
     val revenueByCurrency: Map<String, Double> = emptyMap()
@@ -180,7 +248,9 @@ data class CheckoutInitResult(
     val amount: Double,
     val currency: String,
     val status: String,
-    val provider: String
+    val provider: String,
+    val currencyName: String = "",
+    val currencySymbol: String = ""
 )
 
 data class ManualPaymentRpcResult(
@@ -188,7 +258,9 @@ data class ManualPaymentRpcResult(
     val clientUuid: String,
     val status: String,
     val amount: Double,
-    val currency: String
+    val currency: String,
+    val currencyName: String = "",
+    val currencySymbol: String = ""
 )
 
 data class RecoveredCloudData(
@@ -197,7 +269,8 @@ data class RecoveredCloudData(
     val transactions: List<JSONObject> = emptyList(),
     val salaryHistories: List<JSONObject> = emptyList(),
     val leaves: List<JSONObject> = emptyList(),
-    val pieceTypes: List<JSONObject> = emptyList()
+    val pieceTypes: List<JSONObject> = emptyList(),
+    val currencies: List<JSONObject> = emptyList()
 )
 
 sealed class TransportCallResult<out T> {
@@ -319,7 +392,9 @@ interface SupabaseTransport {
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = ""
     ): TransportCallResult<Boolean>
 
     suspend fun adminUpdateTrialConfig(
@@ -702,6 +777,12 @@ object SupabaseClient : SupabaseTransport {
         if (plansArr != null) {
             for (i in 0 until plansArr.length()) {
                 val p = plansArr.optJSONObject(i) ?: continue
+                val curr = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    p.optString("currency_name", ""),
+                    p.optString("currency_symbol", "")
+                )
                 plansList.add(
                     ServerPlanDto(
                         id = p.optString("id"),
@@ -710,7 +791,9 @@ object SupabaseClient : SupabaseTransport {
                         description = p.optString("description"),
                         billingPeriod = p.optString("billing_period", "MONTHLY"),
                         price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
+                        currency = curr,
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol,
                         durationDays = p.optInt("duration_days", 30),
                         discountPercent = p.optDouble("discount_percent", 0.0)
                     )
@@ -723,6 +806,12 @@ object SupabaseClient : SupabaseTransport {
         if (payArr != null) {
             for (i in 0 until payArr.length()) {
                 val py = payArr.optJSONObject(i) ?: continue
+                val curr = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    py.optString("currency_name", ""),
+                    py.optString("currency_symbol", "")
+                )
                 paymentsList.add(
                     ServerPaymentDto(
                         id = py.optString("id"),
@@ -730,7 +819,9 @@ object SupabaseClient : SupabaseTransport {
                         planName = py.optString("plan_name", ""),
                         billingPeriod = py.optString("billing_period", "MONTHLY"),
                         amount = MoneyUtils.roundMoney2(py.optDouble("amount", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
+                        currency = curr,
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol,
                         status = py.optString("status", PaymentStatus.PENDING_REVIEW),
                         provider = py.optString("provider", "MANUAL_TRANSFER"),
                         transferReference = py.optString("transfer_reference", ""),
@@ -883,7 +974,8 @@ object SupabaseClient : SupabaseTransport {
                         transactions = jsonList("transactions"),
                         salaryHistories = jsonList("salary_histories"),
                         leaves = jsonList("leaves"),
-                        pieceTypes = jsonList("piece_types")
+                        pieceTypes = jsonList("piece_types"),
+                        currencies = jsonList("currencies")
                     )
                 )
             }
@@ -905,15 +997,23 @@ object SupabaseClient : SupabaseTransport {
         return when (val res = callRpc(session, "create_checkout_payment", params)) {
             is TransportCallResult.Success -> {
                 val obj = res.data
+                val curr = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    obj.optString("currency_name", ""),
+                    obj.optString("currency_symbol", "")
+                )
                 TransportCallResult.Success(
                     CheckoutInitResult(
                         paymentId = obj.optString("payment_id"),
                         planId = obj.optString("plan_id"),
                         planName = obj.optString("plan_name"),
                         amount = MoneyUtils.roundMoney2(obj.optDouble("amount", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
+                        currency = curr,
                         status = obj.optString("status", "PENDING"),
-                        provider = obj.optString("provider", provider)
+                        provider = obj.optString("provider", provider),
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol
                     )
                 )
             }
@@ -946,13 +1046,21 @@ object SupabaseClient : SupabaseTransport {
         return when (val res = callRpc(session, "submit_manual_payment_request", params)) {
             is TransportCallResult.Success -> {
                 val obj = res.data
+                val curr = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    obj.optString("currency_name", ""),
+                    obj.optString("currency_symbol", "")
+                )
                 TransportCallResult.Success(
                     ManualPaymentRpcResult(
                         paymentId = obj.optString("payment_id"),
                         clientUuid = obj.optString("client_uuid", clientUuid),
                         status = obj.optString("status", PaymentStatus.PENDING_REVIEW),
                         amount = MoneyUtils.roundMoney2(obj.optDouble("amount", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(obj.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                        currency = curr,
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol
                     )
                 )
             }
@@ -1004,7 +1112,7 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
-    private fun parseAdminSnapshot(obj: JSONObject): AdminDashboardSnapshot {
+    internal fun parseAdminSnapshot(obj: JSONObject): AdminDashboardSnapshot {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
@@ -1022,6 +1130,12 @@ object SupabaseClient : SupabaseTransport {
         if (plansArr != null) {
             for (i in 0 until plansArr.length()) {
                 val p = plansArr.optJSONObject(i) ?: continue
+                val curr = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    p.optString("currency_name", ""),
+                    p.optString("currency_symbol", "")
+                )
                 plansList.add(
                     AdminPlanDto(
                         id = p.optString("id"),
@@ -1030,11 +1144,13 @@ object SupabaseClient : SupabaseTransport {
                         description = p.optString("description"),
                         billingPeriod = p.optString("billing_period", "MONTHLY"),
                         price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
+                        currency = curr,
                         durationDays = p.optInt("duration_days", 30),
                         discountPercent = p.optDouble("discount_percent", 0.0),
                         isActive = p.optBoolean("is_active", true),
-                        sortOrder = p.optInt("sort_order", i)
+                        sortOrder = p.optInt("sort_order", i),
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol
                     )
                 )
             }
@@ -1091,6 +1207,12 @@ object SupabaseClient : SupabaseTransport {
         if (payArr != null) {
             for (i in 0 until payArr.length()) {
                 val py = payArr.optJSONObject(i) ?: continue
+                val curr = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val currMeta = MoneyUtils.getCurrencyMetadata(
+                    curr,
+                    py.optString("currency_name", ""),
+                    py.optString("currency_symbol", "")
+                )
                 paymentsList.add(
                     AdminPaymentDto(
                         id = py.optString("id"),
@@ -1103,7 +1225,7 @@ object SupabaseClient : SupabaseTransport {
                         planName = py.optString("plan_name", ""),
                         billingPeriod = py.optString("billing_period", "MONTHLY"),
                         amount = MoneyUtils.roundMoney2(py.optDouble("amount", 0.0)),
-                        currency = MoneyUtils.normalizePlanCurrency(py.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE)),
+                        currency = curr,
                         status = py.optString("status", PaymentStatus.PENDING_REVIEW),
                         provider = py.optString("provider", "MANUAL_TRANSFER"),
                         transferReference = py.optString("transfer_reference", ""),
@@ -1111,7 +1233,9 @@ object SupabaseClient : SupabaseTransport {
                         adminRejectionReason = py.optString("admin_rejection_reason", py.optString("failure_reason", "")),
                         reviewedAtMs = parseIsoOrEpochMs(py.opt("reviewed_at")),
                         paidAtMs = parseIsoOrEpochMs(py.opt("paid_at")),
-                        createdAtMs = parseIsoOrEpochMs(py.opt("created_at"))
+                        createdAtMs = parseIsoOrEpochMs(py.opt("created_at")),
+                        currencyName = currMeta.name,
+                        currencySymbol = currMeta.symbol
                     )
                 )
             }
@@ -1148,12 +1272,114 @@ object SupabaseClient : SupabaseTransport {
             }
         }
 
+        val workerAccountsList = mutableListOf<AdminWorkerAccountDto>()
+        val workersArr = obj.optJSONArray("worker_accounts")
+        if (workersArr != null) {
+            for (i in 0 until workersArr.length()) {
+                val w = workersArr.optJSONObject(i) ?: continue
+                val txs = mutableListOf<AdminWorkerTransactionDto>()
+                val txArr = w.optJSONArray("transactions")
+                if (txArr != null) {
+                    for (j in 0 until txArr.length()) {
+                        val t = txArr.optJSONObject(j) ?: continue
+                        txs.add(
+                            AdminWorkerTransactionDto(
+                                clientUuid = t.optString("client_uuid", ""),
+                                type = t.optString("type", "SPENDING"),
+                                amount = t.optDouble("amount", 0.0),
+                                txTimestampMs = t.optLong("tx_timestamp", 0L),
+                                voiceText = if (t.isNull("voice_text")) "" else t.optString("voice_text", ""),
+                                pieceName = if (t.isNull("piece_name")) "" else t.optString("piece_name", ""),
+                                pieceQuantity = t.optDouble("piece_quantity", 0.0),
+                                pieceUnitPrice = t.optDouble("piece_unit_price", 0.0)
+                            )
+                        )
+                    }
+                }
+                val histories = mutableListOf<AdminWorkerSalaryHistoryDto>()
+                val shArr = w.optJSONArray("salary_histories")
+                if (shArr != null) {
+                    for (j in 0 until shArr.length()) {
+                        val sh = shArr.optJSONObject(j) ?: continue
+                        histories.add(
+                            AdminWorkerSalaryHistoryDto(
+                                clientUuid = sh.optString("client_uuid", ""),
+                                monthlySalary = sh.optDouble("monthly_salary", 0.0),
+                                dailyRate = sh.optDouble("daily_rate", 0.0),
+                                effectiveStartDateMs = sh.optLong("effective_start_date", 0L),
+                                note = if (sh.isNull("note")) "" else sh.optString("note", "")
+                            )
+                        )
+                    }
+                }
+                val leaves = mutableListOf<AdminWorkerLeaveDto>()
+                val lvArr = w.optJSONArray("leaves")
+                if (lvArr != null) {
+                    for (j in 0 until lvArr.length()) {
+                        val lv = lvArr.optJSONObject(j) ?: continue
+                        leaves.add(
+                            AdminWorkerLeaveDto(
+                                clientUuid = lv.optString("client_uuid", ""),
+                                startDateMs = lv.optLong("start_date", 0L),
+                                endDateMs = if (lv.isNull("end_date")) null else lv.optLong("end_date"),
+                                reason = if (lv.isNull("reason")) "" else lv.optString("reason", "")
+                            )
+                        )
+                    }
+                }
+                val pieceTypes = mutableListOf<AdminWorkerPieceTypeDto>()
+                val ptArr = w.optJSONArray("piece_types")
+                if (ptArr != null) {
+                    for (j in 0 until ptArr.length()) {
+                        val pt = ptArr.optJSONObject(j) ?: continue
+                        pieceTypes.add(
+                            AdminWorkerPieceTypeDto(
+                                clientUuid = pt.optString("client_uuid", ""),
+                                name = pt.optString("name", ""),
+                                unitPrice = pt.optDouble("unit_price", 0.0)
+                            )
+                        )
+                    }
+                }
+                val workerKey = w.optString("local_worker_key", "").ifBlank { w.optString("employee_name", "") }
+                workerAccountsList.add(
+                    AdminWorkerAccountDto(
+                        id = w.optString("id", "${w.optString("user_id")}_$workerKey"),
+                        userId = w.optString("user_id", ""),
+                        ownerDisplayName = w.optString("owner_display_name", ""),
+                        ownerEmail = w.optString("owner_email", ""),
+                        ownerPhone = w.optString("owner_phone", ""),
+                        ownerLocalUserId = w.optString("owner_local_user_id", ""),
+                        localWorkerKey = workerKey,
+                        employeeName = w.optString("employee_name", "").ifBlank { workerKey },
+                        workMode = w.optString("work_mode", "MONTHLY"),
+                        monthlySalary = w.optDouble("monthly_salary", 0.0),
+                        currency = w.optString("currency", "ريال يمني").ifBlank { "ريال يمني" },
+                        standardSpendingAmount = w.optDouble("standard_spending_amount", 0.0),
+                        openingBalance = w.optDouble("opening_balance", 0.0),
+                        isWorkPaused = w.optBoolean("is_work_paused", false),
+                        isDeleted = w.optBoolean("is_deleted", false),
+                        updatedAtMs = parseIsoOrEpochMs(w.opt("updated_at")),
+                        transactionsCount = w.optInt("transactions_count", txs.size),
+                        transactions = txs,
+                        salaryHistoriesCount = w.optInt("salary_histories_count", histories.size),
+                        salaryHistories = histories,
+                        leavesCount = w.optInt("leaves_count", leaves.size),
+                        leaves = leaves,
+                        pieceTypesCount = w.optInt("piece_types_count", pieceTypes.size),
+                        pieceTypes = pieceTypes
+                    )
+                )
+            }
+        }
+
         return AdminDashboardSnapshot(
             trialConfig = trialCfg,
             plans = plansList,
             users = usersList,
             payments = paymentsList,
             adminActions = actionsList,
+            workerAccounts = workerAccountsList,
             paymentsTotal = obj.optInt("payments_total", paymentsList.size),
             actionsTotal = obj.optInt("actions_total", actionsList.size),
             revenueByCurrency = revByCurr
@@ -1247,13 +1473,16 @@ object SupabaseClient : SupabaseTransport {
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val validId = id?.takeIf {
             it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
         }
         val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
+        val currMeta = MoneyUtils.getCurrencyMetadata(safeCurrency, currencyName, currencySymbol)
         val params = JSONObject()
             .put("p_id", validId ?: JSONObject.NULL)
             .put("p_code", code.trim())
@@ -1265,6 +1494,8 @@ object SupabaseClient : SupabaseTransport {
             .put("p_duration_days", durationDays)
             .put("p_discount_percent", discountPercent)
             .put("p_is_active", isActive)
+            .put("p_currency_name", currMeta.name)
+            .put("p_currency_symbol", currMeta.symbol)
         return when (val res = callRpc(session, "admin_manage_plan", params)) {
             is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
             is TransportCallResult.HttpError -> res

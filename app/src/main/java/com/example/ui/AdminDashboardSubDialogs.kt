@@ -311,7 +311,9 @@ internal fun AdminPlanEditorModal(
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String
     ) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -324,6 +326,14 @@ internal fun AdminPlanEditorModal(
     }
     var currency by remember(existingPlan?.id) {
         mutableStateOf(existingPlan?.currency?.let { MoneyUtils.normalizePlanCurrency(it) } ?: MoneyUtils.DEFAULT_CURRENCY_CODE)
+    }
+    var currencyName by remember(existingPlan?.id) {
+        val meta = MoneyUtils.getCurrencyMetadata(currency, existingPlan?.currencyName, existingPlan?.currencySymbol)
+        mutableStateOf(meta.name)
+    }
+    var currencySymbol by remember(existingPlan?.id) {
+        val meta = MoneyUtils.getCurrencyMetadata(currency, existingPlan?.currencyName, existingPlan?.currencySymbol)
+        mutableStateOf(meta.symbol)
     }
     var durationDaysText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.durationDays?.toString() ?: "30") }
     var discountText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.discountPercent?.toString() ?: "0") }
@@ -430,13 +440,42 @@ internal fun AdminPlanEditorModal(
                         .testTag("admin_plan_currency_row")
                 ) {
                     items(MoneyUtils.APPROVED_PLAN_CURRENCIES.toList()) { currCode ->
+                        val meta = MoneyUtils.getCurrencyMetadata(currCode)
                         FilterChip(
                             selected = currency.equals(currCode, ignoreCase = true),
-                            onClick = { currency = currCode },
-                            label = { Text(currCode) },
+                            onClick = {
+                                currency = currCode
+                                currencyName = meta.name
+                                currencySymbol = meta.symbol
+                            },
+                            label = { Text("$currCode (${meta.symbol})") },
                             modifier = Modifier.testTag("admin_plan_currency_chip_$currCode")
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = currencyName,
+                        onValueChange = { currencyName = it },
+                        label = { Text("اسم العملة") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .testTag("admin_plan_currency_name_input")
+                    )
+                    OutlinedTextField(
+                        value = currencySymbol,
+                        onValueChange = { currencySymbol = it },
+                        label = { Text("رمز العملة") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("admin_plan_currency_symbol_input")
+                    )
                 }
 
                 Row(
@@ -511,6 +550,7 @@ internal fun AdminPlanEditorModal(
                             }
                             else -> {
                                 validationError = null
+                                val resolvedMeta = MoneyUtils.getCurrencyMetadata(normalizedCurr, currencyName, currencySymbol)
                                 onSavePlan(
                                     existingPlan?.id,
                                     cleanCode,
@@ -521,7 +561,9 @@ internal fun AdminPlanEditorModal(
                                     normalizedCurr,
                                     daysVal,
                                     MoneyUtils.roundMoney2(discountVal),
-                                    isActive
+                                    isActive,
+                                    resolvedMeta.name,
+                                    resolvedMeta.symbol
                                 )
                             }
                         }
@@ -616,7 +658,7 @@ internal fun AdminPaymentReviewModal(
                             color = LocalAppColors.current.text
                         )
                         Text(
-                            text = "الباقة: ${payment.planName.ifBlank { translateBillingPeriod(payment.billingPeriod) }} • المبلغ: ${MoneyUtils.formatMoney2(payment.amount, payment.currency)}",
+                            text = "الباقة: ${payment.planName.ifBlank { translateBillingPeriod(payment.billingPeriod) }} • المبلغ: ${MoneyUtils.formatPlanDisplayPrice(payment.amount, payment.currency, payment.currencyName, payment.currencySymbol)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = EmeraldGreen,
                             fontWeight = FontWeight.SemiBold

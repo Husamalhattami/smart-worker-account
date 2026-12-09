@@ -388,10 +388,13 @@ private class InMemoryAdminSupabaseTransport(
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String
     ): TransportCallResult<Boolean> {
         if (!defaultIsAdmin) return TransportCallResult.HttpError(403, "Forbidden", false)
         val idx = plans.indexOfFirst { (id != null && it.id == id) || it.code == code }
+        val meta = MoneyUtils.getCurrencyMetadata(currency, currencyName, currencySymbol)
         val dto = AdminPlanDto(
             id = id ?: "plan-${plans.size + 1}",
             code = code,
@@ -402,7 +405,9 @@ private class InMemoryAdminSupabaseTransport(
             currency = currency,
             durationDays = durationDays,
             discountPercent = discountPercent,
-            isActive = isActive
+            isActive = isActive,
+            currencyName = meta.name,
+            currencySymbol = meta.symbol
         )
         if (idx >= 0) plans[idx] = dto else plans.add(dto)
         logAction("MANAGE_PLAN", null, "حفظ باقة $name")

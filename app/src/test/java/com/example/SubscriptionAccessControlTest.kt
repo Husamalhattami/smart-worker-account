@@ -401,7 +401,7 @@ class SubscriptionAccessControlTest {
         assertFalse(SyncManager.canPerformWriteOperation(context, expiredAcc))
 
         // 5-6. User selects Monthly plan, enters transfer ref & note, prepares WhatsApp URL -> remains PENDING_REVIEW!
-        val monthlyPlan = CachedPlanEntity("p-m", "monthly_pro", "الاشتراك الشهري", "", "MONTHLY", 4.99, "USD", 30, 0.0)
+        val monthlyPlan = CachedPlanEntity("p-m", "monthly_pro", "الاشتراك الشهري", "", "MONTHLY", 4.99, "USD", durationDays = 30, discountPercent = 0.0)
         val monthlySubmit = SyncManager.submitManualPaymentRequest(context, monthlyPlan, "HW-998811", "حوالة من الكريمي")
         assertFalse(monthlySubmit.queuedOffline)
         assertTrue(monthlySubmit.whatsAppUrl.startsWith("https://wa.me/967778383570?text="))
@@ -450,7 +450,7 @@ class SubscriptionAccessControlTest {
 
         // 11-12. Offline Yearly plan submission queues cleanly and syncs once online with zero duplicates
         online = false
-        val yearlyPlan = CachedPlanEntity("p-y", "yearly_pro", "الاشتراك السنوي", "", "YEARLY", 39.99, "USD", 365, 0.0)
+        val yearlyPlan = CachedPlanEntity("p-y", "yearly_pro", "الاشتراك السنوي", "", "YEARLY", 39.99, "USD", durationDays = 365, discountPercent = 0.0)
         val offlineYearly = SyncManager.submitManualPaymentRequest(context, yearlyPlan, "HW-OFFLINE-77", "حوالة أوفلاين")
         assertTrue(offlineYearly.queuedOffline)
         assertTrue(offlineYearly.whatsAppUrl.startsWith("https://wa.me/967778383570?text="))
@@ -618,7 +618,9 @@ open class FakeSupabaseTransport : SupabaseTransport {
         currency: String,
         durationDays: Int,
         discountPercent: Double,
-        isActive: Boolean
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String
     ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
 
     override suspend fun adminUpdateTrialConfig(

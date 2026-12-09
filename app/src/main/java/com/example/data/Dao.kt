@@ -65,6 +65,9 @@ interface CurrencyDao {
     @Delete
     suspend fun deleteCurrency(currency: CurrencyItem)
 
+    @Query("DELETE FROM currencies WHERE id = :id")
+    suspend fun deleteCurrencyById(id: String)
+
     @Query("SELECT COUNT(*) FROM currencies")
     suspend fun getCurrencyCount(): Int
 }

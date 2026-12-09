@@ -19,6 +19,10 @@ class MainApplication : Application() {
         Log.d("MainApplication", "🚀 Initializing Application, AdMob SDK & Offline Sync...")
         Log.d("MainApplication", "========================================")
 
+        if (android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            return
+        }
+
         try {
             AdMobManager.init(this)
             Log.d("MainApplication", "✅ AdMob SDK initialized successfully from MainApplication.")

@@ -462,7 +462,7 @@ fun SubscriptionPaywallDialog(
                                             )
                                         }
                                         Text(
-                                            text = "${MoneyUtils.formatMoney2(finalPrice, plan.currency)} / ${plan.durationDays} يوم",
+                                            text = "${MoneyUtils.formatPlanDisplayPrice(finalPrice, plan.currency, plan.currencyName, plan.currencySymbol)} / ${plan.durationDays} يوم",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = EmeraldGreen
@@ -527,7 +527,7 @@ fun SubscriptionPaywallDialog(
                             HorizontalDivider(color = LocalAppColors.current.border)
 
                             Text(
-                                text = "• نوع الاشتراك: $periodAr (${activeTransferPlan.name})\n• قيمة الاشتراك: ${MoneyUtils.formatMoney2(finalPrice, activeTransferPlan.currency)} / ${activeTransferPlan.durationDays} يوم",
+                                text = "• نوع الاشتراك: $periodAr (${activeTransferPlan.name})\n• قيمة الاشتراك: ${MoneyUtils.formatPlanDisplayPrice(finalPrice, activeTransferPlan.currency, activeTransferPlan.currencyName, activeTransferPlan.currencySymbol)} / ${activeTransferPlan.durationDays} يوم",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = LocalAppColors.current.text
@@ -756,7 +756,7 @@ fun SubscriptionPaywallDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatMoney2(pay.amount, pay.currency)}",
+                                        text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatPlanDisplayPrice(pay.amount, pay.currency, pay.currencyName, pay.currencySymbol)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
