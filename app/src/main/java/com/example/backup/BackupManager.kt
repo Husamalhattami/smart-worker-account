@@ -1,0 +1,967 @@
+package com.example.backup
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.annotation.VisibleForTesting
+import com.example.BuildConfig
+import com.example.data.AppDatabase
+import com.example.data.SalarySettings
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+
+data class BackupFileSummary(
+    val fileName: String,
+    val sizeBytes: Long,
+    val createdAtMs: Long,
+    val isMultiWorker: Boolean,
+    val workersCount: Int,
+    val operationsCount: Int,
+    val locationNote: String = ""
+)
+
+data class BackupWorkerEntry(
+    val workerName: String,
+    val dbEntryName: String,
+    val employeeName: String,
+    val currency: String,
+    val workMode: String,
+    val monthlySalary: Double,
+    val transactionsCount: Int,
+    val salaryHistoriesCount: Int,
+    val leavesCount: Int,
+    val pieceTypesCount: Int,
+    val deletedSpendingDates: List<String> = emptyList()
+)
+
+sealed interface InspectedBackup {
+    val tempFile: File
+    val displayName: String
+    val sizeBytes: Long
+
+    data class SingleSqliteBackup(
+        override val tempFile: File,
+        override val displayName: String,
+        override val sizeBytes: Long,
+        val detectedWorkerName: String?,
+        val currency: String,
+        val monthlySalary: Double,
+        val transactionsCount: Int,
+        val operationsCount: Int
+    ) : InspectedBackup
+
+    data class MultiWorkerZipBackup(
+        override val tempFile: File,
+        override val displayName: String,
+        override val sizeBytes: Long,
+        val createdAtMs: Long,
+        val activeUser: String?,
+        val registeredUsers: List<String>,
+        val alwaysOpenDefaultAccount: Boolean,
+        val defaultAccountName: String?,
+        val workers: List<BackupWorkerEntry>
+    ) : InspectedBackup
+}
+
+sealed interface ExportOutcome {
+    data class Success(
+        val summary: BackupFileSummary,
+        val file: File?,
+        val message: String
+    ) : ExportOutcome
+
+    data class Error(val reason: String) : ExportOutcome
+}
+
+sealed interface RestoreOutcome {
+    data class Success(
+        val restoredWorkers: List<String>,
+        val activeWorker: String,
+        val totalOperations: Int,
+        val message: String
+    ) : RestoreOutcome
+
+    data class Error(val reason: String) : RestoreOutcome
+}
+
+object BackupManager {
+    private const val TAG_BACKUP_EXPORT = "BackupExport"
+    private const val TAG_BACKUP_RESTORE = "BackupRestore"
+    private const val TAG_ROOM_DB = "RoomDatabase"
+    private const val MANIFEST_FILE_NAME = "manifest.json"
+    private const val BACKUP_FORMAT_V1 = "SMART_WORKER_MULTI_BACKUP_V1"
+    private const val PREFS_NAME = "salary_app_prefs"
+
+    private val operationMutex = Mutex()
+    private val operationInProgress = AtomicBoolean(false)
+
+    @VisibleForTesting
+    @Volatile
+    internal var testAfterCopyBeforeVerifyHook: (() -> Unit)? = null
+
+    fun isOperationInProgress(): Boolean = operationInProgress.get()
+
+    fun getSuggestedFullBackupFileName(): String {
+        val ts = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+        return "SmartWorker_FullBackup_$ts.zip"
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        return when {
+            bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+            bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> "$bytes B"
+        }
+    }
+
+    fun listSavedBackupFiles(context: Context): List<File> {
+        val files = mutableMapOf<String, File>()
+        try {
+            val dirs = listOfNotNull(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, "SmartWorker") },
+                context.getExternalFilesDir("SmartWorker"),
+                File(context.filesDir, "SmartWorker")
+            )
+            for (dir in dirs) {
+                if (dir.exists() && dir.isDirectory) {
+                    dir.listFiles { file ->
+                        file.isFile && (
+                            file.name.endsWith(".zip", ignoreCase = true) ||
+                                file.name.endsWith(".db", ignoreCase = true) ||
+                                file.name.endsWith(".sqlite", ignoreCase = true)
+                            )
+                    }?.forEach {
+                        val existing = files[it.name]
+                        if (existing == null || it.lastModified() > existing.lastModified()) {
+                            files[it.name] = it
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_BACKUP_EXPORT, "Error listing backup files", e)
+        }
+        return files.values.sortedByDescending { it.lastModified() }
+    }
+
+    suspend fun saveFullBackupToDevice(context: Context): ExportOutcome {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+        }
+        return try {
+            operationMutex.withLock {
+                val fileName = getSuggestedFullBackupFileName()
+                val appBackupDir = File(
+                    context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
+                    "SmartWorker"
+                ).apply { if (!exists()) mkdirs() }
+                val targetFile = File(appBackupDir, fileName)
+
+                val summary = buildFullBackupZipInternal(context, targetFile)
+                    ?: return@withLock ExportOutcome.Error("❌ تعذر إنشاء النسخة الاحتياطية الكاملة. تأكد من وجود حساب عامل واحد على الأقل.")
+
+                var publishedToMediaStore = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        val resolver = context.contentResolver
+                        val contentValues = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/SmartWorker")
+                        }
+                        val uri = resolver.insert(MediaStore.Files.getContentUri("external"), contentValues)
+                        if (uri != null) {
+                            resolver.openOutputStream(uri)?.use { out ->
+                                FileInputStream(targetFile).use { `in` -> `in`.copyTo(out) }
+                            }
+                            publishedToMediaStore = true
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG_BACKUP_EXPORT, "MediaStore copy skipped: ${e.message}")
+                    }
+                }
+
+                val locationNote = if (publishedToMediaStore) {
+                    "في مجلد المستندات (Documents/SmartWorker) ومجلد التطبيق الآمن"
+                } else {
+                    "داخل مجلد التطبيق الآمن (SmartWorker)"
+                }
+                val finalSummary = summary.copy(locationNote = locationNote)
+                val sizeStr = formatFileSize(finalSummary.sizeBytes)
+                val msg = "✅ تم حفظ النسخة الاحتياطية الشاملة لجميع العمال ($locationNote):\n\n" +
+                    "• الملف: ${finalSummary.fileName}\n" +
+                    "• الحجم: $sizeStr\n" +
+                    "• عدد العمال: ${finalSummary.workersCount} | العمليات: ${finalSummary.operationsCount}"
+                Log.d(TAG_BACKUP_EXPORT, "saveFullBackupToDevice success: file=${finalSummary.fileName}, size=${finalSummary.sizeBytes}, workers=${finalSummary.workersCount}")
+                ExportOutcome.Success(finalSummary, targetFile, msg)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_BACKUP_EXPORT, "saveFullBackupToDevice failed: ${e.message}", e)
+            ExportOutcome.Error("❌ فشل إنشاء النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+        } finally {
+            operationInProgress.set(false)
+        }
+    }
+
+    suspend fun exportFullBackupToUri(context: Context, uri: Uri, displayName: String? = null): ExportOutcome {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+        }
+        val tempZip = File(context.cacheDir, "saf_zip_export_${System.currentTimeMillis()}.zip")
+        return try {
+            operationMutex.withLock {
+                val resolvedName = displayName?.takeIf { it.isNotBlank() } ?: queryDisplayName(context, uri)
+                val summary = buildFullBackupZipInternal(context, tempZip, resolvedName)
+                    ?: return@withLock ExportOutcome.Error("❌ تعذر تجهيز ملف النسخة الاحتياطية للتصدير.")
+
+                val outStream = context.contentResolver.openOutputStream(uri)
+                    ?: return@withLock ExportOutcome.Error("❌ تعذر فتح المسار المختار لحفظ النسخة الاحتياطية.")
+                outStream.use { out ->
+                    FileInputStream(tempZip).use { `in` -> `in`.copyTo(out) }
+                }
+
+                val sizeStr = formatFileSize(summary.sizeBytes)
+                val msg = "✅ تم تصدير النسخة الاحتياطية الكاملة بنجاح!\n" +
+                    "• الملف: ${summary.fileName}\n" +
+                    "• الحجم: $sizeStr\n" +
+                    "• العمال: ${summary.workersCount} | العمليات: ${summary.operationsCount}"
+                Log.d(TAG_BACKUP_EXPORT, "exportFullBackupToUri success: file=${summary.fileName}, size=${summary.sizeBytes}, workers=${summary.workersCount}")
+                ExportOutcome.Success(summary.copy(locationNote = "تم التصدير عبر منتقي النظام (SAF)"), null, msg)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_BACKUP_EXPORT, "exportFullBackupToUri failed: ${e.message}", e)
+            ExportOutcome.Error("❌ فشل تصدير النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ في الكتابة"}")
+        } finally {
+            tempZip.delete()
+            operationInProgress.set(false)
+        }
+    }
+
+    suspend fun prepareShareBackupFile(context: Context): ExportOutcome {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+        }
+        return try {
+            operationMutex.withLock {
+                val fileName = getSuggestedFullBackupFileName()
+                val cacheFile = File(context.cacheDir, fileName)
+                val summary = buildFullBackupZipInternal(context, cacheFile, fileName)
+                    ?: return@withLock ExportOutcome.Error("❌ تعذر تجهيز ملف النسخة الاحتياطية للمشاركة.")
+                val sizeStr = formatFileSize(summary.sizeBytes)
+                val msg = "✅ تم تجهيز النسخة الاحتياطية الكاملة للمشاركة (${summary.workersCount} عامل، $sizeStr)"
+                Log.d(TAG_BACKUP_EXPORT, "prepareShareBackupFile success: file=$fileName, size=${summary.sizeBytes}")
+                ExportOutcome.Success(summary.copy(locationNote = "مشاركة خارجية"), cacheFile, msg)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_BACKUP_EXPORT, "prepareShareBackupFile failed: ${e.message}", e)
+            ExportOutcome.Error("❌ فشل تجهيز ملف المشاركة: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+        } finally {
+            operationInProgress.set(false)
+        }
+    }
+
+    private fun buildFullBackupZipInternal(
+        context: Context,
+        outputZipFile: File,
+        explicitDisplayName: String? = null
+    ): BackupFileSummary? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val registeredSet = linkedMapOf<String, String>()
+        (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+            .forEach { registeredSet.putIfAbsent(it.lowercase(Locale.US), it) }
+        val activePref = prefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }
+        if (activePref != null) {
+            registeredSet.putIfAbsent(activePref.lowercase(Locale.US), activePref)
+        }
+
+        val workerKeys: List<String?> = if (registeredSet.isNotEmpty()) {
+            registeredSet.values.toList()
+        } else {
+            val defaultDb = context.getDatabasePath(AppDatabase.getDatabaseNameForUser(null))
+            if (defaultDb.exists()) listOf(null) else listOf(null)
+        }
+
+        val stagingDir = File(context.cacheDir, "backup_stage_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        stagingDir.mkdirs()
+        outputZipFile.parentFile?.mkdirs()
+        val tempZipFile = File(outputZipFile.parentFile, "${outputZipFile.name}.tmp_${System.currentTimeMillis()}")
+
+        try {
+            Log.d(TAG_BACKUP_EXPORT, "buildFullBackupZipInternal start: workers=${workerKeys.size}")
+            AppDatabase.checkpointAndCloseAll(context)
+
+            val workerEntries = mutableListOf<BackupWorkerEntry>()
+            val stagedDbFiles = mutableListOf<Pair<String, File>>()
+            var totalOperations = 0
+
+            workerKeys.forEachIndexed { idx, rawKey ->
+                val stagedDb = File(stagingDir, "worker_$idx.db")
+                val exported = AppDatabase.exportDatabaseSnapshotAtomic(context, rawKey, stagedDb)
+                if (!exported || !stagedDb.exists()) {
+                    Log.w(TAG_BACKUP_EXPORT, "Skipping worker '$rawKey': snapshot export returned false")
+                    return@forEachIndexed
+                }
+
+                val preview = AppDatabase.readWorkerPreviewFromSqlite(stagedDb)
+                val resolvedWorkerName = rawKey?.trim()?.takeIf { it.isNotBlank() }
+                    ?: preview.employeeName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "حساب_افتراضي"
+                val safeSlug = resolvedWorkerName
+                    .replace(Regex("[/\\\\:*?\"<>|\\s]+"), "_")
+                    .take(40)
+                    .ifBlank { "worker_$idx" }
+                val zipDbEntryName = "workers/${idx}_${safeSlug}.db"
+                val deletedDates = prefs.getStringSet("deleted_spending_dates_${rawKey ?: "default"}", emptySet())
+                    ?.toList()
+                    ?.sorted()
+                    ?: emptyList()
+
+                val workerOps = preview.transactionsCount +
+                    preview.salaryHistoriesCount +
+                    preview.leavesCount +
+                    preview.pieceTypesCount
+                totalOperations += workerOps
+
+                workerEntries.add(
+                    BackupWorkerEntry(
+                        workerName = resolvedWorkerName,
+                        dbEntryName = zipDbEntryName,
+                        employeeName = preview.employeeName ?: resolvedWorkerName,
+                        currency = preview.currency,
+                        workMode = preview.workMode,
+                        monthlySalary = preview.monthlySalary,
+                        transactionsCount = preview.transactionsCount,
+                        salaryHistoriesCount = preview.salaryHistoriesCount,
+                        leavesCount = preview.leavesCount,
+                        pieceTypesCount = preview.pieceTypesCount,
+                        deletedSpendingDates = deletedDates
+                    )
+                )
+                stagedDbFiles.add(zipDbEntryName to stagedDb)
+            }
+
+            if (workerEntries.isEmpty()) {
+                Log.e(TAG_BACKUP_EXPORT, "buildFullBackupZipInternal aborted: 0 valid worker databases exported")
+                return null
+            }
+
+            val createdAtMs = System.currentTimeMillis()
+            val manifestJson = JSONObject().apply {
+                put("format", BACKUP_FORMAT_V1)
+                put("version", 1)
+                put("createdAtMs", createdAtMs)
+                put("appVersion", BuildConfig.VERSION_NAME)
+                put("activeUser", activePref ?: workerEntries.first().workerName)
+                put("alwaysOpenDefaultAccount", prefs.getBoolean("always_open_default_account", false))
+                put("defaultAccountName", prefs.getString("default_account_name", "") ?: "")
+                put("registeredUsers", JSONArray(workerEntries.map { it.workerName }))
+                val workersArr = JSONArray()
+                workerEntries.forEach { w ->
+                    workersArr.put(
+                        JSONObject().apply {
+                            put("workerName", w.workerName)
+                            put("dbEntryName", w.dbEntryName)
+                            put("employeeName", w.employeeName)
+                            put("currency", w.currency)
+                            put("workMode", w.workMode)
+                            put("monthlySalary", w.monthlySalary)
+                            put("transactionsCount", w.transactionsCount)
+                            put("salaryHistoriesCount", w.salaryHistoriesCount)
+                            put("leavesCount", w.leavesCount)
+                            put("pieceTypesCount", w.pieceTypesCount)
+                            put("deletedSpendingDates", JSONArray(w.deletedSpendingDates))
+                        }
+                    )
+                }
+                put("workers", workersArr)
+            }.toString(2)
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZipFile))).use { zos ->
+                zos.putNextEntry(ZipEntry(MANIFEST_FILE_NAME))
+                zos.write(manifestJson.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+
+                stagedDbFiles.forEach { (entryName, dbFile) ->
+                    zos.putNextEntry(ZipEntry(entryName))
+                    FileInputStream(dbFile).use { fis -> fis.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+
+            if (outputZipFile.exists() && !outputZipFile.delete()) {
+                return null
+            }
+            if (!tempZipFile.renameTo(outputZipFile)) {
+                tempZipFile.copyTo(outputZipFile, overwrite = true)
+                tempZipFile.delete()
+            }
+
+            val finalName = explicitDisplayName ?: outputZipFile.name
+            Log.d(
+                TAG_BACKUP_EXPORT,
+                "buildFullBackupZipInternal success: name=$finalName, size=${outputZipFile.length()}, workers=${workerEntries.size}, ops=$totalOperations"
+            )
+            return BackupFileSummary(
+                fileName = finalName,
+                sizeBytes = outputZipFile.length(),
+                createdAtMs = createdAtMs,
+                isMultiWorker = true,
+                workersCount = workerEntries.size,
+                operationsCount = totalOperations
+            )
+        } finally {
+            tempZipFile.delete()
+            stagingDir.deleteRecursively()
+        }
+    }
+
+    fun inspectBackupFromUri(context: Context, uri: Uri): Pair<InspectedBackup?, String?> {
+        var displayName = queryDisplayName(context, uri)
+        if (displayName.isBlank()) displayName = "ملف_خارجي"
+        return inspectBackupFromStream(
+            context = context,
+            streamProvider = { context.contentResolver.openInputStream(uri) },
+            sourceName = displayName
+        )
+    }
+
+    fun inspectBackupFromFile(context: Context, file: File): Pair<InspectedBackup?, String?> {
+        if (!file.exists()) {
+            return null to "الملف (${file.name}) غير موجود على الجهاز."
+        }
+        return inspectBackupFromStream(
+            context = context,
+            streamProvider = { FileInputStream(file) },
+            sourceName = file.name
+        )
+    }
+
+    /**
+     * Reads [streamProvider] ONLY ONCE into a temporary cache file, then validates magic bytes,
+     * archive structure (if ZIP), and SQLite integrity before returning an [InspectedBackup].
+     */
+    fun inspectBackupFromStream(
+        context: Context,
+        streamProvider: () -> InputStream?,
+        sourceName: String
+    ): Pair<InspectedBackup?, String?> {
+        Log.d(TAG_BACKUP_RESTORE, "inspectBackupFromStream start: source=$sourceName")
+        val tempFile = File(
+            context.cacheDir,
+            "temp_restore_inspect_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.bin"
+        )
+        try {
+            val rawStream = streamProvider()
+            if (rawStream == null) {
+                Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed: InputStream is null for $sourceName")
+                return null to "تعذر قراءة الملف ($sourceName). قد لا يملك التطبيق صلاحية فتحه من هذا المسار."
+            }
+            rawStream.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+
+            val sizeBytes = tempFile.length()
+            if (sizeBytes <= 0L) {
+                tempFile.delete()
+                Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected empty file: $sourceName")
+                return null to "الملف المختار ($sourceName) فارغ (0 بايت)."
+            }
+
+            val header = ByteArray(16)
+            val headerLen = FileInputStream(tempFile).use { it.read(header) }
+            val isZip = headerLen >= 4 &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+            val expectedSqlite = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+            val isSqlite = headerLen >= 16 && header.contentEquals(expectedSqlite)
+
+            if (isZip) {
+                return inspectMultiWorkerZip(context, tempFile, sourceName, sizeBytes)
+            }
+            if (isSqlite) {
+                val (valid, errMsg) = AppDatabase.verifySqliteFileIntegrity(tempFile)
+                if (!valid) {
+                    tempFile.delete()
+                    Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected corrupt sqlite ($sourceName): $errMsg")
+                    return null to (errMsg ?: "ملف قاعدة البيانات تالف.")
+                }
+                val preview = AppDatabase.readWorkerPreviewFromSqlite(tempFile)
+                val ops = preview.transactionsCount + preview.salaryHistoriesCount + preview.leavesCount + preview.pieceTypesCount
+                Log.d(
+                    TAG_BACKUP_RESTORE,
+                    "inspectBackupFromStream verified legacy SQLite: source=$sourceName, worker=${preview.employeeName}, ops=$ops, size=$sizeBytes"
+                )
+                return InspectedBackup.SingleSqliteBackup(
+                    tempFile = tempFile,
+                    displayName = sourceName,
+                    sizeBytes = sizeBytes,
+                    detectedWorkerName = preview.employeeName,
+                    currency = preview.currency,
+                    monthlySalary = preview.monthlySalary,
+                    transactionsCount = preview.transactionsCount,
+                    operationsCount = ops
+                ) to null
+            }
+
+            tempFile.delete()
+            Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected unknown format: $sourceName (size=$sizeBytes)")
+            return null to "الملف المختار ($sourceName) ليس نسخة احتياطية صالحة للتطبيق (.zip أو .db)."
+        } catch (e: Exception) {
+            tempFile.delete()
+            Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed for $sourceName: ${e.message}", e)
+            return null to "فشلت قراءة أو فحص ملف النسخة الاحتياطية: ${e.localizedMessage ?: "ملف غير صالح"}"
+        }
+    }
+
+    private fun inspectMultiWorkerZip(
+        context: Context,
+        tempZipFile: File,
+        sourceName: String,
+        sizeBytes: Long
+    ): Pair<InspectedBackup?, String?> {
+        val verifyDir = File(context.cacheDir, "zip_verify_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        verifyDir.mkdirs()
+        try {
+            ZipFile(tempZipFile).use { zip ->
+                val manifestEntry = zip.getEntry(MANIFEST_FILE_NAME)
+                if (manifestEntry == null) {
+                    tempZipFile.delete()
+                    Log.e(TAG_BACKUP_RESTORE, "ZIP missing manifest.json: $sourceName")
+                    return null to "ملف الأرشيف ($sourceName) لا يحتوي على بيانات النسخة الاحتياطية (manifest.json)."
+                }
+                val manifestText = zip.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val manifest = JSONObject(manifestText)
+                val format = manifest.optString("format", "")
+                if (format != BACKUP_FORMAT_V1) {
+                    tempZipFile.delete()
+                    return null to "صيغة النسخة الاحتياطية غير مدعومة ($format)."
+                }
+
+                val workersArray = manifest.optJSONArray("workers")
+                if (workersArray == null || workersArray.length() == 0) {
+                    tempZipFile.delete()
+                    return null to "النسخة الاحتياطية الشاملة لا تحتوي على أي حساب عامل."
+                }
+
+                val parsedWorkers = mutableListOf<BackupWorkerEntry>()
+                for (i in 0 until workersArray.length()) {
+                    val obj = workersArray.optJSONObject(i) ?: continue
+                    val workerName = obj.optString("workerName", "").trim()
+                    val dbEntryName = obj.optString("dbEntryName", "").trim()
+                    if (workerName.isBlank() || dbEntryName.isBlank() || dbEntryName.contains("..")) {
+                        tempZipFile.delete()
+                        return null to "ملف النسخة الاحتياطية يحتوي على مسار غير آمن أو بيانات عامل ناقصة."
+                    }
+                    val dbEntry = zip.getEntry(dbEntryName)
+                    if (dbEntry == null) {
+                        tempZipFile.delete()
+                        return null to "بيانات العامل ($workerName) مفقودة داخل ملف النسخة الاحتياطية."
+                    }
+
+                    val extractedDb = File(verifyDir, "verify_$i.db")
+                    BufferedInputStream(zip.getInputStream(dbEntry)).use { input ->
+                        FileOutputStream(extractedDb).use { output ->
+                            input.copyTo(output)
+                            output.fd.sync()
+                        }
+                    }
+                    val (validDb, dbErr) = AppDatabase.verifySqliteFileIntegrity(extractedDb)
+                    if (!validDb) {
+                        tempZipFile.delete()
+                        return null to "قاعدة بيانات العامل ($workerName) تالفة داخل النسخة الاحتياطية: ${dbErr.orEmpty()}"
+                    }
+                    val preview = AppDatabase.readWorkerPreviewFromSqlite(extractedDb)
+                    val deletedDates = mutableListOf<String>()
+                    val delArr = obj.optJSONArray("deletedSpendingDates")
+                    if (delArr != null) {
+                        for (d in 0 until delArr.length()) {
+                            delArr.optString(d).takeIf { it.isNotBlank() }?.let { deletedDates.add(it) }
+                        }
+                    }
+                    parsedWorkers.add(
+                        BackupWorkerEntry(
+                            workerName = workerName,
+                            dbEntryName = dbEntryName,
+                            employeeName = obj.optString("employeeName", preview.employeeName ?: workerName),
+                            currency = obj.optString("currency", preview.currency),
+                            workMode = obj.optString("workMode", preview.workMode),
+                            monthlySalary = obj.optDouble("monthlySalary", preview.monthlySalary),
+                            transactionsCount = preview.transactionsCount,
+                            salaryHistoriesCount = preview.salaryHistoriesCount,
+                            leavesCount = preview.leavesCount,
+                            pieceTypesCount = preview.pieceTypesCount,
+                            deletedSpendingDates = deletedDates
+                        )
+                    )
+                }
+
+                if (parsedWorkers.isEmpty()) {
+                    tempZipFile.delete()
+                    return null to "لم يتم العثور على أي حساب عامل صالح داخل ملف النسخة الاحتياطية."
+                }
+
+                val regArr = manifest.optJSONArray("registeredUsers")
+                val regUsers = mutableListOf<String>()
+                if (regArr != null) {
+                    for (r in 0 until regArr.length()) {
+                        regArr.optString(r).trim().takeIf { it.isNotBlank() }?.let { regUsers.add(it) }
+                    }
+                }
+                if (regUsers.isEmpty()) {
+                    regUsers.addAll(parsedWorkers.map { it.workerName })
+                }
+
+                val activeUser = manifest.optString("activeUser", "").trim().takeIf { it.isNotBlank() }
+                val alwaysOpen = manifest.optBoolean("alwaysOpenDefaultAccount", false)
+                val defaultAcc = manifest.optString("defaultAccountName", "").trim().takeIf { it.isNotBlank() }
+                val createdAtMs = manifest.optLong("createdAtMs", tempZipFile.lastModified())
+
+                Log.d(
+                    TAG_BACKUP_RESTORE,
+                    "inspectMultiWorkerZip verified: source=$sourceName, workers=${parsedWorkers.size}, active=$activeUser, size=$sizeBytes"
+                )
+                return InspectedBackup.MultiWorkerZipBackup(
+                    tempFile = tempZipFile,
+                    displayName = sourceName,
+                    sizeBytes = sizeBytes,
+                    createdAtMs = createdAtMs,
+                    activeUser = activeUser,
+                    registeredUsers = regUsers,
+                    alwaysOpenDefaultAccount = alwaysOpen,
+                    defaultAccountName = defaultAcc,
+                    workers = parsedWorkers
+                ) to null
+            }
+        } catch (e: Exception) {
+            tempZipFile.delete()
+            Log.e(TAG_BACKUP_RESTORE, "inspectMultiWorkerZip failed for $sourceName: ${e.message}", e)
+            return null to "تعذر قراءة أرشيف النسخة الاحتياطية (.zip): ${e.localizedMessage ?: "ملف تالف"}"
+        } finally {
+            verifyDir.deleteRecursively()
+        }
+    }
+
+    fun cleanupInspectedBackup(inspected: InspectedBackup?) {
+        try {
+            inspected?.tempFile?.let {
+                if (it.exists()) it.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun executeRestore(
+        context: Context,
+        inspected: InspectedBackup,
+        selectedWorkers: Set<String>? = null,
+        fallbackActiveUser: String? = null
+    ): RestoreOutcome {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected: concurrent restore/backup already running")
+            return RestoreOutcome.Error("توجد عملية نسخ احتياطي أو استعادة أخرى قيد التنفيذ بالفعل، يرجى الانتظار حتى تكتمل.")
+        }
+
+        val rollbackDir = File(context.cacheDir, "restore_rollback_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        val extractDir = File(context.cacheDir, "restore_extract_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+        rollbackDir.mkdirs()
+        extractDir.mkdirs()
+
+        return try {
+            operationMutex.withLock {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val prevRegisteredUsers = prefs.getStringSet("registered_users", emptySet())?.toSet() ?: emptySet()
+                val prevActiveUser = prefs.getString("active_user", null)
+                val prevAlwaysOpen = prefs.getBoolean("always_open_default_account", false)
+                val prevDefaultAcc = prefs.getString("default_account_name", null)
+                val prevLegacyOwner = prefs.getString("legacy_db_owner", null)
+                val prevDeletedDates = mutableMapOf<String, Set<String>>()
+                prefs.all.forEach { (k, v) ->
+                    if (k.startsWith("deleted_spending_dates_") && v is Set<*>) {
+                        prevDeletedDates[k] = v.filterIsInstance<String>().toSet()
+                    }
+                }
+
+                // Snapshot existing worker databases before replacing anything
+                val backedUpDbFiles = mutableMapOf<String, File>()
+                val rollbackCandidateDbNames = linkedSetOf<String>()
+                rollbackCandidateDbNames.add(AppDatabase.getDatabaseNameForUser(null))
+                prevRegisteredUsers.forEach { rollbackCandidateDbNames.add(AppDatabase.getDatabaseNameForUser(it)) }
+                if (!prevActiveUser.isNullOrBlank()) rollbackCandidateDbNames.add(AppDatabase.getDatabaseNameForUser(prevActiveUser))
+                context.databaseList()
+                    .filter { it == "salary_friend_database" || it.startsWith("salary_db_") }
+                    .forEach { rollbackCandidateDbNames.add(it) }
+
+                Log.d(TAG_BACKUP_RESTORE, "Checkpoint & closing all Room DBs before restore")
+                AppDatabase.checkpointAndCloseAll(context)
+
+                rollbackCandidateDbNames.forEach { dbName ->
+                    val origDb = context.getDatabasePath(dbName)
+                    if (origDb.exists()) {
+                        val rb = File(rollbackDir, dbName)
+                        AppDatabase.copyFileAtomic(origDb, rb, verifySqliteHeader = false)
+                        backedUpDbFiles[dbName] = rb
+                    }
+                }
+
+                val targetDbsTouched = linkedSetOf<String>()
+
+                fun rollbackEverything(cause: Throwable?) {
+                    Log.e(TAG_BACKUP_RESTORE, "Rollback started due to restore failure: ${cause?.message}", cause)
+                    try {
+                        AppDatabase.closeDatabase()
+                        targetDbsTouched.forEach { dbName ->
+                            val target = context.getDatabasePath(dbName)
+                            AppDatabase.cleanupJournalSidecars(target)
+                            if (!backedUpDbFiles.containsKey(dbName) && target.exists()) {
+                                target.delete()
+                            }
+                        }
+                        backedUpDbFiles.forEach { (dbName, rbFile) ->
+                            val target = context.getDatabasePath(dbName)
+                            AppDatabase.cleanupJournalSidecars(target)
+                            if (rbFile.exists()) {
+                                AppDatabase.copyFileAtomic(rbFile, target, verifySqliteHeader = false)
+                            }
+                        }
+                        val rbEditor = prefs.edit()
+                        if (prevRegisteredUsers.isNotEmpty()) {
+                            rbEditor.putStringSet("registered_users", prevRegisteredUsers)
+                        } else {
+                            rbEditor.remove("registered_users")
+                        }
+                        if (prevActiveUser != null) rbEditor.putString("active_user", prevActiveUser) else rbEditor.remove("active_user")
+                        rbEditor.putBoolean("always_open_default_account", prevAlwaysOpen)
+                        if (prevDefaultAcc != null) rbEditor.putString("default_account_name", prevDefaultAcc) else rbEditor.remove("default_account_name")
+                        if (prevLegacyOwner != null) rbEditor.putString("legacy_db_owner", prevLegacyOwner) else rbEditor.remove("legacy_db_owner")
+                        prevDeletedDates.forEach { (k, v) -> rbEditor.putStringSet(k, v) }
+                        rbEditor.commit()
+                        Log.d(TAG_BACKUP_RESTORE, "Rollback completed cleanly")
+                    } catch (rbEx: Exception) {
+                        Log.e(TAG_BACKUP_RESTORE, "Rollback encountered secondary error: ${rbEx.message}", rbEx)
+                    }
+                }
+
+                try {
+                    when (inspected) {
+                        is InspectedBackup.SingleSqliteBackup -> {
+                            val targetWorkerName = inspected.detectedWorkerName?.trim()?.takeIf { it.isNotBlank() }
+                                ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
+                                ?: "حساب_افتراضي"
+                            val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
+                            targetDbsTouched.add(dbName)
+                            val targetDbFile = context.getDatabasePath(dbName)
+                            if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                val rb = File(rollbackDir, dbName)
+                                AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                backedUpDbFiles[dbName] = rb
+                            }
+
+                            AppDatabase.cleanupJournalSidecars(targetDbFile)
+                            val copied = AppDatabase.copyFileAtomic(inspected.tempFile, targetDbFile, verifySqliteHeader = true)
+                            if (!copied) {
+                                throw IllegalStateException("فشل نسخ ملف قاعدة البيانات إلى مسار التطبيق.")
+                            }
+                            AppDatabase.cleanupJournalSidecars(targetDbFile)
+
+                            testAfterCopyBeforeVerifyHook?.invoke()
+
+                            // Open via Room cleanly (runs ALL_MIGRATIONS) and verify employeeName & readability
+                            val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
+                            val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
+                            if (loadedSettings == null) {
+                                roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetWorkerName))
+                            } else if (loadedSettings.employeeName != targetWorkerName) {
+                                roomDb.salaryDao().insertOrUpdateSalarySettings(loadedSettings.copy(employeeName = targetWorkerName))
+                            }
+                            roomDb.currencyDao().getAllCurrenciesDirect()
+                            val txCount = roomDb.transactionDao().getAllTransactionsDirect().count { !it.isDeleted }
+                            val shCount = roomDb.salaryHistoryDao().getAllSalaryHistoriesDirect().count { !it.isDeleted }
+                            val lvCount = roomDb.leaveDao().getAllLeavesDirect().count { !it.isDeleted }
+                            val ptCount = roomDb.pieceTypeDao().getAllPieceTypesDirect().count { !it.isDeleted }
+                            val totalOps = txCount + shCount + lvCount + ptCount
+
+                            val mergedByLower = linkedMapOf<String, String>()
+                            prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }
+                                .forEach { mergedByLower[it.lowercase(Locale.US)] = it }
+                            mergedByLower[targetWorkerName.lowercase(Locale.US)] = targetWorkerName
+
+                            val editor = prefs.edit()
+                                .putStringSet("registered_users", LinkedHashSet(mergedByLower.values))
+                                .putString("active_user", targetWorkerName)
+                            if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
+                                editor.putString("legacy_db_owner", targetWorkerName)
+                            }
+                            editor.commit()
+
+                            Log.d(TAG_BACKUP_RESTORE, "Restored single worker DB '$targetWorkerName' (ops=$totalOps)")
+                            RestoreOutcome.Success(
+                                restoredWorkers = listOf(targetWorkerName),
+                                activeWorker = targetWorkerName,
+                                totalOperations = totalOps,
+                                message = "✅ تم استعادة حساب العامل ($targetWorkerName) بنجاح ($totalOps عملية)!"
+                            )
+                        }
+
+                        is InspectedBackup.MultiWorkerZipBackup -> {
+                            val chosenEntries = if (selectedWorkers.isNullOrEmpty()) {
+                                inspected.workers
+                            } else {
+                                inspected.workers.filter { w ->
+                                    selectedWorkers.any { sel -> sel.equals(w.workerName, ignoreCase = true) }
+                                }
+                            }
+                            if (chosenEntries.isEmpty()) {
+                                throw IllegalArgumentException("لم يتم تحديد أي حساب عامل للاستعادة.")
+                            }
+
+                            val restoredNames = mutableListOf<String>()
+                            var totalOps = 0
+                            val deletedDatesUpdates = mutableMapOf<String, Set<String>>()
+
+                            ZipFile(inspected.tempFile).use { zip ->
+                                chosenEntries.forEachIndexed { idx, worker ->
+                                    val entry = zip.getEntry(worker.dbEntryName)
+                                        ?: throw IllegalStateException("بيانات العامل (${worker.workerName}) غير موجودة في الأرشيف.")
+                                    val tempExtract = File(extractDir, "restore_$idx.db")
+                                    BufferedInputStream(zip.getInputStream(entry)).use { input ->
+                                        FileOutputStream(tempExtract).use { output ->
+                                            input.copyTo(output)
+                                            output.fd.sync()
+                                        }
+                                    }
+
+                                    val dbName = AppDatabase.getDatabaseNameForUser(worker.workerName)
+                                    targetDbsTouched.add(dbName)
+                                    val targetDbFile = context.getDatabasePath(dbName)
+                                    if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                        val rb = File(rollbackDir, dbName)
+                                        AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                        backedUpDbFiles[dbName] = rb
+                                    }
+
+                                    AppDatabase.cleanupJournalSidecars(targetDbFile)
+                                    val copied = AppDatabase.copyFileAtomic(tempExtract, targetDbFile, verifySqliteHeader = true)
+                                    if (!copied) {
+                                        throw IllegalStateException("تعذر كتابة قاعدة بيانات العامل (${worker.workerName}).")
+                                    }
+                                    AppDatabase.cleanupJournalSidecars(targetDbFile)
+
+                                    testAfterCopyBeforeVerifyHook?.invoke()
+
+                                    // Open via Room cleanly to run migrations & verify data integrity
+                                    val roomDb = AppDatabase.getDatabaseForUser(context, worker.workerName)
+                                    val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
+                                    if (loadedSettings == null) {
+                                        roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = worker.workerName))
+                                    } else if (loadedSettings.employeeName != worker.workerName) {
+                                        roomDb.salaryDao().insertOrUpdateSalarySettings(loadedSettings.copy(employeeName = worker.workerName))
+                                    }
+                                    roomDb.currencyDao().getAllCurrenciesDirect()
+                                    val txCount = roomDb.transactionDao().getAllTransactionsDirect().count { !it.isDeleted }
+                                    val shCount = roomDb.salaryHistoryDao().getAllSalaryHistoriesDirect().count { !it.isDeleted }
+                                    val lvCount = roomDb.leaveDao().getAllLeavesDirect().count { !it.isDeleted }
+                                    val ptCount = roomDb.pieceTypeDao().getAllPieceTypesDirect().count { !it.isDeleted }
+                                    totalOps += (txCount + shCount + lvCount + ptCount)
+                                    restoredNames.add(worker.workerName)
+
+                                    if (worker.deletedSpendingDates.isNotEmpty()) {
+                                        deletedDatesUpdates["deleted_spending_dates_${worker.workerName}"] =
+                                            worker.deletedSpendingDates.toSet()
+                                    }
+                                }
+                            }
+
+                            val mergedByLower = linkedMapOf<String, String>()
+                            prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }
+                                .forEach { mergedByLower[it.lowercase(Locale.US)] = it }
+                            restoredNames.forEach { w -> mergedByLower[w.lowercase(Locale.US)] = w }
+
+                            val targetActive = inspected.activeUser
+                                ?.takeIf { act -> restoredNames.any { it.equals(act, ignoreCase = true) } }
+                                ?: restoredNames.first()
+
+                            val editor = prefs.edit()
+                                .putStringSet("registered_users", LinkedHashSet(mergedByLower.values))
+                                .putString("active_user", targetActive)
+                            if (selectedWorkers.isNullOrEmpty() && inspected.alwaysOpenDefaultAccount && !inspected.defaultAccountName.isNullOrBlank()) {
+                                editor.putBoolean("always_open_default_account", true)
+                                editor.putString("default_account_name", inspected.defaultAccountName)
+                            }
+                            if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
+                                editor.putString("legacy_db_owner", targetActive)
+                            }
+                            deletedDatesUpdates.forEach { (k, v) -> editor.putStringSet(k, v) }
+                            editor.commit()
+
+                            Log.d(
+                                TAG_BACKUP_RESTORE,
+                                "Restored multi-worker ZIP: workers=${restoredNames.size}, active=$targetActive, totalOps=$totalOps"
+                            )
+                            RestoreOutcome.Success(
+                                restoredWorkers = restoredNames,
+                                activeWorker = targetActive,
+                                totalOperations = totalOps,
+                                message = "✅ تم استعادة ${restoredNames.size} حسابات عمال و$totalOps عملية بنجاح!"
+                            )
+                        }
+                    }
+                } catch (e: Throwable) {
+                    rollbackEverything(e)
+                    RestoreOutcome.Error("❌ فشلت استعادة النسخة الاحتياطية وتم الإبقاء على بياناتك السابقة دون تغيير: ${e.localizedMessage ?: "خطأ في قاعدة البيانات"}")
+                }
+            }
+        } finally {
+            testAfterCopyBeforeVerifyHook = null
+            cleanupInspectedBackup(inspected)
+            rollbackDir.deleteRecursively()
+            extractDir.deleteRecursively()
+            operationInProgress.set(false)
+        }
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        return try {
+            var name = ""
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx != -1) {
+                        name = cursor.getString(idx).orEmpty()
+                    }
+                }
+            }
+            name
+        } catch (_: Exception) {
+            ""
+        }
+    }
+}

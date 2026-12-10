@@ -22,8 +22,35 @@ sealed interface SyncRunResult {
 }
 
 sealed interface AuthActionResult {
-    data class Success(val account: LocalAccountEntity, val recoveredWorkersCount: Int = 0) : AuthActionResult
+    data class Success(
+        val account: LocalAccountEntity,
+        val recoveredWorkersCount: Int = 0,
+        val recoveredOperationsCount: Int = 0,
+        val recoveredWorkers: List<String> = emptyList()
+    ) : AuthActionResult
     data class Error(val message: String) : AuthActionResult
+}
+
+data class CloudRecoverySummary(
+    val workersCount: Int,
+    val operationsCount: Int,
+    val transactionsCount: Int,
+    val salaryHistoriesCount: Int,
+    val leavesCount: Int,
+    val pieceTypesCount: Int,
+    val currenciesCount: Int,
+    val recoveredWorkers: List<String>,
+    val activeWorker: String?
+)
+
+sealed interface CloudRecoveryOutcome {
+    data class Success(val summary: CloudRecoverySummary) : CloudRecoveryOutcome
+    data class Error(val message: String, val isNotAuthenticated: Boolean = false) : CloudRecoveryOutcome
+}
+
+sealed interface PlansRefreshOutcome {
+    data class Success(val account: LocalAccountEntity, val plansCount: Int) : PlansRefreshOutcome
+    data class Error(val message: String, val account: LocalAccountEntity? = null) : PlansRefreshOutcome
 }
 
 sealed interface AdminActionResult<out T> {
@@ -43,6 +70,9 @@ data class ManualPaymentSubmission(
 
 object SyncManager {
     private const val TAG = "SyncManager"
+    private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
+    private const val TAG_PLANS_SYNC = "PlansSync"
+    private const val TAG_ROOM_DB = "RoomDatabase"
     const val DEFAULT_TRIAL_DAYS = 30L
     const val DEFAULT_TRIAL_OPS_LIMIT = 150
     const val DEFAULT_GRACE_DAYS = 3
@@ -56,6 +86,7 @@ object SyncManager {
 
     private val initMutex = Mutex()
     private val syncMutex = Mutex()
+    private val recoveryMutex = Mutex()
 
     @Volatile
     private var transport: SupabaseTransport = SupabaseClient
@@ -414,30 +445,108 @@ object SyncManager {
         return SyncRunResult.Success(syncedEventsCount = totalSynced, pendingEventsCount = remaining)
     }
 
-    suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? = syncMutex.withLock {
-        val account = ensureInitializedOffline(context)
-        if (!transport.isConfigured()) return@withLock account
-        val sessionRes = transport.ensureSession(context)
-        val session = (sessionRes as? TransportCallResult.Success)?.data ?: return@withLock account
-        val dao = db(context).syncDao()
-
-        val res = transport.fetchAccountStatus(context, session, account)
-        if (res is TransportCallResult.Success) {
-            val updated = if (!res.data.found) {
-                val boot = transport.bootstrapOfflineAccount(
-                    context, session, account,
-                    DeviceIdentityProvider.getDeviceMetadata(context),
-                    dao.getFirstInstallEvent()
-                )
-                if (boot is TransportCallResult.Success) {
-                    applyServerStatus(context, dao, account, boot.data, session)
-                } else account
-            } else {
-                applyServerStatus(context, dao, account, res.data, session)
-            }
-            return@withLock verifyAndPersistAdminFlag(context, dao, updated, session)
+    suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? {
+        return when (val out = refreshStatusFromServerWithOutcome(context)) {
+            is PlansRefreshOutcome.Success -> out.account
+            is PlansRefreshOutcome.Error -> out.account
         }
-        account
+    }
+
+    suspend fun refreshStatusFromServerWithOutcome(context: Context): PlansRefreshOutcome = syncMutex.withLock {
+        val account = ensureInitializedOffline(context)
+        val dao = db(context).syncDao()
+        Log.d(TAG_PLANS_SYNC, "refreshStatusFromServer start: localUserId=${account.localUserId}, isAuth=${account.isAuthenticatedUser}")
+        if (!transport.isConfigured()) {
+            val msg = "الخدمة السحابية غير مهيأة؛ لم يتم جلب الباقات من الخادم."
+            Log.e(TAG_PLANS_SYNC, "Plans refresh aborted: Supabase not configured")
+            return@withLock PlansRefreshOutcome.Error(msg, account)
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            val cachedCount = dao.getPlansDirect().size
+            val msg = if (cachedCount > 0) {
+                "لا يوجد اتصال بالإنترنت. تم الاحتفاظ بـ $cachedCount باقة مخزنة محلياً."
+            } else {
+                "لا يوجد اتصال بالإنترنت لتحديث الباقات من الخادم."
+            }
+            Log.w(TAG_PLANS_SYNC, "Plans refresh skipped offline (cached=$cachedCount)")
+            return@withLock PlansRefreshOutcome.Error(msg, account)
+        }
+        val session = when (val sessionRes = transport.ensureSession(context)) {
+            is TransportCallResult.Success -> sessionRes.data
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_PLANS_SYNC, "ensureSession HttpError: code=${sessionRes.code}, msg=${sessionRes.message}")
+                val msg = if (sessionRes.message.contains("REAUTH_REQUIRED")) {
+                    "انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول لتحديث الحالة والباقات."
+                } else {
+                    "تعذر التحقق من الجلسة السحابية (HTTP ${sessionRes.code}): ${sessionRes.message}"
+                }
+                return@withLock PlansRefreshOutcome.Error(msg, account)
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_PLANS_SYNC, "ensureSession NetworkError: ${sessionRes.message}")
+                return@withLock PlansRefreshOutcome.Error("تعذر الاتصال بالخادم لتحديث الباقات: ${sessionRes.message}", account)
+            }
+            TransportCallResult.NotConfigured -> {
+                return@withLock PlansRefreshOutcome.Error("الخدمة السحابية غير مهيأة", account)
+            }
+        }
+
+        return@withLock when (val res = transport.fetchAccountStatus(context, session, account)) {
+            is TransportCallResult.Success -> {
+                val updated = if (!res.data.found) {
+                    Log.d(TAG_PLANS_SYNC, "fetchAccountStatus found=false, calling bootstrapOfflineAccount")
+                    when (
+                        val boot = transport.bootstrapOfflineAccount(
+                            context, session, account,
+                            DeviceIdentityProvider.getDeviceMetadata(context),
+                            dao.getFirstInstallEvent()
+                        )
+                    ) {
+                        is TransportCallResult.Success -> applyServerStatus(context, dao, account, boot.data, session)
+                        is TransportCallResult.HttpError -> {
+                            Log.e(TAG_PLANS_SYNC, "bootstrapOfflineAccount HttpError: code=${boot.code}, msg=${boot.message}")
+                            return@withLock PlansRefreshOutcome.Error(
+                                "فشل تحديث حالة الحساب والباقات (HTTP ${boot.code}).",
+                                account
+                            )
+                        }
+                        is TransportCallResult.NetworkError -> {
+                            Log.e(TAG_PLANS_SYNC, "bootstrapOfflineAccount NetworkError: ${boot.message}")
+                            return@withLock PlansRefreshOutcome.Error(
+                                "تعذر الاتصال بالخادم أثناء تهيئة الحساب: ${boot.message}",
+                                account
+                            )
+                        }
+                        TransportCallResult.NotConfigured -> {
+                            return@withLock PlansRefreshOutcome.Error("الخدمة السحابية غير مهيأة", account)
+                        }
+                    }
+                } else {
+                    applyServerStatus(context, dao, account, res.data, session)
+                }
+                val finalAcc = verifyAndPersistAdminFlag(context, dao, updated, session)
+                val cachedCount = dao.getPlansDirect().size
+                Log.d(TAG_PLANS_SYNC, "refreshStatusFromServer completed: serverPlans=${res.data.plans.size}, totalCachedPlans=$cachedCount")
+                PlansRefreshOutcome.Success(finalAcc, cachedCount)
+            }
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_PLANS_SYNC, "fetchAccountStatus HttpError: code=${res.code}, msg=${res.message}")
+                PlansRefreshOutcome.Error(
+                    "فشل تحديث الباقات من الخادم (HTTP ${res.code}). تم الإبقاء على الباقات المحفوظة محلياً.",
+                    account
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_PLANS_SYNC, "fetchAccountStatus NetworkError: ${res.message}")
+                PlansRefreshOutcome.Error(
+                    "تعذر الاتصال بالخادم أثناء تحديث الباقات: ${res.message}. تم الإبقاء على الباقات المحفوظة محلياً.",
+                    account
+                )
+            }
+            TransportCallResult.NotConfigured -> {
+                PlansRefreshOutcome.Error("الخدمة السحابية غير مهيأة", account)
+            }
+        }
     }
 
     suspend fun registerCloudCredentials(
@@ -493,6 +602,7 @@ object SyncManager {
         if (!transport.isConfigured()) {
             return AuthActionResult.Error("يرجى إعداد مفتاح Supabase أولاً")
         }
+        Log.d(TAG_CLOUD_RECOVERY, "signInCloudCredentials start: identifier=${emailOrPhone.trim()}")
         return when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
             is TransportCallResult.Success -> {
                 val dao = db(context).syncDao()
@@ -510,18 +620,98 @@ object SyncManager {
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
-                var finalAcc = if (bootRes is TransportCallResult.Success) {
-                    applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
-                } else updatedLocal
+                var finalAcc = when (bootRes) {
+                    is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
+                    is TransportCallResult.HttpError -> {
+                        Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during sign-in: code=${bootRes.code}, msg=${bootRes.message}")
+                        return AuthActionResult.Error("تم التحقق من كلمة المرور لكن تعذر مزامنة حالة الحساب (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}")
+                    }
+                    is TransportCallResult.NetworkError -> {
+                        Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during sign-in: ${bootRes.message}")
+                        return AuthActionResult.Error("تعذر مزامنة حالة الحساب مع الخادم: ${bootRes.message}")
+                    }
+                    TransportCallResult.NotConfigured -> {
+                        return AuthActionResult.Error("الخدمة السحابية غير مهيأة")
+                    }
+                }
+
+                // Ensure available_plans are fetched/refreshed after sign-in too
+                if (dao.getPlansDirect().isEmpty()) {
+                    val statusRes = transport.fetchAccountStatus(context, authRes.data, finalAcc)
+                    if (statusRes is TransportCallResult.Success && statusRes.data.found) {
+                        finalAcc = applyServerStatus(context, dao, finalAcc, statusRes.data, authRes.data)
+                    }
+                }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
-                val recovered = recoverCloudWorkersIntoLocalRoom(context, authRes.data)
-                AuthActionResult.Success(finalAcc, recoveredWorkersCount = recovered)
+
+                when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, authRes.data, allowEmptyFoundSuccess = true)) {
+                    is CloudRecoveryOutcome.Success -> {
+                        Log.d(
+                            TAG_CLOUD_RECOVERY,
+                            "signInCloudCredentials success: workers=${recovery.summary.workersCount}, ops=${recovery.summary.operationsCount}"
+                        )
+                        AuthActionResult.Success(
+                            account = finalAcc,
+                            recoveredWorkersCount = recovery.summary.workersCount,
+                            recoveredOperationsCount = recovery.summary.operationsCount,
+                            recoveredWorkers = recovery.summary.recoveredWorkers
+                        )
+                    }
+                    is CloudRecoveryOutcome.Error -> {
+                        Log.e(TAG_CLOUD_RECOVERY, "signInCloudCredentials recovery failed: ${recovery.message}")
+                        AuthActionResult.Error(recovery.message)
+                    }
+                }
             }
-            is TransportCallResult.HttpError -> AuthActionResult.Error(friendlyAuthError(authRes.message))
-            is TransportCallResult.NetworkError -> AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "signInWithCredentials HttpError: code=${authRes.code}, msg=${authRes.message}")
+                AuthActionResult.Error(friendlyAuthError(authRes.message))
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "signInWithCredentials NetworkError: ${authRes.message}")
+                AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
+            }
             TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
         }
+    }
+
+    suspend fun recoverCloudDataNow(context: Context): CloudRecoveryOutcome = recoveryMutex.withLock {
+        val account = ensureInitializedOffline(context)
+        Log.d(TAG_CLOUD_RECOVERY, "recoverCloudDataNow requested: localUserId=${account.localUserId}, isAuth=${account.isAuthenticatedUser}")
+        if (!transport.isConfigured()) {
+            return@withLock CloudRecoveryOutcome.Error("الخدمة السحابية غير مهيأة بعد.")
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return@withLock CloudRecoveryOutcome.Error("لا يوجد اتصال بالإنترنت. يرجى الاتصال بالشبكة لاستعادة الحسابات من السحابة.")
+        }
+        val session = when (val sessionRes = transport.ensureSession(context)) {
+            is TransportCallResult.Success -> sessionRes.data
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "recoverCloudDataNow ensureSession HttpError: ${sessionRes.code} ${sessionRes.message}")
+                return@withLock CloudRecoveryOutcome.Error(
+                    if (sessionRes.message.contains("REAUTH_REQUIRED")) {
+                        "انتهت جلسة الحساب السحابي، يرجى إعادة تسجيل الدخول."
+                    } else {
+                        "تعذر التحقق من الجلسة (HTTP ${sessionRes.code})."
+                    },
+                    isNotAuthenticated = sessionRes.code == 401
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                return@withLock CloudRecoveryOutcome.Error("تعذر الاتصال بالخادم: ${sessionRes.message}")
+            }
+            TransportCallResult.NotConfigured -> {
+                return@withLock CloudRecoveryOutcome.Error("الخدمة السحابية غير مهيأة.")
+            }
+        }
+        if (session.isAnonymous || !account.isAuthenticatedUser) {
+            return@withLock CloudRecoveryOutcome.Error(
+                "يرجى تسجيل الدخول بحسابك السحابي (البريد أو الهاتف وكلمة المرور) أولاً لاستعادة بيانات العمال.",
+                isNotAuthenticated = true
+            )
+        }
+        recoverCloudWorkersIntoLocalRoomWithOutcome(context, session, allowEmptyFoundSuccess = false)
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
@@ -765,18 +955,90 @@ object SyncManager {
         return parsed ?: fallback
     }
 
-    private suspend fun recoverCloudWorkersIntoLocalRoom(context: Context, session: SupabaseSession): Int {
-        val res = transport.pullUserCloudData(context, session)
-        if (res !is TransportCallResult.Success || !res.data.found) return 0
-        val cloud = res.data
+    private suspend fun recoverCloudWorkersIntoLocalRoomWithOutcome(
+        context: Context,
+        session: SupabaseSession,
+        allowEmptyFoundSuccess: Boolean
+    ): CloudRecoveryOutcome {
+        Log.d(TAG_CLOUD_RECOVERY, "recoverCloudWorkersIntoLocalRoom start: allowEmptyFoundSuccess=$allowEmptyFoundSuccess")
+        val cloud = when (val res = transport.pullUserCloudData(context, session)) {
+            is TransportCallResult.Success -> res.data
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData failed HTTP ${res.code}: ${res.message}")
+                return CloudRecoveryOutcome.Error(
+                    "فشل استدعاء الخادم لاسترجاع البيانات (HTTP ${res.code}): ${res.message.take(120)}"
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData failed network: ${res.message}")
+                return CloudRecoveryOutcome.Error("تعذر الاتصال بالخادم أثناء استرجاع البيانات: ${res.message}")
+            }
+            TransportCallResult.NotConfigured -> {
+                return CloudRecoveryOutcome.Error("الخدمة السحابية غير مهيأة.")
+            }
+        }
+
+        if (!cloud.found) {
+            if (cloud.errorMessage.isNotBlank()) {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData returned found=false with error: ${cloud.errorMessage}")
+                return CloudRecoveryOutcome.Error("رفض الخادم استرجاع البيانات: ${cloud.errorMessage}")
+            }
+            if (!allowEmptyFoundSuccess) {
+                Log.w(TAG_CLOUD_RECOVERY, "pullUserCloudData returned found=false (no cloud records for user)")
+                return CloudRecoveryOutcome.Error("لم يتم العثور على بيانات عمال محفوظة لهذا الحساب في السحابة.")
+            }
+            Log.d(TAG_CLOUD_RECOVERY, "pullUserCloudData found=false (new/empty cloud account), continuing sign-in cleanly")
+            return CloudRecoveryOutcome.Success(
+                CloudRecoverySummary(
+                    workersCount = 0,
+                    operationsCount = 0,
+                    transactionsCount = 0,
+                    salaryHistoriesCount = 0,
+                    leavesCount = 0,
+                    pieceTypesCount = 0,
+                    currenciesCount = 0,
+                    recoveredWorkers = emptyList(),
+                    activeWorker = null
+                )
+            )
+        }
+
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
-        val registered = prefs.getStringSet("registered_users", emptySet())
+        val registeredByLower = linkedMapOf<String, String>()
+        prefs.getStringSet("registered_users", emptySet())
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
-            ?.toMutableSet() ?: mutableSetOf()
+            ?.forEach { existing ->
+                val norm = existing.lowercase()
+                if (!registeredByLower.containsKey(norm)) {
+                    registeredByLower[norm] = existing
+                }
+            }
+
         val recoveredKeys = linkedSetOf<String>()
-        val deletedKeys = mutableSetOf<String>()
+        val deletedKeysLower = mutableSetOf<String>()
         val defaultAliasTargets = linkedMapOf<String, String>()
+
+        var txCount = 0
+        var shCount = 0
+        var lvCount = 0
+        var ptCount = 0
+        var curCount = 0
+
+        fun addRegisteredCanonical(name: String) {
+            val trimmed = name.trim()
+            if (trimmed.isBlank()) return
+            registeredByLower[trimmed.lowercase()] = trimmed
+        }
+
+        fun removeRegisteredCanonical(name: String) {
+            registeredByLower.remove(name.trim().lowercase())
+        }
+
+        fun resolveCanonicalExistingOrNew(key: String): String {
+            val trimmed = key.trim()
+            return registeredByLower[trimmed.lowercase()] ?: trimmed
+        }
 
         fun normalizeWorkerKey(rawKey: String, employeeName: String = ""): String {
             val trimmedKey = rawKey.trim()
@@ -812,249 +1074,281 @@ object SyncManager {
             }
         }
 
-        cloud.workers.forEach { w ->
-            val rawKey = w.optString("local_worker_key").trim()
-            val rawEmpName = w.optString("employee_name").trim()
-            val key = normalizeWorkerKey(rawKey, rawEmpName)
-            if (key.isBlank()) return@forEach
-            if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
-                defaultAliasTargets[rawKey.lowercase()] = key
-                defaultAliasTargets["default"] = key
-                defaultAliasTargets[""] = key
-            }
-            val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
-            val isWorkerDeleted = w.optBoolean("is_deleted", false)
-            if (isWorkerDeleted) {
-                registered.remove(key)
-                deletedKeys.add(key)
-                return@forEach
-            }
-            val workerDb = AppDatabase.getDatabaseForUser(context, key)
-            val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
-            val workerCurrency = w.optString("currency", existingSettings?.currency ?: "ريال يمني")
-                .ifBlank { "ريال يمني" }
-            if (existingSettings == null || existingSettings.employeeName.isBlank() || serverUpdatedMs >= existingSettings.updatedAt) {
-                workerDb.salaryDao().insertOrUpdateSalarySettings(
-                    SalarySettings(
-                        id = 1,
-                        employeeName = rawEmpName.ifBlank { key },
-                        workMode = w.optString("work_mode", existingSettings?.workMode ?: "MONTHLY"),
-                        monthlySalary = w.optDouble("monthly_salary", existingSettings?.monthlySalary ?: 0.0),
-                        currency = workerCurrency,
-                        standardSpendingAmount = w.optDouble("standard_spending_amount", existingSettings?.standardSpendingAmount ?: 0.0),
-                        openingBalance = w.optDouble("opening_balance", existingSettings?.openingBalance ?: 0.0),
-                        startWorkDate = w.optLong("start_work_date", existingSettings?.startWorkDate ?: System.currentTimeMillis()),
-                        stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
-                        isWorkPaused = w.optBoolean("is_work_paused", existingSettings?.isWorkPaused ?: false),
-                        isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", existingSettings?.isSpendingDeductedFromSalary ?: true),
-                        updatedAt = serverUpdatedMs,
-                        syncState = "SYNCED"
-                    )
-                )
-            }
-            ensureCurrenciesSeeded(workerDb, workerCurrency)
-            registered.add(key)
-            recoveredKeys.add(key)
-        }
-
-        fun resolveCanonicalChildKey(rawKey: String): String {
-            val trimmed = rawKey.trim()
-            if (trimmed.isBlank() || trimmed.equals("default", ignoreCase = true)) {
-                defaultAliasTargets[trimmed.lowercase()]?.let { return it }
-                defaultAliasTargets["default"]?.let { return it }
-                if (recoveredKeys.size == 1) return recoveredKeys.first()
-            }
-            return trimmed
-        }
-
-        suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
-            val key = resolveCanonicalChildKey(rawKey)
-            if (key.isBlank() || deletedKeys.contains(key)) return null
-            val db = AppDatabase.getDatabaseForUser(context, key)
-            if (!recoveredKeys.contains(key)) {
-                val existingSettings = db.salaryDao().getSalarySettingsDirect()
-                if (existingSettings == null || existingSettings.employeeName.isBlank()) {
-                    db.salaryDao().insertOrUpdateSalarySettings(
+        try {
+            cloud.workers.forEach { w ->
+                val rawKey = w.optString("local_worker_key").trim()
+                val rawEmpName = w.optString("employee_name").trim()
+                val key = resolveCanonicalExistingOrNew(normalizeWorkerKey(rawKey, rawEmpName))
+                if (key.isBlank()) return@forEach
+                if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
+                    defaultAliasTargets[rawKey.lowercase()] = key
+                    defaultAliasTargets["default"] = key
+                    defaultAliasTargets[""] = key
+                    registeredByLower.remove("default")
+                }
+                val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
+                val isWorkerDeleted = w.optBoolean("is_deleted", false)
+                if (isWorkerDeleted) {
+                    removeRegisteredCanonical(key)
+                    deletedKeysLower.add(key.lowercase())
+                    return@forEach
+                }
+                val workerDb = AppDatabase.getDatabaseForUser(context, key)
+                val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
+                val workerCurrency = w.optString("currency", existingSettings?.currency ?: "ريال يمني")
+                    .ifBlank { "ريال يمني" }
+                if (existingSettings == null || existingSettings.employeeName.isBlank() || serverUpdatedMs >= existingSettings.updatedAt) {
+                    workerDb.salaryDao().insertOrUpdateSalarySettings(
                         SalarySettings(
                             id = 1,
-                            employeeName = key,
-                            updatedAt = existingSettings?.updatedAt ?: System.currentTimeMillis(),
+                            employeeName = rawEmpName.ifBlank { key },
+                            workMode = w.optString("work_mode", existingSettings?.workMode ?: "MONTHLY"),
+                            monthlySalary = w.optDouble("monthly_salary", existingSettings?.monthlySalary ?: 0.0),
+                            currency = workerCurrency,
+                            standardSpendingAmount = w.optDouble("standard_spending_amount", existingSettings?.standardSpendingAmount ?: 0.0),
+                            openingBalance = w.optDouble("opening_balance", existingSettings?.openingBalance ?: 0.0),
+                            startWorkDate = w.optLong("start_work_date", existingSettings?.startWorkDate ?: System.currentTimeMillis()),
+                            stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
+                            isWorkPaused = w.optBoolean("is_work_paused", existingSettings?.isWorkPaused ?: false),
+                            isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", existingSettings?.isSpendingDeductedFromSalary ?: true),
+                            updatedAt = serverUpdatedMs,
                             syncState = "SYNCED"
                         )
                     )
                 }
-                ensureCurrenciesSeeded(db, existingSettings?.currency)
-                registered.add(key)
+                ensureCurrenciesSeeded(workerDb, workerCurrency)
+                addRegisteredCanonical(key)
                 recoveredKeys.add(key)
             }
-            return db
-        }
 
-        // Restore custom & worker currencies across matched worker(s)
-        cloud.currencies.forEach { c ->
-            val localId = c.optString("local_currency_id").ifBlank { c.optString("local_id") }.trim()
-            if (localId.isBlank()) return@forEach
-            val rawWorkerKey = c.optString("local_worker_key").trim()
-            val isSharedLegacyCurrency = rawWorkerKey.isBlank() || rawWorkerKey.equals("default", ignoreCase = true)
-            val targetDbs: List<AppDatabase> = if (isSharedLegacyCurrency && recoveredKeys.isNotEmpty()) {
-                recoveredKeys.mapNotNull { key -> resolveWorkerDbForChild(key) }
-            } else {
-                listOfNotNull(resolveWorkerDbForChild(rawWorkerKey.ifBlank { "default" }))
+            fun resolveCanonicalChildKey(rawKey: String): String {
+                val trimmed = rawKey.trim()
+                if (trimmed.isBlank() || trimmed.equals("default", ignoreCase = true)) {
+                    defaultAliasTargets[trimmed.lowercase()]?.let { return it }
+                    defaultAliasTargets["default"]?.let { return it }
+                    if (recoveredKeys.size == 1) return recoveredKeys.first()
+                }
+                return resolveCanonicalExistingOrNew(trimmed)
             }
-            val isDeleted = c.optBoolean("is_deleted", false)
-            val name = c.optString("name", "").trim()
-            val symbol = c.optString("symbol", name).ifBlank { name }
-            val flag = c.optString("flag", "💱").ifBlank { "💱" }
-            val isCustom = c.optBoolean("is_custom", true)
-            targetDbs.forEach { db ->
-                val curDao = db.currencyDao()
-                if (isDeleted) {
-                    curDao.deleteCurrencyById(localId)
-                } else if (name.isNotBlank()) {
-                    curDao.insertCurrency(
-                        CurrencyItem(
-                            id = localId,
-                            name = name,
-                            symbol = symbol,
-                            flag = flag,
-                            isCustom = isCustom
+
+            suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
+                val key = resolveCanonicalChildKey(rawKey)
+                if (key.isBlank() || deletedKeysLower.contains(key.lowercase())) return null
+                val db = AppDatabase.getDatabaseForUser(context, key)
+                if (recoveredKeys.none { it.equals(key, ignoreCase = true) }) {
+                    val existingSettings = db.salaryDao().getSalarySettingsDirect()
+                    if (existingSettings == null || existingSettings.employeeName.isBlank()) {
+                        db.salaryDao().insertOrUpdateSalarySettings(
+                            SalarySettings(
+                                id = 1,
+                                employeeName = key,
+                                updatedAt = existingSettings?.updatedAt ?: System.currentTimeMillis(),
+                                syncState = "SYNCED"
+                            )
                         )
-                    )
+                    }
+                    ensureCurrenciesSeeded(db, existingSettings?.currency)
+                    addRegisteredCanonical(key)
+                    recoveredKeys.add(key)
+                }
+                return db
+            }
+
+            // Restore custom & worker currencies across matched worker(s)
+            cloud.currencies.forEach { c ->
+                val localId = c.optString("local_currency_id").ifBlank { c.optString("local_id") }.trim()
+                if (localId.isBlank()) return@forEach
+                val rawWorkerKey = c.optString("local_worker_key").trim()
+                val isSharedLegacyCurrency = rawWorkerKey.isBlank() || rawWorkerKey.equals("default", ignoreCase = true)
+                val targetDbs: List<AppDatabase> = if (isSharedLegacyCurrency && recoveredKeys.isNotEmpty()) {
+                    recoveredKeys.mapNotNull { key -> resolveWorkerDbForChild(key) }
+                } else {
+                    listOfNotNull(resolveWorkerDbForChild(rawWorkerKey.ifBlank { "default" }))
+                }
+                val isDeleted = c.optBoolean("is_deleted", false)
+                val name = c.optString("name", "").trim()
+                val symbol = c.optString("symbol", name).ifBlank { name }
+                val flag = c.optString("flag", "💱").ifBlank { "💱" }
+                val isCustom = c.optBoolean("is_custom", true)
+                var applied = false
+                targetDbs.forEach { db ->
+                    val curDao = db.currencyDao()
+                    if (isDeleted) {
+                        curDao.deleteCurrencyById(localId)
+                    } else if (name.isNotBlank()) {
+                        curDao.insertCurrency(
+                            CurrencyItem(
+                                id = localId,
+                                name = name,
+                                symbol = symbol,
+                                flag = flag,
+                                isCustom = isCustom
+                            )
+                        )
+                        applied = true
+                    }
+                }
+                if (applied) curCount++
+            }
+
+            // LWW merge + tombstone propagation for transactions
+            cloud.transactions.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val txDao = db.transactionDao()
+                list.forEach { t ->
+                    val cuuid = t.optString("client_uuid").trim()
+                    if (cuuid.isBlank()) return@forEach
+                    val txTime = t.optLong("tx_timestamp", t.optLong("timestamp", System.currentTimeMillis()))
+                    val serverUpdatedMs = resolveServerUpdatedMs(t, txTime)
+                    val serverDeleted = t.optBoolean("is_deleted", false)
+                    val existing = txDao.getTransactionByClientUuid(cuuid)
+                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                        txDao.insertTransaction(
+                            Transaction(
+                                id = existing?.id ?: 0,
+                                type = t.optString("type", existing?.type ?: "SPENDING"),
+                                amount = t.optDouble("amount", existing?.amount ?: 0.0),
+                                timestamp = txTime,
+                                voiceNotePath = existing?.voiceNotePath,
+                                voiceText = if (t.isNull("voice_text")) null else t.optString("voice_text"),
+                                pieceName = if (t.isNull("piece_name")) null else t.optString("piece_name"),
+                                pieceQuantity = t.optDouble("piece_quantity", existing?.pieceQuantity ?: 0.0),
+                                pieceUnitPrice = t.optDouble("piece_unit_price", existing?.pieceUnitPrice ?: 0.0),
+                                clientUuid = cuuid,
+                                updatedAt = serverUpdatedMs,
+                                syncState = "SYNCED",
+                                isDeleted = serverDeleted
+                            )
+                        )
+                    }
+                    if (!serverDeleted) txCount++
                 }
             }
-        }
 
-        // LWW merge + tombstone propagation for transactions
-        cloud.transactions.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
-            val db = resolveWorkerDbForChild(key) ?: return@forEach
-            val txDao = db.transactionDao()
-            list.forEach { t ->
-                val cuuid = t.optString("client_uuid").trim()
-                if (cuuid.isBlank()) return@forEach
-                val serverUpdatedMs = resolveServerUpdatedMs(t, t.optLong("tx_timestamp", System.currentTimeMillis()))
-                val serverDeleted = t.optBoolean("is_deleted", false)
-                val existing = txDao.getTransactionByClientUuid(cuuid)
-                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
-                    txDao.insertTransaction(
-                        Transaction(
-                            id = existing?.id ?: 0,
-                            type = t.optString("type", existing?.type ?: "SPENDING"),
-                            amount = t.optDouble("amount", existing?.amount ?: 0.0),
-                            timestamp = t.optLong("tx_timestamp", existing?.timestamp ?: System.currentTimeMillis()),
-                            voiceNotePath = existing?.voiceNotePath,
-                            voiceText = if (t.isNull("voice_text")) null else t.optString("voice_text"),
-                            pieceName = if (t.isNull("piece_name")) null else t.optString("piece_name"),
-                            pieceQuantity = t.optDouble("piece_quantity", existing?.pieceQuantity ?: 0.0),
-                            pieceUnitPrice = t.optDouble("piece_unit_price", existing?.pieceUnitPrice ?: 0.0),
-                            clientUuid = cuuid,
-                            updatedAt = serverUpdatedMs,
-                            syncState = "SYNCED",
-                            isDeleted = serverDeleted
+            // LWW merge + tombstone propagation for piece types
+            cloud.pieceTypes.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val ptDao = db.pieceTypeDao()
+                list.forEach { pt ->
+                    val cuuid = pt.optString("client_uuid").trim()
+                    if (cuuid.isBlank()) return@forEach
+                    val serverUpdatedMs = resolveServerUpdatedMs(pt, pt.optLong("created_at", System.currentTimeMillis()))
+                    val serverDeleted = pt.optBoolean("is_deleted", false)
+                    val existing = ptDao.getPieceTypeByClientUuid(cuuid)
+                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                        ptDao.insertPieceType(
+                            PieceType(
+                                id = existing?.id ?: 0,
+                                name = pt.optString("name", existing?.name ?: ""),
+                                unitPrice = pt.optDouble("unit_price", existing?.unitPrice ?: 0.0),
+                                createdAt = pt.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
+                                clientUuid = cuuid,
+                                updatedAt = serverUpdatedMs,
+                                syncState = "SYNCED",
+                                isDeleted = serverDeleted
+                            )
                         )
-                    )
+                    }
+                    if (!serverDeleted) ptCount++
                 }
             }
-        }
 
-        // LWW merge + tombstone propagation for piece types
-        cloud.pieceTypes.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
-            val db = resolveWorkerDbForChild(key) ?: return@forEach
-            val ptDao = db.pieceTypeDao()
-            list.forEach { pt ->
-                val cuuid = pt.optString("client_uuid").trim()
-                if (cuuid.isBlank()) return@forEach
-                val serverUpdatedMs = resolveServerUpdatedMs(pt, pt.optLong("created_at", System.currentTimeMillis()))
-                val serverDeleted = pt.optBoolean("is_deleted", false)
-                val existing = ptDao.getPieceTypeByClientUuid(cuuid)
-                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
-                    ptDao.insertPieceType(
-                        PieceType(
-                            id = existing?.id ?: 0,
-                            name = pt.optString("name", existing?.name ?: ""),
-                            unitPrice = pt.optDouble("unit_price", existing?.unitPrice ?: 0.0),
-                            createdAt = pt.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
-                            clientUuid = cuuid,
-                            updatedAt = serverUpdatedMs,
-                            syncState = "SYNCED",
-                            isDeleted = serverDeleted
+            // LWW merge + tombstone propagation for leaves
+            cloud.leaves.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val lvDao = db.leaveDao()
+                list.forEach { lv ->
+                    val cuuid = lv.optString("client_uuid").trim()
+                    if (cuuid.isBlank()) return@forEach
+                    val serverUpdatedMs = resolveServerUpdatedMs(lv, lv.optLong("created_at", System.currentTimeMillis()))
+                    val serverDeleted = lv.optBoolean("is_deleted", false)
+                    val existing = lvDao.getLeaveByClientUuid(cuuid)
+                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                        lvDao.insertLeave(
+                            LeaveRecord(
+                                id = existing?.id ?: 0,
+                                startDate = lv.optLong("start_date", existing?.startDate ?: 0L),
+                                endDate = if (lv.isNull("end_date")) null else lv.optLong("end_date"),
+                                reason = lv.optString("reason", existing?.reason ?: "إجازة"),
+                                createdAt = lv.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
+                                clientUuid = cuuid,
+                                updatedAt = serverUpdatedMs,
+                                syncState = "SYNCED",
+                                isDeleted = serverDeleted
+                            )
                         )
-                    )
+                    }
+                    if (!serverDeleted) lvCount++
                 }
             }
-        }
 
-        // LWW merge + tombstone propagation for leaves
-        cloud.leaves.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
-            val db = resolveWorkerDbForChild(key) ?: return@forEach
-            val lvDao = db.leaveDao()
-            list.forEach { lv ->
-                val cuuid = lv.optString("client_uuid").trim()
-                if (cuuid.isBlank()) return@forEach
-                val serverUpdatedMs = resolveServerUpdatedMs(lv, lv.optLong("created_at", System.currentTimeMillis()))
-                val serverDeleted = lv.optBoolean("is_deleted", false)
-                val existing = lvDao.getLeaveByClientUuid(cuuid)
-                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
-                    lvDao.insertLeave(
-                        LeaveRecord(
-                            id = existing?.id ?: 0,
-                            startDate = lv.optLong("start_date", existing?.startDate ?: 0L),
-                            endDate = if (lv.isNull("end_date")) null else lv.optLong("end_date"),
-                            reason = lv.optString("reason", existing?.reason ?: "إجازة"),
-                            createdAt = lv.optLong("created_at", existing?.createdAt ?: System.currentTimeMillis()),
-                            clientUuid = cuuid,
-                            updatedAt = serverUpdatedMs,
-                            syncState = "SYNCED",
-                            isDeleted = serverDeleted
+            // LWW merge + tombstone propagation for salary histories
+            cloud.salaryHistories.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val shDao = db.salaryHistoryDao()
+                list.forEach { sh ->
+                    val cuuid = sh.optString("client_uuid").trim()
+                    if (cuuid.isBlank()) return@forEach
+                    val serverUpdatedMs = resolveServerUpdatedMs(sh, sh.optLong("effective_start_date", System.currentTimeMillis()))
+                    val serverDeleted = sh.optBoolean("is_deleted", false)
+                    val existing = shDao.getSalaryHistoryByClientUuid(cuuid)
+                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                        shDao.insertSalaryHistory(
+                            SalaryHistory(
+                                id = existing?.id ?: 0,
+                                monthlySalary = sh.optDouble("monthly_salary", existing?.monthlySalary ?: 0.0),
+                                dailyRate = sh.optDouble("daily_rate", existing?.dailyRate ?: 0.0),
+                                effectiveStartDate = sh.optLong("effective_start_date", existing?.effectiveStartDate ?: 0L),
+                                note = sh.optString("note", existing?.note ?: ""),
+                                clientUuid = cuuid,
+                                updatedAt = serverUpdatedMs,
+                                syncState = "SYNCED",
+                                isDeleted = serverDeleted
+                            )
                         )
-                    )
+                    }
+                    if (!serverDeleted) shCount++
                 }
             }
+        } catch (e: Exception) {
+            Log.e(TAG_ROOM_DB, "Room write failed during cloud recovery: ${e.message}", e)
+            return CloudRecoveryOutcome.Error("تعذر حفظ البيانات المسترجعة في قاعدة البيانات المحلية: ${e.localizedMessage ?: "خطأ غير معروف"}")
         }
 
-        // LWW merge + tombstone propagation for salary histories
-        cloud.salaryHistories.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
-            val db = resolveWorkerDbForChild(key) ?: return@forEach
-            val shDao = db.salaryHistoryDao()
-            list.forEach { sh ->
-                val cuuid = sh.optString("client_uuid").trim()
-                if (cuuid.isBlank()) return@forEach
-                val serverUpdatedMs = resolveServerUpdatedMs(sh, sh.optLong("effective_start_date", System.currentTimeMillis()))
-                val serverDeleted = sh.optBoolean("is_deleted", false)
-                val existing = shDao.getSalaryHistoryByClientUuid(cuuid)
-                if (existing == null || serverUpdatedMs >= existing.updatedAt) {
-                    shDao.insertSalaryHistory(
-                        SalaryHistory(
-                            id = existing?.id ?: 0,
-                            monthlySalary = sh.optDouble("monthly_salary", existing?.monthlySalary ?: 0.0),
-                            dailyRate = sh.optDouble("daily_rate", existing?.dailyRate ?: 0.0),
-                            effectiveStartDate = sh.optLong("effective_start_date", existing?.effectiveStartDate ?: 0L),
-                            note = sh.optString("note", existing?.note ?: ""),
-                            clientUuid = cuuid,
-                            updatedAt = serverUpdatedMs,
-                            syncState = "SYNCED",
-                            isDeleted = serverDeleted
-                        )
-                    )
-                }
+        val finalRegistered = registeredByLower.values.toList()
+        var activeResolved: String? = prefs.getString("active_user", null)?.trim()
+        if (finalRegistered.isNotEmpty()) {
+            val matchedExisting = activeResolved?.let { curr ->
+                finalRegistered.firstOrNull { it.equals(curr, ignoreCase = true) }
             }
-        }
-
-        if (registered.isNotEmpty()) {
-            val existingActive = prefs.getString("active_user", null)?.trim()
-            val active = if (!existingActive.isNullOrBlank() && registered.contains(existingActive)) {
-                existingActive
-            } else {
-                recoveredKeys.firstOrNull() ?: registered.first()
-            }
+            activeResolved = matchedExisting ?: recoveredKeys.firstOrNull() ?: finalRegistered.first()
             val editor = prefs.edit()
-                .putStringSet("registered_users", HashSet(registered))
-                .putString("active_user", active)
+                .putStringSet("registered_users", LinkedHashSet(finalRegistered))
+                .putString("active_user", activeResolved)
             if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
-                editor.putString("legacy_db_owner", active)
+                editor.putString("legacy_db_owner", activeResolved)
             }
             editor.commit()
         }
-        return recoveredKeys.size
+
+        val opsCount = txCount + shCount + lvCount + ptCount
+        Log.d(
+            TAG_CLOUD_RECOVERY,
+            "recoverCloudWorkersIntoLocalRoom completed: workers=${recoveredKeys.size}, active=$activeResolved, tx=$txCount, sh=$shCount, leaves=$lvCount, pieces=$ptCount, currencies=$curCount"
+        )
+        return CloudRecoveryOutcome.Success(
+            CloudRecoverySummary(
+                workersCount = recoveredKeys.size,
+                operationsCount = opsCount,
+                transactionsCount = txCount,
+                salaryHistoriesCount = shCount,
+                leavesCount = lvCount,
+                pieceTypesCount = ptCount,
+                currenciesCount = curCount,
+                recoveredWorkers = recoveredKeys.toList(),
+                activeWorker = activeResolved
+            )
+        )
     }
 
     fun normalizeWhatsappDigits(raw: String?): String {

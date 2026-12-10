@@ -231,6 +231,7 @@ fun SubscriptionPaywallDialog(
     plans: List<CachedPlanEntity>,
     payments: List<CachedPaymentEntity>,
     isBusy: Boolean,
+    plansSyncError: String? = null,
     onSubmitManualPayment: (
         plan: CachedPlanEntity,
         transferReference: String,
@@ -386,12 +387,52 @@ fun SubscriptionPaywallDialog(
 
                 val activeTransferPlan = selectedPlanForTransfer
                 if (activeTransferPlan == null) {
-                    Text(
-                        text = "اختر باقة الاشتراك (الدفع بالتحويل البنكي / الحوالة)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.text
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "اختر باقة الاشتراك (الدفع بالتحويل البنكي / الحوالة)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (plans.isNotEmpty()) {
+                            TextButton(
+                                onClick = onRefreshStatus,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("refresh_plans_now_button")
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("تحديث الباقات الآن", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    if (!plansSyncError.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CrimsonRed.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("plans_sync_error_banner")
+                        ) {
+                            Text(
+                                text = plansSyncError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CrimsonRed,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
 
                     if (plans.isEmpty()) {
                         Surface(
@@ -425,9 +466,15 @@ fun SubscriptionPaywallDialog(
                                         .heightIn(min = 48.dp)
                                         .testTag("refresh_plans_empty_button")
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("تحديث الباقات الآن")
+                                    if (isBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("جاري تحديث الباقات...")
+                                    } else {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("تحديث الباقات الآن")
+                                    }
                                 }
                             }
                         }

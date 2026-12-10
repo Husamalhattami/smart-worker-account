@@ -1,10 +1,12 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
+import com.example.backup.*
 import com.example.data.*
 import com.example.sync.*
 import com.example.util.*
@@ -226,6 +228,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _cloudAuthError = MutableStateFlow<String?>(null)
     val cloudAuthError: StateFlow<String?> = _cloudAuthError.asStateFlow()
 
+    private val _isCloudRecoveryBusy = MutableStateFlow(false)
+    val isCloudRecoveryBusy: StateFlow<Boolean> = _isCloudRecoveryBusy.asStateFlow()
+
+    private val _isPlansRefreshing = MutableStateFlow(false)
+    val isPlansRefreshing: StateFlow<Boolean> = _isPlansRefreshing.asStateFlow()
+
+    private val _plansSyncError = MutableStateFlow<String?>(null)
+    val plansSyncError: StateFlow<String?> = _plansSyncError.asStateFlow()
+
+    private val _isBackupRestoreBusy = MutableStateFlow(false)
+    val isBackupRestoreBusy: StateFlow<Boolean> = _isBackupRestoreBusy.asStateFlow()
+
+    private val _lastBackupFileInfo = MutableStateFlow<BackupFileSummary?>(null)
+    val lastBackupFileInfo: StateFlow<BackupFileSummary?> = _lastBackupFileInfo.asStateFlow()
+
+    private val _pendingBackupInspection = MutableStateFlow<InspectedBackup?>(null)
+    val pendingBackupInspection: StateFlow<InspectedBackup?> = _pendingBackupInspection.asStateFlow()
+
+    private val _backupOperationResult = MutableStateFlow<Pair<Boolean, String>?>(null)
+    val backupOperationResult: StateFlow<Pair<Boolean, String>?> = _backupOperationResult.asStateFlow()
+
+    private val _savedBackupFiles = MutableStateFlow<List<File>>(BackupManager.listSavedBackupFiles(application))
+    val savedBackupFiles: StateFlow<List<File>> = _savedBackupFiles.asStateFlow()
+
     private val _adminSnapshot = MutableStateFlow<AdminDashboardSnapshot?>(null)
     val adminSnapshot: StateFlow<AdminDashboardSnapshot?> = _adminSnapshot.asStateFlow()
 
@@ -258,14 +284,35 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _cloudAuthError.value = null
     }
 
-    fun refreshSubscriptionStatus() {
+    fun refreshSubscriptionStatus(isManual: Boolean = false) {
+        if (_isPlansRefreshing.value) return
         viewModelScope.launch(Dispatchers.IO) {
-            val acc = SyncManager.refreshStatusFromServer(getApplication())
-            if (acc != null) {
-                val canWrite = SyncManager.canPerformWriteOperation(getApplication(), acc)
-                if (!canWrite && _requireSubscriptionPaywall.value) {
-                    // Keep paywall visible until activated
+            _isPlansRefreshing.value = true
+            if (isManual) {
+                _plansSyncError.value = null
+            }
+            try {
+                when (val outcome = SyncManager.refreshStatusFromServerWithOutcome(getApplication())) {
+                    is PlansRefreshOutcome.Success -> {
+                        _plansSyncError.value = null
+                        if (isManual) {
+                            val notice = if (outcome.plansCount > 0) {
+                                "✅ تم تحديث الباقات بنجاح (${outcome.plansCount} باقة)"
+                            } else {
+                                "⚠️ تم الاتصال بالخادم، لكن لا توجد باقات مفعلة حالياً."
+                            }
+                            _userNotice.tryEmit(notice)
+                        }
+                    }
+                    is PlansRefreshOutcome.Error -> {
+                        _plansSyncError.value = outcome.message
+                        if (isManual) {
+                            _userNotice.tryEmit("⚠️ ${outcome.message}")
+                        }
+                    }
                 }
+            } finally {
+                _isPlansRefreshing.value = false
             }
         }
     }
@@ -310,12 +357,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun signInCloudAccount(emailOrPhone: String, password: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             _cloudAuthBusy.value = true
+            _isCloudRecoveryBusy.value = true
             _cloudAuthError.value = null
             try {
                 when (val res = SyncManager.signInCloudCredentials(getApplication(), emailOrPhone, password)) {
                     is AuthActionResult.Success -> {
                         val msg = if (res.recoveredWorkersCount > 0) {
-                            "✅ تم تسجيل الدخول واستعادة ${res.recoveredWorkersCount} حساب عامل"
+                            "✅ تم استرجاع ${res.recoveredWorkersCount} حسابات و${res.recoveredOperationsCount} عملية"
                         } else {
                             "✅ تم تسجيل الدخول ومزامنة حالة الاشتراك"
                         }
@@ -330,7 +378,41 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             } finally {
+                _isCloudRecoveryBusy.value = false
                 _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun recoverAccountsFromCloud(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_isCloudRecoveryBusy.value) {
+            _userNotice.tryEmit("⏳ جاري استعادة الحسابات بالفعل، يرجى الانتظار...")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isCloudRecoveryBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val outcome = SyncManager.recoverCloudDataNow(getApplication())) {
+                    is CloudRecoveryOutcome.Success -> {
+                        val s = outcome.summary
+                        val msg = "✅ تم استرجاع ${s.workersCount} حسابات و${s.operationsCount} عملية"
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            _userNotice.tryEmit(msg)
+                            onComplete(true, msg)
+                        }
+                    }
+                    is CloudRecoveryOutcome.Error -> {
+                        _cloudAuthError.value = outcome.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${outcome.message}")
+                            onComplete(false, outcome.message)
+                        }
+                    }
+                }
+            } finally {
+                _isCloudRecoveryBusy.value = false
             }
         }
     }
@@ -566,18 +648,235 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal fun reloadRegisteredUsersFromPrefs() {
-        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())
-            ?.map { it.trim() }
-            ?.filter { it.isNotBlank() }
-            ?.toMutableSet() ?: mutableSetOf()
-        val savedActive = sharedPrefs.getString("active_user", null)?.trim()
-        if (!savedActive.isNullOrBlank()) usersSet.add(savedActive)
-        val sortedUsers = usersSet.toList().sorted()
+        val deduped = linkedMapOf<String, String>()
+        (sharedPrefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+            .forEach { deduped.putIfAbsent(it.lowercase(Locale.US), it) }
+        val savedActive = sharedPrefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }
+        if (savedActive != null && !deduped.containsKey(savedActive.lowercase(Locale.US))) {
+            deduped[savedActive.lowercase(Locale.US)] = savedActive
+        }
+        val sortedUsers = deduped.values.toList().sorted()
         registeredUsers.value = sortedUsers
-        val target = savedActive?.takeIf { it.isNotBlank() && usersSet.contains(it) } ?: sortedUsers.firstOrNull()
-        if (!target.isNullOrBlank()) {
-            activeUser.value = target
-            currentRepoFlow.value = getRepoForUser(target)
+        alwaysOpenDefaultAccount.value = sharedPrefs.getBoolean("always_open_default_account", false)
+        defaultAccountName.value = sharedPrefs.getString("default_account_name", null)
+        val target = savedActive?.let { act -> sortedUsers.firstOrNull { it.equals(act, ignoreCase = true) } }
+            ?: sortedUsers.firstOrNull()
+        activeUser.value = target
+        currentRepoFlow.value = getRepoForUser(target)
+    }
+
+    fun refreshSavedBackupFiles() {
+        _savedBackupFiles.value = BackupManager.listSavedBackupFiles(getApplication())
+    }
+
+    fun clearBackupOperationResult() {
+        _backupOperationResult.value = null
+    }
+
+    fun notifyBackupMessage(success: Boolean, message: String) {
+        _backupOperationResult.value = success to message
+    }
+
+    fun exportFullBackupToPhone(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_isBackupRestoreBusy.value) {
+            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                when (val outcome = BackupManager.saveFullBackupToDevice(getApplication())) {
+                    is ExportOutcome.Success -> {
+                        _lastBackupFileInfo.value = outcome.summary
+                        refreshSavedBackupFiles()
+                        _backupOperationResult.value = true to outcome.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit(outcome.message)
+                            onComplete(true, outcome.message)
+                        }
+                    }
+                    is ExportOutcome.Error -> {
+                        _backupOperationResult.value = false to outcome.reason
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit(outcome.reason)
+                            onComplete(false, outcome.reason)
+                        }
+                    }
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
+        }
+    }
+
+    fun exportFullBackupToUri(uri: Uri, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_isBackupRestoreBusy.value) {
+            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri)) {
+                    is ExportOutcome.Success -> {
+                        _lastBackupFileInfo.value = outcome.summary
+                        _backupOperationResult.value = true to outcome.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit(outcome.message)
+                            onComplete(true, outcome.message)
+                        }
+                    }
+                    is ExportOutcome.Error -> {
+                        _backupOperationResult.value = false to outcome.reason
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit(outcome.reason)
+                            onComplete(false, outcome.reason)
+                        }
+                    }
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
+        }
+    }
+
+    fun prepareFullBackupForShare(onReady: (File, BackupFileSummary) -> Unit, onFailure: (String) -> Unit = {}) {
+        if (_isBackupRestoreBusy.value) {
+            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to msg
+            onFailure(msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                when (val outcome = BackupManager.prepareShareBackupFile(getApplication())) {
+                    is ExportOutcome.Success -> {
+                        _lastBackupFileInfo.value = outcome.summary
+                        val file = outcome.file
+                        if (file != null) {
+                            withContext(Dispatchers.Main) {
+                                _userNotice.tryEmit(outcome.message)
+                                onReady(file, outcome.summary)
+                            }
+                        } else {
+                            val err = "❌ تعذر العثور على الملف المؤقت للمشاركة."
+                            _backupOperationResult.value = false to err
+                            withContext(Dispatchers.Main) { onFailure(err) }
+                        }
+                    }
+                    is ExportOutcome.Error -> {
+                        _backupOperationResult.value = false to outcome.reason
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit(outcome.reason)
+                            onFailure(outcome.reason)
+                        }
+                    }
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
+        }
+    }
+
+    fun inspectBackupFromUri(uri: Uri) {
+        if (_isBackupRestoreBusy.value) {
+            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri)
+                if (inspected != null) {
+                    _pendingBackupInspection.value = inspected
+                } else {
+                    val reason = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار."
+                    _backupOperationResult.value = false to reason
+                    _userNotice.tryEmit(reason)
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
+        }
+    }
+
+    fun inspectBackupFromFile(file: File) {
+        if (_isBackupRestoreBusy.value) {
+            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file)
+                if (inspected != null) {
+                    _pendingBackupInspection.value = inspected
+                } else {
+                    val reason = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية."
+                    _backupOperationResult.value = false to reason
+                    _userNotice.tryEmit(reason)
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
+        }
+    }
+
+    fun cancelPendingBackupRestore() {
+        val pending = _pendingBackupInspection.value
+        _pendingBackupInspection.value = null
+        BackupManager.cleanupInspectedBackup(pending)
+    }
+
+    fun confirmPendingBackupRestore(
+        selectedWorkers: Set<String>? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val inspected = _pendingBackupInspection.value ?: return
+        if (_isBackupRestoreBusy.value) {
+            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            return
+        }
+        _pendingBackupInspection.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupRestoreBusy.value = true
+            try {
+                when (
+                    val outcome = BackupManager.executeRestore(
+                        context = getApplication(),
+                        inspected = inspected,
+                        selectedWorkers = selectedWorkers,
+                        fallbackActiveUser = activeUser.value
+                    )
+                ) {
+                    is RestoreOutcome.Success -> {
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            refreshSavedBackupFiles()
+                            _backupOperationResult.value = true to outcome.message
+                            _userNotice.tryEmit(outcome.message)
+                            onComplete(true, outcome.message)
+                        }
+                    }
+                    is RestoreOutcome.Error -> {
+                        withContext(Dispatchers.Main) {
+                            _backupOperationResult.value = false to outcome.reason
+                            _userNotice.tryEmit(outcome.reason)
+                            onComplete(false, outcome.reason)
+                        }
+                    }
+                }
+            } finally {
+                _isBackupRestoreBusy.value = false
+            }
         }
     }
 

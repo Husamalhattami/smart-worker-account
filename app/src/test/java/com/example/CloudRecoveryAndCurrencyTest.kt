@@ -4,10 +4,16 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import com.example.sync.CloudRecoveryOutcome
+import com.example.sync.PlansRefreshOutcome
+import com.example.sync.SupabaseClient
+import org.json.JSONArray
 import org.robolectric.Shadows
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -668,5 +674,228 @@ class CloudRecoveryAndCurrencyTest {
         assertTrue(dashboardHtml.contains("p_currency_symbol"))
         assertTrue(dashboardHtml.contains("revenue_by_currency"))
         assertFalse("admin-dashboard must not hardcode USD price default", dashboardHtml.contains("value=\"4.99\""))
+    }
+
+    @Test
+    fun signOutThenSignInAndRepeatedManualRecoveryDoNotDuplicateWorkersOrRecords() = runTest {
+        val nowMs = 1_760_700_000_000L
+        val workerA = "علي اليماني"
+        val workerB = "سالم العدني"
+
+        var shouldFailPull = false
+        val recoveryTransport = object : FakeSupabaseTransport() {
+            override suspend fun bootstrapOfflineAccount(
+                context: Context,
+                session: SupabaseSession,
+                account: LocalAccountEntity,
+                device: DeviceMetadata,
+                firstInstall: LocalInstallEventEntity?
+            ): TransportCallResult<ServerAccountStatus> = TransportCallResult.Success(
+                ServerAccountStatus(
+                    profileId = "prof-idem-1",
+                    localUserId = "loc-idem-1",
+                    displayName = "حسام",
+                    email = "idem@example.com",
+                    accountStatus = AccountStatus.ACTIVE,
+                    canWrite = true,
+                    accessUntil = nowMs + 30L * 86_400_000L,
+                    serverNow = nowMs
+                )
+            )
+
+            override suspend fun pullUserCloudData(
+                context: Context,
+                session: SupabaseSession
+            ): TransportCallResult<RecoveredCloudData> {
+                if (shouldFailPull) {
+                    return TransportCallResult.HttpError(503, "Service Unavailable", isRetryable = true)
+                }
+                return TransportCallResult.Success(
+                    RecoveredCloudData(
+                        found = true,
+                        workers = listOf(
+                            JSONObject()
+                                .put("local_worker_key", workerA)
+                                .put("employee_name", workerA)
+                                .put("work_mode", "MONTHLY")
+                                .put("monthly_salary", 100_000.0)
+                                .put("currency", "ريال يمني")
+                                .put("updated_at_ms", nowMs),
+                            JSONObject()
+                                .put("local_worker_key", workerB)
+                                .put("employee_name", workerB)
+                                .put("work_mode", "MONTHLY")
+                                .put("monthly_salary", 80_000.0)
+                                .put("currency", "ريال يمني")
+                                .put("updated_at_ms", nowMs)
+                        ),
+                        transactions = listOf(
+                            JSONObject()
+                                .put("client_uuid", "idem-tx-a1")
+                                .put("local_worker_key", workerA)
+                                .put("type", "DRAW")
+                                .put("amount", 5000.0)
+                                .put("tx_timestamp", nowMs)
+                                .put("updated_at_ms", nowMs),
+                            JSONObject()
+                                .put("client_uuid", "idem-tx-b1")
+                                .put("local_worker_key", workerB)
+                                .put("type", "SPENDING")
+                                .put("amount", 1500.0)
+                                .put("tx_timestamp", nowMs)
+                                .put("updated_at_ms", nowMs)
+                        )
+                    )
+                )
+            }
+        }
+
+        SyncManager.setTestHooks(testTransport = recoveryTransport, isOnline = { true }, wallClock = { nowMs })
+
+        // First sign-in
+        val firstSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
+        assertTrue(firstSignIn is AuthActionResult.Success)
+        assertEquals(2, (firstSignIn as AuthActionResult.Success).recoveredWorkersCount)
+
+        // Sign out and wipe local prefs to simulate sign-out -> clean login with same email
+        SyncManager.signOutCloudAccount(context)
+        context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val secondSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
+        assertTrue(secondSignIn is AuthActionResult.Success)
+
+        // Also run manual recovery repeatedly
+        val manual1 = SyncManager.recoverCloudDataNow(context)
+        val manual2 = SyncManager.recoverCloudDataNow(context)
+        assertTrue(manual1 is CloudRecoveryOutcome.Success)
+        assertTrue(manual2 is CloudRecoveryOutcome.Success)
+
+        val regUsers = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+            .getStringSet("registered_users", emptySet()) ?: emptySet()
+        assertEquals(2, regUsers.size)
+        assertTrue(regUsers.contains(workerA))
+        assertTrue(regUsers.contains(workerB))
+
+        // Verify zero transaction duplication in either worker DB
+        assertEquals(1, AppDatabase.getDatabaseForUser(context, workerA).transactionDao().getAllTransactionsDirect().size)
+        assertEquals(1, AppDatabase.getDatabaseForUser(context, workerB).transactionDao().getAllTransactionsDirect().size)
+
+        // Verify RPC failure is NOT treated as success
+        shouldFailPull = true
+        val failedRecovery = SyncManager.recoverCloudDataNow(context)
+        assertTrue("Failed pull_user_cloud_data must return Error", failedRecovery is CloudRecoveryOutcome.Error)
+        assertTrue((failedRecovery as CloudRecoveryOutcome.Error).message.isNotBlank())
+
+        // Verify WorkerAccountsDialog shows busy progress & disables recover button while recovering
+        composeRule.setContent {
+            WorkerAccountsDialog(
+                currentActiveUser = workerA,
+                registeredUsers = listOf(workerA, workerB),
+                onDismiss = {},
+                onLogin = {},
+                onRegister = { _, _, _, _, _, _, _, _, _, _, _ -> },
+                onDeleteUser = {},
+                isRecovering = true,
+                onRecoverFromCloud = {}
+            )
+        }
+        composeRule.onNodeWithTag("worker_dialog_recovery_progress").assertIsDisplayed()
+        composeRule.onNodeWithTag("worker_dialog_recover_cloud_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun availablePlansParsingCachesPlansOfflineAndFailedRefreshPreservesCacheAndShowsBanner() = runTest {
+        val nowMs = 1_760_800_000_000L
+
+        // 1. Verify SupabaseClient.parseAccountStatus reads `available_plans` accurately
+        val serverPayload = JSONObject()
+            .put("found", true)
+            .put("profile_id", "prof-plans-1")
+            .put("local_user_id", "loc-plans-1")
+            .put("account_status", AccountStatus.EXPIRED)
+            .put("can_write", false)
+            .put("access_until", nowMs - 60_000L)
+            .put("server_now", nowMs)
+            .put(
+                "available_plans",
+                JSONArray().apply {
+                    put(
+                        JSONObject()
+                            .put("id", "plan-m-yer")
+                            .put("code", "monthly_yer")
+                            .put("name", "الباقة الشهرية الذكية")
+                            .put("description", "وصول كامل للمزامنة والنسخ الاحتياطي")
+                            .put("billing_period", "MONTHLY")
+                            .put("price", 3500.0)
+                            .put("currency", "YER")
+                            .put("currency_name", "ريال يمني")
+                            .put("currency_symbol", "ر.ي")
+                            .put("duration_days", 30)
+                            .put("discount_percent", 0.0)
+                    )
+                }
+            )
+        val parsed = SupabaseClient.parseAccountStatus(serverPayload)
+        assertEquals(1, parsed.plans.size)
+        assertEquals("plan-m-yer", parsed.plans.first().id)
+        assertEquals(3500.0, parsed.plans.first().price, 0.01)
+        assertEquals("YER", parsed.plans.first().currency)
+        assertEquals("ريال يمني", parsed.plans.first().currencyName)
+
+        // 2. Refresh succeeds and caches plans in Room SyncDatabase
+        var failNetwork = false
+        val plansTransport = object : FakeSupabaseTransport() {
+            override suspend fun fetchAccountStatus(
+                context: Context,
+                session: SupabaseSession,
+                account: LocalAccountEntity
+            ): TransportCallResult<ServerAccountStatus> {
+                if (failNetwork) {
+                    return TransportCallResult.NetworkError("انتهت مهلة الاتصال بالخادم")
+                }
+                return TransportCallResult.Success(parsed)
+            }
+        }
+        SyncManager.setTestHooks(testTransport = plansTransport, isOnline = { true }, wallClock = { nowMs })
+        SyncManager.ensureInitializedOffline(context)
+
+        val okOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
+        assertTrue(okOutcome is PlansRefreshOutcome.Success)
+        val dao = SyncDatabase.getInstance(context).syncDao()
+        val cachedAfterSuccess = dao.getPlansDirect()
+        assertEquals(1, cachedAfterSuccess.size)
+        assertEquals("الباقة الشهرية الذكية", cachedAfterSuccess.first().name)
+
+        // 3. Failed refresh MUST preserve existing cached plans and return clear Arabic error
+        failNetwork = true
+        val errOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
+        assertTrue(errOutcome is PlansRefreshOutcome.Error)
+        val errMsg = (errOutcome as PlansRefreshOutcome.Error).message
+        assertTrue(errMsg.contains("تعذر الاتصال") || errMsg.contains("فشل"))
+
+        val cachedAfterFailure = dao.getPlansDirect()
+        assertEquals("Cached plans must NOT be cleared on failed refresh", 1, cachedAfterFailure.size)
+        assertEquals(3500.0, cachedAfterFailure.first().price, 0.01)
+
+        // 4. Paywall displays cached plans offline alongside error banner AND always-visible refresh button
+        val cachedAccount = dao.getAccountDirect()!!
+        composeRule.setContent {
+            SubscriptionPaywallDialog(
+                account = cachedAccount,
+                plans = cachedAfterFailure,
+                payments = emptyList(),
+                isBusy = false,
+                plansSyncError = errMsg,
+                onSubmitManualPayment = { _, _, _, _ -> },
+                onRefreshStatus = {},
+                onOpenAuth = {},
+                onExportBackup = {},
+                onDismiss = {}
+            )
+        }
+        composeRule.onNodeWithTag("plans_sync_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("الباقة الشهرية الذكية", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("3500.00 ر.ي", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("refresh_plans_now_button").performScrollTo().assertIsDisplayed()
     }
 }

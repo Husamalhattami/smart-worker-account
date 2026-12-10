@@ -1,0 +1,580 @@
+package com.example.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.backup.BackupFileSummary
+import com.example.backup.BackupManager
+import com.example.backup.InspectedBackup
+import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.EarnedBlue
+import com.example.ui.theme.EmeraldGreen
+import com.example.util.AppLanguage
+import com.example.util.LanguageStrings
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun BackupDialog(
+    appLanguage: String = "ar",
+    isBusy: Boolean = false,
+    lastBackupInfo: BackupFileSummary? = null,
+    savedBackups: List<File> = emptyList(),
+    onDismiss: () -> Unit,
+    onSaveToPhone: () -> Unit,
+    onExportSafBackup: () -> Unit = {},
+    onShareBackup: () -> Unit,
+    onRestoreFromFile: (File) -> Unit,
+    onBrowseExternalFile: () -> Unit
+) {
+    val appLang = AppLanguage.fromCode(appLanguage)
+    val strings = LanguageStrings(appLang)
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
+
+    Dialog(onDismissRequest = { if (!isBusy) onDismiss() }) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .heightIn(max = 680.dp)
+                .testTag("backup_dialog"),
+            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Inventory2,
+                        contentDescription = null,
+                        tint = Color(0xFF8E24AA),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "النسخ الاحتياطي الشامل والاستعادة",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "يحفظ جميع حسابات العمال وبياناتهم (.zip) ويدعم استعادة (.db و .zip)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textMuted
+                        )
+                    }
+                }
+
+                if (isBusy) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_busy_indicator"),
+                        color = EmeraldGreen
+                    )
+                    Text(
+                        text = "⏳ جاري تنفيذ العملية بأمان، يرجى عدم إغلاق الشاشة...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = EarnedBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (lastBackupInfo != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = EmeraldGreen.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("last_backup_summary_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "آخر نسخة تم تصديرها: ${lastBackupInfo.fileName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGreen
+                            )
+                            Text(
+                                text = "الحجم: ${BackupManager.formatFileSize(lastBackupInfo.sizeBytes)} • العمال: ${lastBackupInfo.workersCount} • العمليات: ${lastBackupInfo.operationsCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.text
+                            )
+                            Text(
+                                text = "الوقت: ${dateFmt.format(Date(lastBackupInfo.createdAtMs))}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
+
+                Text(
+                    text = "📥 إنشاء ومشاركة نسخة احتياطية شاملة (.zip)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldGreen,
+                    modifier = Modifier.align(Alignment.Start)
+                )
+                Text(
+                    text = "تشمل جميع العمال والعمليات وسجلات الرواتب والإجازات وأصناف القطع والإعدادات.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.textSub,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = onSaveToPhone,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_save_phone_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "حفظ نسخة كاملة في الجوال",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExportSafBackup,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_export_saf_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EmeraldGreen)
+                ) {
+                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "تصدير إلى مجلد مخصص (SAF)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldGreen
+                    )
+                }
+
+                Button(
+                    onClick = onShareBackup,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_share_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "مشاركة النسخة الاحتياطية",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
+
+                Text(
+                    text = "🔄 استعادة البيانات من نسخة محفوظة (.zip أو .db)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = EarnedBlue,
+                    modifier = Modifier.align(Alignment.Start)
+                )
+
+                Button(
+                    onClick = onBrowseExternalFile,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("backup_browse_saf_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "استعادة النسخة الاحتياطية من ملف",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+
+                if (savedBackups.isNotEmpty()) {
+                    Text(
+                        text = "النسخ المحفوظة داخل مجلد التطبيق (${savedBackups.size}):",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text,
+                        modifier = Modifier.align(Alignment.Start)
+                    )
+                    savedBackups.take(6).forEach { file ->
+                        val isZip = file.name.endsWith(".zip", ignoreCase = true)
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.08f)),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isBusy) { onRestoreFromFile(file) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = file.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGreen,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val dateStr = dateFmt.format(Date(file.lastModified()))
+                                    val badge = if (isZip) "شامل (.zip)" else "قاعدة مفردة (.db)"
+                                    Text(
+                                        text = "$badge • $dateStr • ${BackupManager.formatFileSize(file.length())}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textSub
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onRestoreFromFile(file) },
+                                    enabled = !isBusy
+                                ) {
+                                    Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text(strings.cancelBtn, color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BackupSelectionDialog(
+    inspected: InspectedBackup,
+    isBusy: Boolean = false,
+    onConfirmRestore: (selectedWorkers: Set<String>?) -> Unit,
+    onCancel: () -> Unit
+) {
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
+
+    when (inspected) {
+        is InspectedBackup.SingleSqliteBackup -> {
+            AlertDialog(
+                onDismissRequest = { if (!isBusy) onCancel() },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.RestorePage,
+                        contentDescription = null,
+                        tint = EarnedBlue,
+                        modifier = Modifier.size(34.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "تأكيد استعادة قاعدة البيانات (.db)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "الملف: ${inspected.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "• العامل المكتشف: ${inspected.detectedWorkerName ?: "الحساب الافتراضي / النشط"}\n" +
+                                "• العملة: ${inspected.currency}\n" +
+                                "• العمليات والأنشطة: ${inspected.operationsCount}\n" +
+                                "• الحجم: ${BackupManager.formatFileSize(inspected.sizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        Surface(
+                            color = AmberOrange.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "سيتم التحقق من سلامة القاعدة ثم استعادتها مع الحفاظ على باقي الحسابات والتراجع التلقائي إذا حدث أي خطأ.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberOrange,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onConfirmRestore(null) },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier.testTag("confirm_single_restore_button")
+                    ) {
+                        Text("نعم، استعادة الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onCancel, enabled = !isBusy) {
+                        Text("إلغاء", color = LocalAppColors.current.textSub)
+                    }
+                },
+                containerColor = LocalAppColors.current.surface,
+                shape = RoundedCornerShape(20.dp)
+            )
+        }
+
+        is InspectedBackup.MultiWorkerZipBackup -> {
+            val selectedWorkers = remember(inspected) {
+                mutableStateMapOf<String, Boolean>().apply {
+                    inspected.workers.forEach { put(it.workerName, true) }
+                }
+            }
+            val selectedCount = selectedWorkers.count { it.value }
+
+            Dialog(
+                onDismissRequest = { if (!isBusy) onCancel() },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth(0.94f)
+                        .widthIn(max = 540.dp)
+                        .testTag("backup_worker_selection_dialog"),
+                    shape = RoundedCornerShape(24.dp),
+                    color = LocalAppColors.current.surface,
+                    border = BorderStroke(1.dp, LocalAppColors.current.border)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Restore, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(28.dp))
+                            Column {
+                                Text(
+                                    text = "استعادة نسخة احتياطية شاملة",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "${inspected.displayName} • ${BackupManager.formatFileSize(inspected.sizeBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textMuted
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = LocalAppColors.current.bg,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LocalAppColors.current.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "تاريخ النسخة: ${dateFmt.format(Date(inspected.createdAtMs))}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "الحسابات المشمولة: ${inspected.workers.size} حسابات عمال",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldGreen
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { onConfirmRestore(null) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("restore_all_workers_button")
+                        ) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "استعادة جميع الحسابات (${inspected.workers.size})",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        HorizontalDivider(color = LocalAppColors.current.border)
+
+                        Text(
+                            text = "أو اختر عمالاً محددين فقط للاستعادة:",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+
+                        inspected.workers.forEach { w ->
+                            val isChecked = selectedWorkers[w.workerName] == true
+                            val opsTotal = w.transactionsCount + w.salaryHistoriesCount + w.leavesCount + w.pieceTypesCount
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isChecked) EarnedBlue.copy(alpha = 0.08f) else LocalAppColors.current.bg,
+                                border = BorderStroke(1.dp, if (isChecked) EarnedBlue else LocalAppColors.current.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isBusy) {
+                                        selectedWorkers[w.workerName] = !isChecked
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { selectedWorkers[w.workerName] = it },
+                                        enabled = !isBusy
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = w.workerName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                        Text(
+                                            text = "${w.currency} • $opsTotal عملية",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = LocalAppColors.current.textSub
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onCancel,
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("إلغاء", color = LocalAppColors.current.textSub)
+                            }
+                            Button(
+                                onClick = {
+                                    val chosen = selectedWorkers.filterValues { it }.keys.toSet()
+                                    onConfirmRestore(chosen)
+                                },
+                                enabled = !isBusy && selectedCount > 0,
+                                colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("restore_selected_workers_button")
+                            ) {
+                                Text(
+                                    text = "استعادة المحدد ($selectedCount)",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

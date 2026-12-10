@@ -1,6 +1,7 @@
 package com.example.sync
 
 import android.content.Context
+import android.util.Log
 import com.example.BuildConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -265,6 +266,7 @@ data class ManualPaymentRpcResult(
 
 data class RecoveredCloudData(
     val found: Boolean,
+    val errorMessage: String = "",
     val workers: List<JSONObject> = emptyList(),
     val transactions: List<JSONObject> = emptyList(),
     val salaryHistories: List<JSONObject> = emptyList(),
@@ -422,6 +424,8 @@ interface SupabaseTransport {
 }
 
 object SupabaseClient : SupabaseTransport {
+    private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
+    private const val TAG_PLANS_SYNC = "PlansSync"
     private const val AUTH_PREFS = "supabase_auth_prefs"
     private const val KEY_ACCESS_TOKEN = "access_token"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
@@ -683,8 +687,16 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    private fun rpcLogTag(fnName: String): String = when (fnName) {
+        "pull_user_cloud_data" -> TAG_CLOUD_RECOVERY
+        "fetch_account_status", "bootstrap_offline_account" -> TAG_PLANS_SYNC
+        else -> "SupabaseClient"
+    }
+
     private fun callRpcRaw(session: SupabaseSession, fnName: String, params: JSONObject): TransportCallResult<String> {
+        val tag = rpcLogTag(fnName)
         return try {
+            Log.d(tag, "RPC $fnName start")
             val body = params.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder()
                 .url("${baseUrl()}/rest/v1/rpc/$fnName")
@@ -696,16 +708,20 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    Log.e(tag, "RPC $fnName HTTP error: status=${resp.code}, body=$text")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
+                Log.d(tag, "RPC $fnName completed: HTTP ${resp.code}, bytes=${text.length}")
                 TransportCallResult.Success(text)
             }
         } catch (e: Exception) {
+            Log.e(tag, "RPC $fnName network failure: ${e.message}", e)
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
 
     private fun callRpc(session: SupabaseSession, fnName: String, params: JSONObject): TransportCallResult<JSONObject> {
+        val tag = rpcLogTag(fnName)
         return when (val raw = callRpcRaw(session, fnName, params)) {
             is TransportCallResult.Success -> {
                 try {
@@ -713,6 +729,7 @@ object SupabaseClient : SupabaseTransport {
                     val obj = if (text.isBlank()) JSONObject() else JSONObject(text)
                     TransportCallResult.Success(obj)
                 } catch (e: Exception) {
+                    Log.e(tag, "RPC $fnName invalid JSON payload: ${e.message}", e)
                     TransportCallResult.HttpError(500, "Invalid JSON payload from $fnName: ${e.message}", false)
                 }
             }
@@ -754,7 +771,7 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
-    private fun parseAccountStatus(obj: JSONObject): ServerAccountStatus {
+    internal fun parseAccountStatus(obj: JSONObject): ServerAccountStatus {
         val acked = mutableSetOf<String>()
         val ackArr = obj.optJSONArray("acked_event_ids")
         if (ackArr != null) {
@@ -773,7 +790,7 @@ object SupabaseClient : SupabaseTransport {
         }
 
         val plansList = mutableListOf<ServerPlanDto>()
-        val plansArr = obj.optJSONArray("available_plans")
+        val plansArr = obj.optJSONArray("available_plans") ?: obj.optJSONArray("plans")
         if (plansArr != null) {
             for (i in 0 until plansArr.length()) {
                 val p = plansArr.optJSONObject(i) ?: continue
@@ -800,6 +817,12 @@ object SupabaseClient : SupabaseTransport {
                 )
             }
         }
+        Log.d(
+            TAG_PLANS_SYNC,
+            "parseAccountStatus: found=${obj.optBoolean("found", true)}, plansCount=${plansList.size}, items=${
+                plansList.joinToString { "${it.code}:${it.price} ${it.currency}(${it.currencyName}/${it.currencySymbol})" }
+            }"
+        )
 
         val paymentsList = mutableListOf<ServerPaymentDto>()
         val payArr = obj.optJSONArray("recent_payments")
@@ -956,6 +979,7 @@ object SupabaseClient : SupabaseTransport {
         context: Context,
         session: SupabaseSession
     ): TransportCallResult<RecoveredCloudData> {
+        Log.d(TAG_CLOUD_RECOVERY, "pullUserCloudData start: userId=${session.userId}, isAnon=${session.isAnonymous}")
         return when (val res = callRpc(session, "pull_user_cloud_data", JSONObject())) {
             is TransportCallResult.Success -> {
                 val obj = res.data
@@ -967,21 +991,43 @@ object SupabaseClient : SupabaseTransport {
                     }
                     return out
                 }
+                val found = obj.optBoolean("found", false)
+                val rpcErr = obj.optString("error", obj.optString("message", "")).trim()
+                val workers = jsonList("workers")
+                val txs = jsonList("transactions")
+                val salaries = jsonList("salary_histories")
+                val leaves = jsonList("leaves")
+                val pieces = jsonList("piece_types")
+                val currencies = jsonList("currencies")
+                Log.d(
+                    TAG_CLOUD_RECOVERY,
+                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, rpcErr=$rpcErr"
+                )
                 TransportCallResult.Success(
                     RecoveredCloudData(
-                        found = obj.optBoolean("found", false),
-                        workers = jsonList("workers"),
-                        transactions = jsonList("transactions"),
-                        salaryHistories = jsonList("salary_histories"),
-                        leaves = jsonList("leaves"),
-                        pieceTypes = jsonList("piece_types"),
-                        currencies = jsonList("currencies")
+                        found = found,
+                        errorMessage = if (!found) rpcErr else "",
+                        workers = workers,
+                        transactions = txs,
+                        salaryHistories = salaries,
+                        leaves = leaves,
+                        pieceTypes = pieces,
+                        currencies = currencies
                     )
                 )
             }
-            is TransportCallResult.HttpError -> res
-            is TransportCallResult.NetworkError -> res
-            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData HttpError: code=${res.code}, msg=${res.message}")
+                res
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData NetworkError: msg=${res.message}")
+                res
+            }
+            TransportCallResult.NotConfigured -> {
+                Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData NotConfigured")
+                TransportCallResult.NotConfigured
+            }
         }
     }
 

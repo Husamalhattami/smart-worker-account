@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Logout
@@ -43,6 +44,8 @@ fun AccountSyncDialog(
     isSyncing: Boolean,
     onSyncNow: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
+    isRecovering: Boolean = false,
+    onRecoverFromCloud: () -> Unit = {},
     onOpenAuth: () -> Unit = {},
     onOpenPlans: () -> Unit = {},
     onOpenAdminDashboard: () -> Unit = {},
@@ -259,6 +262,30 @@ fun AccountSyncDialog(
                 }
 
                 if (account?.isAuthenticatedUser == true) {
+                    Button(
+                        onClick = onRecoverFromCloud,
+                        enabled = !isRecovering && !isSyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("recover_cloud_accounts_button")
+                    ) {
+                        if (isRecovering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري استعادة الحسابات...", color = Color.White, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("استعادة الحسابات من السحابة", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = onSignOut,
                         modifier = Modifier
@@ -269,6 +296,19 @@ fun AccountSyncDialog(
                         Icon(Icons.Default.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onRecoverFromCloud,
+                        enabled = !isRecovering && !isSyncing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("recover_cloud_accounts_button")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("استعادة الحسابات من السحابة", color = EarnedBlue, fontWeight = FontWeight.Bold)
                     }
                 }
 

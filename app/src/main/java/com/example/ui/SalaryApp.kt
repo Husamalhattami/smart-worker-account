@@ -139,6 +139,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
     val cloudAuthBusy by viewModel.cloudAuthBusy.collectAsStateWithLifecycle()
     val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
+    val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
+    val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
+    val plansSyncError by viewModel.plansSyncError.collectAsStateWithLifecycle()
+    val isBackupRestoreBusy by viewModel.isBackupRestoreBusy.collectAsStateWithLifecycle()
+    val lastBackupFileInfo by viewModel.lastBackupFileInfo.collectAsStateWithLifecycle()
+    val pendingBackupInspection by viewModel.pendingBackupInspection.collectAsStateWithLifecycle()
+    val backupOperationResult by viewModel.backupOperationResult.collectAsStateWithLifecycle()
+    val savedBackupFiles by viewModel.savedBackupFiles.collectAsStateWithLifecycle()
     val adminSnapshot by viewModel.adminSnapshot.collectAsStateWithLifecycle()
     val isAdminLoading by viewModel.isAdminLoading.collectAsStateWithLifecycle()
     val adminError by viewModel.adminError.collectAsStateWithLifecycle()
@@ -158,6 +166,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showDeveloperInfoDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var fileOpNotification by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    LaunchedEffect(backupOperationResult) {
+        backupOperationResult?.let { result ->
+            fileOpNotification = result
+            if (result.first) {
+                showBackupDialog = false
+                AdMobManager.showInterstitialAd(context.findActivity())
+            }
+            viewModel.clearBackupOperationResult()
+        }
+    }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showUserSettingsDialog by remember { mutableStateOf(false) }
     var showSalaryHistoryDialog by remember { mutableStateOf(false) }
@@ -223,178 +241,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+        contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val currentActiveUser = viewModel.activeUser.value
-                    val backupFileName = getSmartWorkerBackupFileName(viewModel)
-                    val tempExport = File(context.cacheDir, "saf_export_${System.currentTimeMillis()}_$backupFileName")
-                    val exported = try {
-                        AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, tempExport)
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (exported && tempExport.exists()) {
-                        try {
-                            context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                                FileInputStream(tempExport).use { inputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                            }
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                val msg = "✅ تم حفظ ملف قاعدة البيانات (.db) بنجاح!"
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                fileOpNotification = Pair(true, msg)
-                            }
-                        } finally {
-                            tempExport.delete()
-                        }
-                    } else {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                            val msg = "❌ لم يتم العثور على ملف قاعدة البيانات"
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            fileOpNotification = Pair(false, msg)
-                        }
-                    }
-                } catch (e: Exception) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        val msg = "❌ فشل حفظ ملف قاعدة البيانات (.db)"
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        fileOpNotification = Pair(false, msg)
-                    }
-                }
-            }
+            viewModel.exportFullBackupToUri(uri)
         } else {
-            val msg = "⚠️ تم إلغاء عملية التصدير وحفظ النسخة الاحتياطية"
+            val msg = "⚠️ تم إلغاء عملية التصدير وحفظ النسخة الاحتياطية؛ بياناتك الحالية محفوظة."
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             fileOpNotification = Pair(false, msg)
-        }
-    }
-
-    val performRestoreFromStream: (() -> InputStream?, String) -> Unit = { streamProvider, sourceName ->
-        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val inputStream = streamProvider()
-                if (inputStream == null) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        val msg = "❌ تعذر قراءة الملف: $sourceName"
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        fileOpNotification = Pair(false, msg)
-                    }
-                    return@launch
-                }
-
-                val header = ByteArray(16)
-                val bytesRead = inputStream.read(header)
-                inputStream.close()
-
-                val expectedHeader = "SQLite format 3".toByteArray(Charsets.US_ASCII)
-                val isValidSqlite = bytesRead >= 15 && header.take(15).toByteArray().contentEquals(expectedHeader)
-
-                if (!isValidSqlite) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        val msg = "❌ الملف المختار ليس ملف قاعدة بيانات (.db) صحيح"
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        fileOpNotification = Pair(false, msg)
-                    }
-                    return@launch
-                }
-
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    Toast.makeText(context, "⏳ جاري استعادة قاعدة البيانات وإعادة تشغيل التطبيق...", Toast.LENGTH_SHORT).show()
-                }
-
-                // Copy incoming stream to a temporary cache file to read metadata safely
-                val tempDbFile = File(context.cacheDir, "temp_restore_${System.currentTimeMillis()}.db")
-                streamProvider()?.use { input ->
-                    FileOutputStream(tempDbFile).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-
-                var backupWorkerName: String? = null
-                try {
-                    val sqliteDb = android.database.sqlite.SQLiteDatabase.openDatabase(tempDbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-                    val cursor = sqliteDb.rawQuery("SELECT employeeName FROM salary_settings WHERE id = 1 LIMIT 1", null)
-                    if (cursor.moveToFirst()) {
-                        val nameCol = cursor.getColumnIndex("employeeName")
-                        if (nameCol >= 0) {
-                            val nameVal = cursor.getString(nameCol)
-                            if (!nameVal.isNullOrBlank()) {
-                                backupWorkerName = nameVal.trim()
-                            }
-                        }
-                    }
-                    cursor.close()
-                    sqliteDb.close()
-                } catch (e: Exception) {
-                    Log.w("RestoreBackup", "Could not read employeeName from temp restored DB", e)
-                }
-
-                val currentActiveUser = viewModel.activeUser.value
-                val targetWorkerName = if (!backupWorkerName.isNullOrBlank()) backupWorkerName else (currentActiveUser ?: "حساب_افتراضي")
-                val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
-                
-                AppDatabase.closeDatabaseForUser(targetWorkerName)
-                AppDatabase.closeDatabase()
-
-                val dbFile = context.getDatabasePath(dbName)
-                val walFile = File(dbFile.path + "-wal")
-                val shmFile = File(dbFile.path + "-shm")
-                val journalFile = File(dbFile.path + "-journal")
-
-                if (walFile.exists()) walFile.delete()
-                if (shmFile.exists()) shmFile.delete()
-                if (journalFile.exists()) journalFile.delete()
-
-                tempDbFile.copyTo(dbFile, overwrite = true)
-                tempDbFile.delete()
-
-                // Ensure employeeName in restored DB matches the target worker
-                try {
-                    val sqliteDb = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE)
-                    sqliteDb.execSQL("UPDATE salary_settings SET employeeName = ? WHERE id = 1", arrayOf(targetWorkerName))
-                    sqliteDb.close()
-                } catch (e: Exception) {
-                    Log.e("RestoreBackup", "Failed to update employeeName in restored DB", e)
-                }
-
-                // Register worker account and set as active user
-                val sharedPrefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
-                val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-                usersSet.add(targetWorkerName)
-                sharedPrefs.edit()
-                    .putStringSet("registered_users", usersSet)
-                    .putString("active_user", targetWorkerName)
-                    .apply()
-
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    showBackupDialog = false
-                    val msg = "✅ تم استعادة قاعدة بيانات العامل ($targetWorkerName) بنجاح! يتم الآن تحديث التطبيق."
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    fileOpNotification = Pair(true, msg)
-
-                    kotlinx.coroutines.delay(1800)
-                    val activity = context.findActivity()
-                    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                    if (intent != null) {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                        context.startActivity(intent)
-                        activity?.finish()
-                    } else {
-                        activity?.recreate()
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("RestoreBackup", "Error restoring db", e)
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    val msg = "❌ حدث خطأ أثناء استعادة ملف قاعدة البيانات: ${e.localizedMessage}"
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    fileOpNotification = Pair(false, msg)
-                }
-            }
         }
     }
 
@@ -403,21 +257,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {}
-            var fileName = "ملف خارجي (.db)"
-            try {
-                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (idx != -1) {
-                            val name = cursor.getString(idx)
-                            if (!name.isNullOrBlank()) fileName = name
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-            performRestoreFromStream({ context.contentResolver.openInputStream(uri) }, fileName)
+            viewModel.inspectBackupFromUri(uri)
         } else {
-            val msg = "⚠️ تم إلغاء اختيار ملف استعادة قاعدة البيانات"
+            val msg = "⚠️ تم إلغاء اختيار ملف النسخة الاحتياطية؛ تم الإبقاء على البيانات الحالية."
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             fileOpNotification = Pair(false, msg)
         }
@@ -431,10 +273,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             if (uri != null) {
                 handleRestoreUri(uri)
             } else {
-                val msg = "⚠️ تم إلغاء اختيار ملف استعادة قاعدة البيانات"
+                val msg = "⚠️ تم إلغاء اختيار ملف النسخة الاحتياطية؛ تم الإبقاء على البيانات الحالية."
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 fileOpNotification = Pair(false, msg)
             }
+        } else {
+            val msg = "⚠️ تم إلغاء اختيار الملف؛ تم الإبقاء على البيانات الحالية."
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -599,16 +444,31 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     }
                 },
                 actions = {
-                    // Switch Worker / Accounts Button
+                    // Switch Worker / Accounts Button (guarded while cloud recovery is in progress)
                     IconButton(
-                        onClick = { showWorkerAccountsDialog = true }
+                        onClick = {
+                            if (isCloudRecoveryBusy) {
+                                Toast.makeText(context, "⏳ جاري استعادة الحسابات من السحابة...", Toast.LENGTH_SHORT).show()
+                            } else {
+                                showWorkerAccountsDialog = true
+                            }
+                        },
+                        modifier = Modifier.testTag("top_app_bar_switch_worker")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Group,
-                            contentDescription = "تبديل العامل / الحسابات",
-                            tint = EarnedBlue,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        if (isCloudRecoveryBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = EarnedBlue
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Group,
+                                contentDescription = "تبديل العامل / الحسابات",
+                                tint = EarnedBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                     // PDF Print / Export Report Button
                     IconButton(
@@ -974,6 +834,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onOpenBackup = {
                 showMainMenuDialog = false
+                viewModel.refreshSavedBackupFiles()
                 AdMobManager.showInterstitial(activity) {
                     showBackupDialog = true
                 }
@@ -997,8 +858,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onSwitchWorker = {
                 showMainMenuDialog = false
-                AdMobManager.showInterstitial(activity) {
-                    showWorkerAccountsDialog = true
+                if (isCloudRecoveryBusy) {
+                    Toast.makeText(context, "⏳ جاري استعادة الحسابات من السحابة...", Toast.LENGTH_SHORT).show()
+                } else {
+                    AdMobManager.showInterstitial(activity) {
+                        showWorkerAccountsDialog = true
+                    }
                 }
             },
             onPrintBalancesReport = {
@@ -1062,6 +927,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             currentActiveUser = activeUser,
             registeredUsers = registeredUsers,
             alwaysOpenDefaultAccount = alwaysOpenDefaultAccount,
+            isRecovering = isCloudRecoveryBusy,
             onToggleAlwaysOpen = { enabled ->
                 viewModel.setAlwaysOpenDefaultAccount(enabled, activeUser)
             },
@@ -1094,6 +960,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onPrintBalancesReport = {
                 showWorkerAccountsDialog = false
                 showPrintWorkersOptionsDialog = true
+            },
+            onRecoverFromCloud = {
+                if (localAccountState?.isAuthenticatedUser == true) {
+                    viewModel.recoverAccountsFromCloud()
+                } else {
+                    showWorkerAccountsDialog = false
+                    viewModel.clearCloudAuthError()
+                    showCloudAuthDialog = true
+                }
             }
         )
     }
@@ -1238,38 +1113,71 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     if (showBackupDialog) {
         BackupDialog(
             appLanguage = settingsState?.appLanguage ?: "ar",
+            isBusy = isBackupRestoreBusy,
+            lastBackupInfo = lastBackupFileInfo,
+            savedBackups = savedBackupFiles,
             onDismiss = { showBackupDialog = false },
             onSaveToPhone = {
-                coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    val (success, msg) = saveBackupToSmartWorkerFolder(context, viewModel)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        fileOpNotification = Pair(success, msg)
-                        if (success) {
-                            AdMobManager.showInterstitialAd(activity)
-                        }
-                    }
-                }
+                viewModel.exportFullBackupToPhone()
             },
             onExportSafBackup = {
-                createDocumentLauncher.launch(getSmartWorkerBackupFileName(viewModel))
+                createDocumentLauncher.launch(com.example.backup.BackupManager.getSuggestedFullBackupFileName())
             },
             onShareBackup = {
-                exportAndShareBackup(context, viewModel, coroutineScope) { success, msg ->
-                    fileOpNotification = Pair(success, msg)
-                    if (success) {
-                        AdMobManager.showInterstitialAd(activity)
+                viewModel.prepareFullBackupForShare(
+                    onReady = { cacheFile, summary ->
+                        try {
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                cacheFile
+                            )
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/zip"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "النسخة الاحتياطية الشاملة - تطبيق حساب العامل الذكي")
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "ملف النسخة الاحتياطية (${summary.fileName}) يشمل ${summary.workersCount} عمال و${summary.operationsCount} عملية."
+                                )
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة ملف النسخة الاحتياطية:"))
+                        } catch (e: Exception) {
+                            fileOpNotification = Pair(false, "❌ تعذر فتح نافذة المشاركة: ${e.localizedMessage}")
+                        }
+                    },
+                    onFailure = { err ->
+                        fileOpNotification = Pair(false, err)
                     }
-                }
+                )
             },
             onRestoreFromFile = { file ->
-                performRestoreFromStream({ FileInputStream(file) }, file.name)
+                viewModel.inspectBackupFromFile(file)
             },
             onBrowseExternalFile = {
                 launchUniversalFilePicker(context, universalFilePickerLauncher) { errMsg ->
                     Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
                     fileOpNotification = Pair(false, errMsg)
                 }
+            }
+        )
+    }
+
+    pendingBackupInspection?.let { inspected ->
+        BackupSelectionDialog(
+            inspected = inspected,
+            isBusy = isBackupRestoreBusy,
+            onConfirmRestore = { selectedWorkers ->
+                viewModel.confirmPendingBackupRestore(selectedWorkers) { success, _ ->
+                    if (success) {
+                        hasGreeted = false
+                        showBackupDialog = false
+                    }
+                }
+            },
+            onCancel = {
+                viewModel.cancelPendingBackupRestore()
             }
         )
     }
@@ -1518,6 +1426,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             isSyncing = isSyncingNow,
             onSyncNow = { viewModel.triggerManualSync() },
             onSaveProfile = { name, contact -> viewModel.updateCloudProfileIdentity(name, contact) },
+            isRecovering = isCloudRecoveryBusy,
+            onRecoverFromCloud = {
+                if (localAccountState?.isAuthenticatedUser == true) {
+                    viewModel.recoverAccountsFromCloud()
+                } else {
+                    showAccountSyncDialog = false
+                    viewModel.clearCloudAuthError()
+                    showCloudAuthDialog = true
+                }
+            },
             onOpenAuth = {
                 showAccountSyncDialog = false
                 viewModel.clearCloudAuthError()
@@ -1598,11 +1516,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             account = localAccountState,
             plans = cachedPlansState,
             payments = cachedPaymentsState,
-            isBusy = cloudAuthBusy,
+            isBusy = cloudAuthBusy || isPlansRefreshing,
+            plansSyncError = plansSyncError,
             onSubmitManualPayment = { plan, ref, note, onPrepared ->
                 viewModel.submitManualTransferPayment(plan, ref, note, onPrepared)
             },
-            onRefreshStatus = { viewModel.refreshSubscriptionStatus() },
+            onRefreshStatus = { viewModel.refreshSubscriptionStatus(isManual = true) },
             onOpenAuth = {
                 viewModel.dismissSubscriptionPaywall()
                 viewModel.clearCloudAuthError()
@@ -1610,6 +1529,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onExportBackup = {
                 viewModel.dismissSubscriptionPaywall()
+                viewModel.refreshSavedBackupFiles()
                 showBackupDialog = true
             },
             onDismiss = { viewModel.dismissSubscriptionPaywall() }
@@ -5813,7 +5733,9 @@ fun WorkerAccountsDialog(
     onLogin: (String) -> Unit,
     onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, String, List<Pair<String, Double>>) -> Unit,
     onDeleteUser: (String) -> Unit,
-    onPrintBalancesReport: () -> Unit = {}
+    onPrintBalancesReport: () -> Unit = {},
+    isRecovering: Boolean = false,
+    onRecoverFromCloud: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var showCreateForm by remember { mutableStateOf(registeredUsers.isEmpty()) }
@@ -5971,6 +5893,76 @@ fun WorkerAccountsDialog(
                 }
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                if (isRecovering) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("worker_dialog_recovery_progress"),
+                        colors = CardDefaults.cardColors(containerColor = EarnedBlue.copy(alpha = 0.10f)),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = EarnedBlue
+                            )
+                            Text(
+                                text = "جاري استرجاع حسابات العمال وعملياتهم من السحابة...",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EarnedBlue
+                            )
+                        }
+                    }
+                }
+
+                if (onRecoverFromCloud != null) {
+                    OutlinedButton(
+                        onClick = onRecoverFromCloud,
+                        enabled = !isRecovering,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("worker_dialog_recover_cloud_button")
+                    ) {
+                        if (isRecovering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = EarnedBlue
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "جاري الاسترجاع من السحابة...",
+                                color = EarnedBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                tint = EarnedBlue
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "استعادة الحسابات من السحابة",
+                                color = EarnedBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
 
                 if (!currentActiveUser.isNullOrBlank()) {
                     Card(
@@ -7705,110 +7697,24 @@ private fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun getSmartWorkerBackupFileName(viewModel: SalaryViewModel): String {
-    val rawAccountName = viewModel.activeUser.value?.takeIf { it.isNotBlank() }
-        ?: viewModel.settings.value?.employeeName?.takeIf { it.isNotBlank() }
-        ?: "حساب_العامل"
-    val cleanAccountName = rawAccountName.trim().replace(" ", "_").replace(Regex("[^a-zA-Z0-9_\u0600-\u06FF]"), "")
-    val timeStamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-    return "SmartWorker_${cleanAccountName}_$timeStamp.db"
-}
-
-private fun saveBackupToSmartWorkerFolder(context: Context, viewModel: SalaryViewModel): Pair<Boolean, String> {
-    val currentActiveUser = viewModel.activeUser.value
-    val backupFileName = getSmartWorkerBackupFileName(viewModel)
-    val tempSnapshot = File(context.cacheDir, "snapshot_${System.currentTimeMillis()}_$backupFileName")
-    return try {
-        val exported = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, tempSnapshot)
-        if (!exported || !tempSnapshot.exists()) {
-            return Pair(false, "❌ لم يتم العثور على ملف قاعدة البيانات أو تعذر تجهيزه")
-        }
-
-        // 1. Always keep an app-scoped private/external copy for direct restoration without storage permissions
-        val appBackupDir = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
-            "SmartWorker"
-        ).apply { if (!exists()) mkdirs() }
-        val appScopedTarget = File(appBackupDir, backupFileName)
-        var saved = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, appScopedTarget)
-
-        // 2. On Android Q+, also publish a copy cleanly via MediaStore (scoped storage, zero permissions required)
-        var publishedToMediaStore = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val resolver = context.contentResolver
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, backupFileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/SmartWorker")
-                }
-                val uri = resolver.insert(MediaStore.Files.getContentUri("external"), contentValues)
-                if (uri != null) {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        FileInputStream(tempSnapshot).use { `in` -> `in`.copyTo(out) }
-                    }
-                    publishedToMediaStore = true
-                    saved = true
-                }
-            } catch (e: Exception) {
-                Log.w("BackupSave", "MediaStore insert skipped", e)
-            }
-        }
-
-        if (saved) {
-            Log.d("SalaryApp", "BACKUP_SUCCESS")
-            val locationNote = if (publishedToMediaStore) {
-                "في مجلد المستندات (Documents/SmartWorker) ونسخة أمان داخل مجلد التطبيق"
-            } else {
-                "داخل مجلد التطبيق الآمن (SmartWorker)"
-            }
-            Pair(
-                true,
-                "✅ تم حفظ النسخة الاحتياطية بنجاح $locationNote باسم:\n\n$backupFileName"
-            )
-        } else {
-            Pair(false, "❌ تعذر حفظ النسخة الاحتياطية. يمكنك استخدام التصدير عبر النظام (SAF) أو المشاركة.")
-        }
-    } catch (e: Exception) {
-        Log.e("BackupSave", "Error in saveBackupToSmartWorkerFolder", e)
-        Pair(false, "❌ حدث خطأ أثناء حفظ النسخة الاحتياطية: ${e.localizedMessage}")
-    } finally {
-        tempSnapshot.delete()
-    }
-}
-
-private fun listSavedBackupFiles(context: Context): List<File> {
-    val files = mutableMapOf<String, File>()
-    try {
-        val dirs = listOfNotNull(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)?.let { File(it, "SmartWorker") },
-            context.getExternalFilesDir("SmartWorker"),
-            File(context.filesDir, "SmartWorker")
-        )
-        for (dir in dirs) {
-            if (dir.exists() && dir.isDirectory) {
-                dir.listFiles { file ->
-                    file.isFile && (file.name.endsWith(".db", ignoreCase = true) ||
-                        file.name.endsWith(".sqlite", ignoreCase = true))
-                }?.forEach {
-                    if (!files.containsKey(it.name) || it.lastModified() > (files[it.name]?.lastModified() ?: 0L)) {
-                        files[it.name] = it
-                    }
-                }
-            }
-        }
-    } catch (e: Exception) {
-        Log.e("BackupList", "Error listing backup files", e)
-    }
-    return files.values.sortedByDescending { it.lastModified() }
-}
-
 private fun launchUniversalFilePicker(context: Context, launcher: androidx.activity.result.ActivityResultLauncher<Intent>, onFail: (String) -> Unit) {
     val intentsToTry = listOf(
         Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("*/*", "application/octet-stream", "application/x-sqlite3", "application/vnd.sqlite3", "application/sql", "application/database"))
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "*/*",
+                    "application/zip",
+                    "application/x-zip-compressed",
+                    "application/octet-stream",
+                    "application/x-sqlite3",
+                    "application/vnd.sqlite3",
+                    "application/sql",
+                    "application/database"
+                )
+            )
         },
         Intent(Intent.ACTION_GET_CONTENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -7826,58 +7732,6 @@ private fun launchUniversalFilePicker(context: Context, launcher: androidx.activ
     }
 
     onFail("⚠️ تعذر فتح منتقي الملفات في النظام على هذا الجهاز.")
-}
-
-private fun exportAndShareBackup(
-    context: Context,
-    viewModel: SalaryViewModel,
-    coroutineScope: kotlinx.coroutines.CoroutineScope,
-    onResult: (Boolean, String) -> Unit = { _, _ -> }
-) {
-    coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-        try {
-            val currentActiveUser = viewModel.activeUser.value
-            val backupFileName = getSmartWorkerBackupFileName(viewModel)
-            val cacheFile = File(context.cacheDir, backupFileName)
-            val exported = AppDatabase.exportDatabaseSnapshotAtomic(context, currentActiveUser, cacheFile)
-            if (!exported || !cacheFile.exists()) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    val msg = "❌ لم يتم العثور على ملف قاعدة البيانات أو تعذر تجهيزه"
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    onResult(false, msg)
-                }
-                return@launch
-            }
-
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                cacheFile
-            )
-
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "النسخة الاحتياطية لقاعدة البيانات (.db) - تطبيق حساب العامل الذكي")
-                putExtra(Intent.EXTRA_TEXT, "ملف النسخة الاحتياطية لقاعدة البيانات ($backupFileName). يمكنك استعادته مباشرة من داخل التطبيق.")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                Log.d("SalaryApp", "BACKUP_SUCCESS")
-                val msg = "✅ تم تجهيز ملف قاعدة البيانات (.db) للتصدير والمشاركة بنجاح!"
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                onResult(true, msg)
-                context.startActivity(Intent.createChooser(shareIntent, "تصدير أو مشاركة ملف قاعدة البيانات (.db):"))
-            }
-        } catch (e: Exception) {
-            Log.e("Backup", "Error exporting db", e)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                val msg = "❌ حدث خطأ أثناء تصدير ملف قاعدة البيانات"
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                onResult(false, msg)
-            }
-        }
-    }
 }
 
 @Composable
@@ -8178,255 +8032,6 @@ fun MainMenuDialog(
                 }
             }
         }
-    }
-}
-
-@Composable
-fun BackupDialog(
-    appLanguage: String = "ar",
-    onDismiss: () -> Unit,
-    onSaveToPhone: () -> Unit,
-    onExportSafBackup: () -> Unit = {},
-    onShareBackup: () -> Unit,
-    onRestoreFromFile: (File) -> Unit,
-    onBrowseExternalFile: () -> Unit
-) {
-    val appLang = AppLanguage.fromCode(appLanguage)
-    val strings = LanguageStrings(appLang)
-    val context = LocalContext.current
-    var confirmRestoreFile by remember { mutableStateOf<File?>(null) }
-    var savedBackups by remember { mutableStateOf(listSavedBackupFiles(context)) }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-                .heightIn(max = 660.dp),
-            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = null,
-                        tint = Color(0xFF8E24AA),
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Text(
-                        text = "إدارة النسخ الاحتياطية (.db)",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.text
-                    )
-                }
-
-                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
-
-                Text(
-                    text = "📥 إنشاء ومشاركة نسخة احتياطية (.db)",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = EmeraldGreen,
-                    modifier = Modifier.align(Alignment.Start)
-                )
-                Text(
-                    text = "يتم حفظ النسخة بأمان عبر تخزين النظام (Scoped Storage / SAF) بدون الحاجة لأي أذونات تخزين حساسة.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.textSub,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Button(
-                    onClick = {
-                        onSaveToPhone()
-                        savedBackups = listSavedBackupFiles(context)
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "نسخة احتياطية في الجوال",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onExportSafBackup,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, EmeraldGreen)
-                ) {
-                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "تصدير إلى مجلد مخصص (SAF)",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = EmeraldGreen
-                    )
-                }
-
-                Button(
-                    onClick = { onShareBackup() },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "مشاركة النسخة الاحتياطية",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-
-                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
-
-                Text(
-                    text = "🔄 استعادة البيانات من نسخة محفوظة",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1565C0),
-                    modifier = Modifier.align(Alignment.Start)
-                )
-
-                Button(
-                    onClick = {
-                        onDismiss()
-                        onBrowseExternalFile()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "استرجاع من ملف عبر منتقي النظام (SAF)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-
-                if (savedBackups.isNotEmpty()) {
-                    Text(
-                        text = "النسخ المحفوظة داخل مجلد التطبيق (${savedBackups.size}):",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.text,
-                        modifier = Modifier.align(Alignment.Start)
-                    )
-                    savedBackups.take(5).forEach { file ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, EmeraldGreen),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { confirmRestoreFile = file }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = file.name,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = EmeraldGreen,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val dateStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date(file.lastModified()))
-                                    Text(
-                                        text = "$dateStr (${file.length() / 1024} KB)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LocalAppColors.current.textSub
-                                    )
-                                }
-                                TextButton(onClick = { confirmRestoreFile = file }) {
-                                    Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = onDismiss,
-                    colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border.copy(alpha = 0.4f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) {
-                    Text(strings.cancelBtn, color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    if (confirmRestoreFile != null) {
-        AlertDialog(
-            onDismissRequest = { confirmRestoreFile = null },
-            icon = { Icon(imageVector = Icons.Default.Info, contentDescription = null, tint = AmberOrange, modifier = Modifier.size(36.dp)) },
-            title = { Text("تأكيد استعادة النسخة الاحتياطية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text) },
-            text = {
-                Text(
-                    "هل أنت متأكد من رغبتك في استعادة البيانات من الملف:\n\n(${confirmRestoreFile!!.name})؟\n\nسيتم استبدال البيانات الحالية ببيانات هذه النسخة وإعادة تشغيل التطبيق.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalAppColors.current.textSub,
-                    textAlign = TextAlign.Center
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = confirmRestoreFile!!
-                        confirmRestoreFile = null
-                        onDismiss()
-                        onRestoreFromFile(target)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("نعم، استعادة الآن", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRestoreFile = null }) {
-                    Text("إلغاء", color = LocalAppColors.current.textSub)
-                }
-            },
-            containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp)
-        )
     }
 }
 
