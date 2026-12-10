@@ -337,6 +337,10 @@ interface SupabaseTransport {
         account: LocalAccountEntity
     ): TransportCallResult<ServerAccountStatus>
 
+    suspend fun fetchPublicPlansAndConfig(
+        context: Context
+    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+
     suspend fun pullUserCloudData(
         context: Context,
         session: SupabaseSession
@@ -448,6 +452,21 @@ object SupabaseClient : SupabaseTransport {
     private const val KEY_IS_ANON = "is_anonymous"
     private const val PLACEHOLDER_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
     const val DEFAULT_OAUTH_REDIRECT_URI = "smartworker://auth/callback"
+    const val ANONYMOUS_SIGNIN_DISABLED_CODE = "ANONYMOUS_PROVIDER_DISABLED"
+
+    @Volatile
+    private var anonymousSignInDisabled: Boolean = false
+
+    fun isAnonymousSignInDisabledError(code: Int, message: String): Boolean {
+        return message.contains("anonymous_provider_disabled", ignoreCase = true) ||
+            message.contains("Anonymous sign-ins are disabled", ignoreCase = true) ||
+            message.contains(ANONYMOUS_SIGNIN_DISABLED_CODE, ignoreCase = true) ||
+            (code == 422 && message.contains("anonymous", ignoreCase = true))
+    }
+
+    internal fun resetAnonymousDisabledFlagForTests() {
+        anonymousSignInDisabled = false
+    }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val httpClient: OkHttpClient by lazy {
@@ -572,6 +591,13 @@ object SupabaseClient : SupabaseTransport {
                 }
             }
         }
+        if (anonymousSignInDisabled) {
+            return TransportCallResult.HttpError(
+                code = 422,
+                message = "$ANONYMOUS_SIGNIN_DISABLED_CODE: Anonymous sign-ins are disabled",
+                isRetryable = false
+            )
+        }
         return signInAnonymously(context)
     }
 
@@ -613,6 +639,14 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    if (isAnonymousSignInDisabledError(resp.code, text)) {
+                        anonymousSignInDisabled = true
+                        return TransportCallResult.HttpError(
+                            resp.code,
+                            "$ANONYMOUS_SIGNIN_DISABLED_CODE: $text",
+                            isRetryable = false
+                        )
+                    }
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
                 val session = parseAuthSession(text, defaultAnon = true)
@@ -1096,6 +1130,64 @@ object SupabaseClient : SupabaseTransport {
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    internal fun parsePublicPlansAndConfigJson(plansJson: String, configJson: String): ServerAccountStatus {
+        val plansArr = if (plansJson.isBlank()) JSONArray() else JSONArray(plansJson)
+        val cfgArr = if (configJson.isBlank()) JSONArray() else JSONArray(configJson)
+        val cfg = if (cfgArr.length() > 0) cfgArr.optJSONObject(0) ?: JSONObject() else JSONObject()
+        val combined = JSONObject()
+            .put("found", true)
+            .put("available_plans", plansArr)
+            .put("support_contact", cfg.optString("support_contact", ""))
+            .put("admin_whatsapp_number", cfg.optString("admin_whatsapp_number", "967778383570"))
+            .put("transfer_instructions", cfg.optString("transfer_instructions", ""))
+            .put("server_now", System.currentTimeMillis())
+        return parseAccountStatus(combined)
+    }
+
+    override suspend fun fetchPublicPlansAndConfig(
+        context: Context
+    ): TransportCallResult<ServerAccountStatus> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val apiKey = publishableKey()
+        fun buildPublicGetRequest(url: String): Request {
+            val builder = Request.Builder()
+                .url(url)
+                .addHeader("apikey", apiKey)
+                .get()
+            if (apiKey.startsWith("eyJ")) {
+                builder.addHeader("Authorization", "Bearer $apiKey")
+            }
+            return builder.build()
+        }
+        return try {
+            val plansReq = buildPublicGetRequest(
+                "${baseUrl()}/rest/v1/subscription_plans?select=id,code,name,description,billing_period,price,currency,currency_name,currency_symbol,duration_days,discount_percent,sort_order&is_active=eq.true&order=sort_order.asc,price.asc"
+            )
+            val plansText = httpClient.newCall(plansReq).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                text
+            }
+
+            val cfgReq = buildPublicGetRequest(
+                "${baseUrl()}/rest/v1/trial_config?select=support_contact,admin_whatsapp_number,transfer_instructions&limit=1"
+            )
+            val cfgText = try {
+                httpClient.newCall(cfgReq).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else "[]"
+                }
+            } catch (_: Exception) {
+                "[]"
+            }
+
+            TransportCallResult.Success(parsePublicPlansAndConfigJson(plansText, cfgText))
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
 

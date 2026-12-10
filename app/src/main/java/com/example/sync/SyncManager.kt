@@ -366,6 +366,12 @@ object SyncManager {
                 return SyncRunResult.DeferredConfigMissing("المفتاح السحابي غير مضاف")
             }
             is TransportCallResult.HttpError -> {
+                if (SupabaseClient.isAnonymousSignInDisabledError(sessionRes.code, sessionRes.message)) {
+                    Log.i(TAG, "syncNow deferred: anonymous sign-in disabled; waiting for user sign-in")
+                    return SyncRunResult.DeferredConfigMissing(
+                        "يرجى تسجيل الدخول أو إنشاء حساب سحابي لبدء المزامنة (بياناتك محفوظة محلياً)."
+                    )
+                }
                 return SyncRunResult.RetryLater("خطأ في المصادقة (${sessionRes.code})")
             }
             is TransportCallResult.NetworkError -> {
@@ -475,6 +481,37 @@ object SyncManager {
         val session = when (val sessionRes = transport.ensureSession(context)) {
             is TransportCallResult.Success -> sessionRes.data
             is TransportCallResult.HttpError -> {
+                if (SupabaseClient.isAnonymousSignInDisabledError(sessionRes.code, sessionRes.message)) {
+                    Log.i(TAG_PLANS_SYNC, "Anonymous sign-in disabled; loading public plans & config without auth session")
+                    return@withLock when (val pubRes = transport.fetchPublicPlansAndConfig(context)) {
+                        is TransportCallResult.Success -> {
+                            val updatedAcc = applyPublicPlansAndConfig(dao, account, pubRes.data)
+                            val cachedCount = dao.getPlansDirect().size
+                            Log.d(TAG_PLANS_SYNC, "Public plans refresh completed: totalCachedPlans=$cachedCount")
+                            PlansRefreshOutcome.Success(updatedAcc, cachedCount)
+                        }
+                        is TransportCallResult.HttpError -> {
+                            Log.e(TAG_PLANS_SYNC, "fetchPublicPlansAndConfig HttpError: code=${pubRes.code}, msg=${pubRes.message}")
+                            PlansRefreshOutcome.Error(
+                                "فشل تحديث الباقات من الخادم (HTTP ${pubRes.code}). تم الإبقاء على الباقات المحفوظة محلياً.",
+                                account
+                            )
+                        }
+                        is TransportCallResult.NetworkError -> {
+                            Log.e(TAG_PLANS_SYNC, "fetchPublicPlansAndConfig NetworkError: ${pubRes.message}")
+                            PlansRefreshOutcome.Error(
+                                "تعذر الاتصال بالخادم لتحديث الباقات: ${pubRes.message}",
+                                account
+                            )
+                        }
+                        TransportCallResult.NotConfigured -> {
+                            PlansRefreshOutcome.Error(
+                                "يرجى تسجيل الدخول بحسابك السحابي لتحديث حالة الاشتراك والباقات.",
+                                account
+                            )
+                        }
+                    }
+                }
                 Log.e(TAG_PLANS_SYNC, "ensureSession HttpError: code=${sessionRes.code}, msg=${sessionRes.message}")
                 val msg = if (sessionRes.message.contains("REAUTH_REQUIRED")) {
                     "انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول لتحديث الحالة والباقات."
@@ -851,6 +888,12 @@ object SyncManager {
         val session = when (val sessionRes = transport.ensureSession(context)) {
             is TransportCallResult.Success -> sessionRes.data
             is TransportCallResult.HttpError -> {
+                if (SupabaseClient.isAnonymousSignInDisabledError(sessionRes.code, sessionRes.message)) {
+                    return@withLock CloudRecoveryOutcome.Error(
+                        "يرجى تسجيل الدخول بحسابك السحابي (البريد الإلكتروني أو Google) أولاً لاستعادة بيانات العمال.",
+                        isNotAuthenticated = true
+                    )
+                }
                 Log.e(TAG_CLOUD_RECOVERY, "recoverCloudDataNow ensureSession HttpError: ${sessionRes.code} ${sessionRes.message}")
                 return@withLock CloudRecoveryOutcome.Error(
                     if (sessionRes.message.contains("REAUTH_REQUIRED")) {
@@ -1713,7 +1756,16 @@ object SyncManager {
         val sessionRes = transport.ensureSession(context)
         val session = when (sessionRes) {
             is TransportCallResult.Success -> sessionRes.data
-            is TransportCallResult.HttpError -> return sessionRes
+            is TransportCallResult.HttpError -> {
+                if (SupabaseClient.isAnonymousSignInDisabledError(sessionRes.code, sessionRes.message)) {
+                    return TransportCallResult.HttpError(
+                        401,
+                        "يرجى تسجيل الدخول بحسابك السحابي أولاً لإتمام الدفع.",
+                        isRetryable = false
+                    )
+                }
+                return sessionRes
+            }
             is TransportCallResult.NetworkError -> return sessionRes
             TransportCallResult.NotConfigured -> return TransportCallResult.NotConfigured
         }
@@ -1723,6 +1775,52 @@ object SyncManager {
             refreshStatusFromServer(context)
         }
         return res
+    }
+
+    private suspend fun applyPublicPlansAndConfig(
+        dao: SyncDao,
+        current: LocalAccountEntity,
+        server: ServerAccountStatus
+    ): LocalAccountEntity {
+        val nowWall = wallClockProvider()
+        val elapsedNow = elapsedRealtimeProvider()
+        val updated = current.copy(
+            supportContact = server.supportContact.ifBlank { current.supportContact },
+            adminWhatsappNumber = normalizeWhatsappDigits(
+                server.adminWhatsappNumber.ifBlank { current.adminWhatsappNumber }
+            ),
+            transferInstructions = server.transferInstructions.ifBlank {
+                current.transferInstructions.ifBlank { DEFAULT_TRANSFER_INSTRUCTIONS }
+            },
+            serverTimeOffsetMs = server.serverNow - nowWall,
+            lastServerVerifiedAt = server.serverNow,
+            lastElapsedRealtimeMs = elapsedNow
+        )
+        dao.upsertAccount(updated)
+
+        if (server.plans.isNotEmpty()) {
+            dao.clearPlans()
+            dao.upsertPlans(
+                server.plans.map {
+                    val curr = MoneyUtils.normalizePlanCurrency(it.currency)
+                    val meta = MoneyUtils.getCurrencyMetadata(curr, it.currencyName, it.currencySymbol)
+                    CachedPlanEntity(
+                        id = it.id,
+                        code = it.code,
+                        name = it.name,
+                        description = it.description,
+                        billingPeriod = it.billingPeriod,
+                        price = MoneyUtils.roundMoney2(it.price),
+                        currency = curr,
+                        currencyName = meta.name,
+                        currencySymbol = meta.symbol,
+                        durationDays = it.durationDays,
+                        discountPercent = it.discountPercent
+                    )
+                }
+            )
+        }
+        return updated
     }
 
     private suspend fun applyServerStatus(
