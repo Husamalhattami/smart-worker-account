@@ -16,7 +16,13 @@ data class SupabaseSession(
     val refreshToken: String,
     val userId: String,
     val expiresAtMs: Long,
-    val isAnonymous: Boolean = true
+    val isAnonymous: Boolean = true,
+    val email: String = ""
+)
+
+data class ResolvedOAuthSession(
+    val session: SupabaseSession,
+    val displayName: String = ""
 )
 
 data class ServerPlanDto(
@@ -302,6 +308,13 @@ interface SupabaseTransport {
         password: String
     ): TransportCallResult<SupabaseSession>
 
+    suspend fun resolveOAuthSessionFromTokens(
+        context: Context,
+        accessToken: String,
+        refreshToken: String,
+        expiresInSeconds: Long = 3600L
+    ): TransportCallResult<ResolvedOAuthSession> = TransportCallResult.NotConfigured
+
     suspend fun bootstrapOfflineAccount(
         context: Context,
         session: SupabaseSession,
@@ -430,9 +443,11 @@ object SupabaseClient : SupabaseTransport {
     private const val KEY_ACCESS_TOKEN = "access_token"
     private const val KEY_REFRESH_TOKEN = "refresh_token"
     private const val KEY_USER_ID = "user_id"
+    private const val KEY_USER_EMAIL = "user_email"
     private const val KEY_EXPIRES_AT = "expires_at"
     private const val KEY_IS_ANON = "is_anonymous"
     private const val PLACEHOLDER_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
+    const val DEFAULT_OAUTH_REDIRECT_URI = "smartworker://auth/callback"
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val httpClient: OkHttpClient by lazy {
@@ -446,6 +461,12 @@ object SupabaseClient : SupabaseTransport {
     private fun baseUrl(): String = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
     private fun publishableKey(): String = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
 
+    fun buildGoogleOAuthAuthorizeUrl(redirectUri: String = DEFAULT_OAUTH_REDIRECT_URI): String {
+        val base = baseUrl()
+        val encodedRedirect = android.net.Uri.encode(redirectUri)
+        return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect"
+    }
+
     override fun isConfigured(): Boolean {
         val url = baseUrl()
         val key = publishableKey()
@@ -455,22 +476,48 @@ object SupabaseClient : SupabaseTransport {
             !key.contains("YOUR_SUPABASE")
     }
 
+    internal fun decodeJwtClaims(jwt: String): JSONObject? {
+        return try {
+            val parts = jwt.trim().split(".")
+            if (parts.size < 2) return null
+            val payloadBytes = android.util.Base64.decode(
+                parts[1],
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+            )
+            JSONObject(String(payloadBytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun getSavedSession(context: Context): SupabaseSession? {
         val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
         val token = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
         val refresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim()
+        val email = prefs.getString(KEY_USER_EMAIL, null)?.trim().orEmpty()
         val exp = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val isAnon = prefs.getBoolean(KEY_IS_ANON, true)
-        if (token.isNullOrBlank() || refresh.isNullOrBlank() || userId.isNullOrBlank()) return null
-        return SupabaseSession(token, refresh, userId, exp, isAnon)
+        if (token.isNullOrBlank() || userId.isNullOrBlank()) return null
+        if (refresh.isNullOrBlank() && isAnon) return null
+        return SupabaseSession(
+            accessToken = token,
+            refreshToken = refresh.orEmpty(),
+            userId = userId,
+            expiresAtMs = exp,
+            isAnonymous = isAnon,
+            email = email
+        )
     }
 
-    private fun saveSession(context: Context, session: SupabaseSession) {
+    internal fun saveSession(context: Context, session: SupabaseSession) {
+        val resolvedEmail = session.email.trim()
+            .ifBlank { decodeJwtClaims(session.accessToken)?.optString("email", "")?.trim().orEmpty() }
         context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCESS_TOKEN, session.accessToken)
             .putString(KEY_REFRESH_TOKEN, session.refreshToken)
             .putString(KEY_USER_ID, session.userId)
+            .putString(KEY_USER_EMAIL, resolvedEmail)
             .putLong(KEY_EXPIRES_AT, session.expiresAtMs)
             .putBoolean(KEY_IS_ANON, session.isAnonymous)
             .apply()
@@ -499,19 +546,29 @@ object SupabaseClient : SupabaseTransport {
             return TransportCallResult.Success(existing)
         }
         if (existing != null) {
-            val refreshed = refreshSession(context, existing.refreshToken)
-            if (refreshed is TransportCallResult.Success) return refreshed
-            // Authenticated non-anonymous sessions MUST NOT be silently downgraded to an anonymous session
-            if (!existing.isAnonymous) {
-                return when (refreshed) {
-                    is TransportCallResult.HttpError -> TransportCallResult.HttpError(
-                        code = refreshed.code,
+            if (existing.refreshToken.isBlank()) {
+                if (!existing.isAnonymous) {
+                    return TransportCallResult.HttpError(
+                        code = 401,
                         message = "REAUTH_REQUIRED: انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول",
                         isRetryable = false
                     )
-                    is TransportCallResult.NetworkError -> refreshed
-                    TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
-                    is TransportCallResult.Success -> refreshed
+                }
+            } else {
+                val refreshed = refreshSession(context, existing.refreshToken)
+                if (refreshed is TransportCallResult.Success) return refreshed
+                // Authenticated non-anonymous sessions MUST NOT be silently downgraded to an anonymous session
+                if (!existing.isAnonymous) {
+                    return when (refreshed) {
+                        is TransportCallResult.HttpError -> TransportCallResult.HttpError(
+                            code = refreshed.code,
+                            message = "REAUTH_REQUIRED: انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول",
+                            isRetryable = false
+                        )
+                        is TransportCallResult.NetworkError -> refreshed
+                        TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+                        is TransportCallResult.Success -> refreshed
+                    }
                 }
             }
         }
@@ -524,15 +581,23 @@ object SupabaseClient : SupabaseTransport {
         val refresh = obj.optString("refresh_token", "")
         val expiresIn = obj.optLong("expires_in", 3600L)
         val userObj = obj.optJSONObject("user")
-        val userId = userObj?.optString("id", "") ?: ""
+        val claims = if (access.isNotBlank()) decodeJwtClaims(access) else null
+        val userId = userObj?.optString("id", "")?.trim()
+            ?.ifBlank { claims?.optString("sub", "")?.trim() }
+            .orEmpty()
         val isAnon = userObj?.optBoolean("is_anonymous", defaultAnon) ?: defaultAnon
+        val email = userObj?.optString("email", "")?.trim()
+            ?.ifBlank { obj.optString("email", "").trim() }
+            ?.ifBlank { claims?.optString("email", "")?.trim() }
+            .orEmpty()
         if (access.isBlank() || refresh.isBlank() || userId.isBlank()) return null
         return SupabaseSession(
             accessToken = access,
             refreshToken = refresh,
             userId = userId,
             expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L,
-            isAnonymous = isAnon
+            isAnonymous = isAnon,
+            email = email
         )
     }
 
@@ -619,7 +684,7 @@ object SupabaseClient : SupabaseTransport {
                     if (resp.isSuccessful) {
                         val signed = signInWithCredentials(context, resolvedEmail, password)
                         if (signed is TransportCallResult.Success) return signed
-                        val updated = existing.copy(isAnonymous = false)
+                        val updated = existing.copy(isAnonymous = false, email = resolvedEmail)
                         saveSession(context, updated)
                         return TransportCallResult.Success(updated)
                     }
@@ -681,6 +746,65 @@ object SupabaseClient : SupabaseTransport {
                     ?: return TransportCallResult.HttpError(401, "بيانات الدخول غير صحيحة", false)
                 saveSession(context, session)
                 TransportCallResult.Success(session)
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun resolveOAuthSessionFromTokens(
+        context: Context,
+        accessToken: String,
+        refreshToken: String,
+        expiresInSeconds: Long
+    ): TransportCallResult<ResolvedOAuthSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanAccess = accessToken.trim()
+        val cleanRefresh = refreshToken.trim()
+        if (cleanAccess.isBlank()) {
+            return TransportCallResult.HttpError(400, "رمز الوصول من Google غير موجود", false)
+        }
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/user")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer $cleanAccess")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        text.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                val userObj = JSONObject(text)
+                val claims = decodeJwtClaims(cleanAccess)
+                val userId = userObj.optString("id", "").trim()
+                    .ifBlank { claims?.optString("sub", "")?.trim().orEmpty() }
+                if (userId.isBlank()) {
+                    return TransportCallResult.HttpError(401, "تعذر التحقق من معرف المستخدم من الخادم", false)
+                }
+                val email = userObj.optString("email", "").trim().lowercase()
+                    .ifBlank { claims?.optString("email", "")?.trim()?.lowercase().orEmpty() }
+                val meta = userObj.optJSONObject("user_metadata")
+                val displayName = meta?.optString("full_name", "")?.trim()
+                    ?.ifBlank { meta.optString("name", "").trim() }
+                    ?.ifBlank { meta.optString("display_name", "").trim() }
+                    .orEmpty()
+                val safeExpiresSec = expiresInSeconds.coerceAtLeast(60L)
+                val session = SupabaseSession(
+                    accessToken = cleanAccess,
+                    refreshToken = cleanRefresh,
+                    userId = userId,
+                    expiresAtMs = System.currentTimeMillis() + safeExpiresSec * 1000L,
+                    isAnonymous = userObj.optBoolean("is_anonymous", false),
+                    email = email
+                )
+                saveSession(context, session)
+                TransportCallResult.Success(ResolvedOAuthSession(session = session, displayName = displayName))
             }
         } catch (e: Exception) {
             TransportCallResult.NetworkError(e.message ?: "Network error")

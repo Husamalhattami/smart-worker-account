@@ -228,6 +228,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _cloudAuthError = MutableStateFlow<String?>(null)
     val cloudAuthError: StateFlow<String?> = _cloudAuthError.asStateFlow()
 
+    private val _cloudAuthCompleted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val cloudAuthCompleted: SharedFlow<Unit> = _cloudAuthCompleted.asSharedFlow()
+
     private val _isCloudRecoveryBusy = MutableStateFlow(false)
     val isCloudRecoveryBusy: StateFlow<Boolean> = _isCloudRecoveryBusy.asStateFlow()
 
@@ -349,6 +352,47 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             } finally {
+                _cloudAuthBusy.value = false
+            }
+        }
+    }
+
+    fun reportCloudAuthError(message: String) {
+        _cloudAuthError.value = message
+        _userNotice.tryEmit("❌ $message")
+    }
+
+    fun completeGoogleSignIn(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudAuthBusy.value = true
+            _isCloudRecoveryBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.completeGoogleSignIn(getApplication(), uri)) {
+                    is AuthActionResult.Success -> {
+                        val msg = if (res.recoveredWorkersCount > 0) {
+                            "✅ تم تسجيل الدخول عبر Google واسترجاع ${res.recoveredWorkersCount} حسابات و${res.recoveredOperationsCount} عملية"
+                        } else {
+                            "✅ تم تسجيل الدخول عبر Google وربط الحساب بنجاح"
+                        }
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            if (res.account.canWrite) {
+                                _requireSubscriptionPaywall.value = false
+                            }
+                            _userNotice.tryEmit(msg)
+                            _cloudAuthCompleted.tryEmit(Unit)
+                        }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _isCloudRecoveryBusy.value = false
                 _cloudAuthBusy.value = false
             }
         }

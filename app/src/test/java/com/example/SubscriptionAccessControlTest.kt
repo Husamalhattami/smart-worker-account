@@ -488,6 +488,30 @@ open class FakeSupabaseTransport : SupabaseTransport {
         context: Context, emailOrPhone: String, password: String
     ): TransportCallResult<SupabaseSession> = TransportCallResult.Success(getSavedSession(context)!!)
 
+    override suspend fun resolveOAuthSessionFromTokens(
+        context: Context,
+        accessToken: String,
+        refreshToken: String,
+        expiresInSeconds: Long
+    ): TransportCallResult<com.example.sync.ResolvedOAuthSession> {
+        val claims = com.example.sync.SupabaseClient.decodeJwtClaims(accessToken)
+        val userId = claims?.optString("sub", "")?.trim().orEmpty().ifBlank { "auth-uid-1" }
+        val email = claims?.optString("email", "")?.trim()?.lowercase().orEmpty().ifBlank { "oauth@example.com" }
+        val displayName = claims?.optJSONObject("user_metadata")?.optString("full_name", "")?.trim().orEmpty()
+        val session = SupabaseSession(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            userId = userId,
+            expiresAtMs = System.currentTimeMillis() + expiresInSeconds * 1000L,
+            isAnonymous = false,
+            email = email
+        )
+        com.example.sync.SupabaseClient.saveSession(context, session)
+        return TransportCallResult.Success(
+            com.example.sync.ResolvedOAuthSession(session = session, displayName = displayName)
+        )
+    }
+
     override suspend fun bootstrapOfflineAccount(
         context: Context,
         session: SupabaseSession,

@@ -37,12 +37,25 @@ class MainActivity : FragmentActivity() {
         }
         
         handleReminderIntent(intent)
+        handleOAuthIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleReminderIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        val isOAuthCallback = data.scheme.equals("smartworker", ignoreCase = true) &&
+            data.host.equals("auth", ignoreCase = true) &&
+            data.path?.startsWith("/callback") == true
+        if (isOAuthCallback) {
+            intent.data = null
+            viewModel.completeGoogleSignIn(data)
+        }
     }
 
     private fun handleReminderIntent(intent: Intent?) {

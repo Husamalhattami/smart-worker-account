@@ -3,6 +3,7 @@ package com.example.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -606,7 +607,12 @@ object SyncManager {
         return when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
             is TransportCallResult.Success -> {
                 val dao = db(context).syncDao()
-                val emailField = if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else account0.email
+                val sessionEmail = authRes.data.email.trim().lowercase()
+                    .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+                    .orEmpty()
+                val emailField = sessionEmail.ifBlank {
+                    if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else account0.email
+                }
                 val phoneField = if (!emailOrPhone.contains("@")) emailOrPhone.trim() else account0.phone
                 val updatedLocal = account0.copy(
                     supabaseUserId = authRes.data.userId,
@@ -673,6 +679,163 @@ object SyncManager {
                 AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
             }
             TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
+        }
+    }
+
+    internal fun parseOAuthCallbackParams(uri: Uri): Map<String, String> {
+        val params = linkedMapOf<String, String>()
+        fun collectEncodedPairs(raw: String?) {
+            if (raw.isNullOrBlank()) return
+            raw.split('&').forEach { entry ->
+                if (entry.isBlank()) return@forEach
+                val idx = entry.indexOf('=')
+                val rawKey = if (idx >= 0) entry.substring(0, idx) else entry
+                val rawVal = if (idx >= 0) entry.substring(idx + 1) else ""
+                val key = Uri.decode(rawKey).trim()
+                val value = Uri.decode(rawVal).trim()
+                if (key.isNotBlank() && value.isNotBlank()) {
+                    params[key] = value
+                }
+            }
+        }
+        collectEncodedPairs(uri.encodedQuery)
+        collectEncodedPairs(uri.encodedFragment)
+        return params
+    }
+
+    suspend fun completeGoogleSignIn(context: Context, uri: Uri): AuthActionResult {
+        val account0 = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) {
+            return AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
+        }
+
+        val params = parseOAuthCallbackParams(uri)
+        val oauthError = params["error"].orEmpty()
+        val oauthErrorDesc = params["error_description"].orEmpty()
+        if (oauthError.isNotBlank() || oauthErrorDesc.isNotBlank()) {
+            val message = when {
+                oauthError.equals("access_denied", ignoreCase = true) ->
+                    "تم إلغاء تسجيل الدخول عبر Google."
+                oauthErrorDesc.isNotBlank() ->
+                    "فشل تسجيل الدخول عبر Google: $oauthErrorDesc"
+                else ->
+                    "فشل تسجيل الدخول عبر Google: $oauthError"
+            }
+            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn OAuth callback error: error=$oauthError, desc=$oauthErrorDesc")
+            return AuthActionResult.Error(message)
+        }
+
+        val accessToken = params["access_token"].orEmpty().trim()
+        val refreshToken = params["refresh_token"].orEmpty().trim()
+        val expiresInSeconds = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(60L) ?: 3600L
+
+        if (accessToken.isBlank()) {
+            val authCode = params["code"].orEmpty().trim()
+            val errMsg = if (authCode.isNotBlank()) {
+                "تم استلام رمز تفويض غير مكتمل من Google دون رمز الجلسة (access_token). يرجى مراجعة إعدادات التحويل في Supabase."
+            } else {
+                "تعذر قراءة بيانات الجلسة (access_token) من رابط تسجيل الدخول."
+            }
+            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn missing access_token: keys=${params.keys}")
+            return AuthActionResult.Error(errMsg)
+        }
+
+        val resolved = when (
+            val tokenRes = transport.resolveOAuthSessionFromTokens(
+                context = context,
+                accessToken = accessToken,
+                refreshToken = refreshToken,
+                expiresInSeconds = expiresInSeconds
+            )
+        ) {
+            is TransportCallResult.Success -> tokenRes.data
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup HttpError ${tokenRes.code}: ${tokenRes.message}")
+                return AuthActionResult.Error(
+                    "تعذر التحقق من جلسة Google مع الخادم (HTTP ${tokenRes.code}): ${friendlyAuthError(tokenRes.message)}"
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup NetworkError: ${tokenRes.message}")
+                return AuthActionResult.Error("تعذر الاتصال بالخادم أثناء التحقق من حساب Google: ${tokenRes.message}")
+            }
+            TransportCallResult.NotConfigured -> {
+                return AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
+            }
+        }
+
+        val session = resolved.session
+        val dao = db(context).syncDao()
+        val resolvedEmail = session.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            ?: account0.email
+        val resolvedName = account0.displayName.ifBlank { resolved.displayName }
+
+        val updatedLocal = account0.copy(
+            supabaseUserId = session.userId,
+            displayName = resolvedName,
+            email = resolvedEmail,
+            contactInfo = resolvedEmail.ifBlank { account0.contactInfo },
+            isAuthenticatedUser = true,
+            isAdmin = false,
+            accountLinked = true
+        )
+        dao.upsertAccount(updatedLocal)
+
+        val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+        val bootRes = transport.bootstrapOfflineAccount(
+            context = context,
+            session = session,
+            account = updatedLocal,
+            device = meta,
+            firstInstall = dao.getFirstInstallEvent()
+        )
+        var finalAcc = when (bootRes) {
+            is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, session)
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during Google sign-in: code=${bootRes.code}, msg=${bootRes.message}")
+                return AuthActionResult.Error(
+                    "تم تسجيل الدخول عبر Google لكن تعذر ربط الحساب بالخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during Google sign-in: ${bootRes.message}")
+                return AuthActionResult.Error("تعذر ربط حساب Google بالخادم: ${bootRes.message}")
+            }
+            TransportCallResult.NotConfigured -> {
+                return AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
+            }
+        }
+
+        if (dao.getPlansDirect().isEmpty()) {
+            val statusRes = transport.fetchAccountStatus(context, session, finalAcc)
+            if (statusRes is TransportCallResult.Success && statusRes.data.found) {
+                finalAcc = applyServerStatus(context, dao, finalAcc, statusRes.data, session)
+            }
+        }
+
+        finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+
+        return when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, session, allowEmptyFoundSuccess = true)) {
+            is CloudRecoveryOutcome.Success -> {
+                Log.d(
+                    TAG_CLOUD_RECOVERY,
+                    "completeGoogleSignIn success: userId=${session.userId}, email=$resolvedEmail, workers=${recovery.summary.workersCount}, ops=${recovery.summary.operationsCount}"
+                )
+                AuthActionResult.Success(
+                    account = finalAcc,
+                    recoveredWorkersCount = recovery.summary.workersCount,
+                    recoveredOperationsCount = recovery.summary.operationsCount,
+                    recoveredWorkers = recovery.summary.recoveredWorkers
+                )
+            }
+            is CloudRecoveryOutcome.Error -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn recovery failed: ${recovery.message}")
+                AuthActionResult.Error(recovery.message)
+            }
         }
     }
 
@@ -1573,12 +1736,15 @@ object SyncManager {
         val elapsedNow = elapsedRealtimeProvider()
         val offset = server.serverNow - nowWall
 
+        val sessionRealEmail = session.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .orEmpty()
         val updated = current.copy(
             localUserId = server.localUserId.ifBlank { current.localUserId },
             supabaseUserId = session.userId,
             displayName = server.displayName.ifBlank { current.displayName },
             phone = server.phone.ifBlank { current.phone },
-            email = server.email.ifBlank { current.email },
+            email = server.email.ifBlank { current.email }.ifBlank { sessionRealEmail },
             accountStatus = server.accountStatus,
             trialStartedAt = if (server.trialStartedAt > 0L) server.trialStartedAt else current.trialStartedAt,
             trialEndsAt = if (server.trialEndsAt > 0L) server.trialEndsAt else current.trialEndsAt,

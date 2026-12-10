@@ -47,6 +47,7 @@ fun CloudAuthDialog(
     errorMessage: String?,
     onRegister: (name: String, emailOrPhone: String, password: String) -> Unit,
     onSignIn: (emailOrPhone: String, password: String) -> Unit,
+    onGoogleSignIn: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var isSignInMode by remember { mutableStateOf(false) }
@@ -219,6 +220,52 @@ fun CloudAuthDialog(
                             color = Color.White
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = LocalAppColors.current.border
+                    )
+                    Text(
+                        text = "أو",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = LocalAppColors.current.textMuted
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = LocalAppColors.current.border
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        validationError = null
+                        onGoogleSignIn()
+                    },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("auth_google_signin_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = "تسجيل الدخول عبر Google",
+                        tint = EarnedBlue
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "المتابعة بحساب Google",
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
                 }
             }
         }

@@ -284,6 +284,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var hasGreeted by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        viewModel.cloudAuthCompleted.collect {
+            showCloudAuthDialog = false
+            userRequestedAccountSwitch = false
+            hasGreeted = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.checkForUpdates(isManual = false)
         val permissionsToRequest = mutableListOf<String>()
         if (!hasRecordPermission) {
@@ -1508,6 +1516,22 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     showCloudAuthDialog = false
                     userRequestedAccountSwitch = false
                     hasGreeted = false
+                }
+            },
+            onGoogleSignIn = {
+                if (!com.example.sync.SupabaseClient.isConfigured()) {
+                    viewModel.reportCloudAuthError("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
+                } else {
+                    val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl()
+                    val launchHost = activity ?: context
+                    val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl)).apply {
+                        if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    try {
+                        launchHost.startActivity(browserIntent)
+                    } catch (_: Exception) {
+                        viewModel.reportCloudAuthError("تعذر فتح المتصفح لإتمام تسجيل الدخول عبر Google.")
+                    }
                 }
             },
             onDismiss = { showCloudAuthDialog = false }
