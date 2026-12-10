@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -164,14 +165,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showCloudAuthDialog by remember { mutableStateOf(false) }
     var showAdminDashboardDialog by remember { mutableStateOf(false) }
     var showDeveloperInfoDialog by remember { mutableStateOf(false) }
-    var showBackupDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by rememberSaveable { mutableStateOf(false) }
     var fileOpNotification by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     LaunchedEffect(backupOperationResult) {
         backupOperationResult?.let { result ->
             fileOpNotification = result
             if (result.first) {
                 showBackupDialog = false
-                AdMobManager.showInterstitialAd(context.findActivity())
             }
             viewModel.clearBackupOperationResult()
         }
@@ -254,9 +254,6 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     val handleRestoreUri: (android.net.Uri?) -> Unit = { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {}
             viewModel.inspectBackupFromUri(uri)
         } else {
             val msg = "⚠️ تم إلغاء اختيار ملف النسخة الاحتياطية؛ تم الإبقاء على البيانات الحالية."
@@ -269,7 +266,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val uri = result.data?.data ?: result.data?.clipData?.getItemAt(0)?.uri
+            val clipUri = result.data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            val uri = result.data?.data ?: clipUri
             if (uri != null) {
                 handleRestoreUri(uri)
             } else {
@@ -408,6 +406,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onOpenCloudAuth = {
                 viewModel.clearCloudAuthError()
                 showCloudAuthDialog = true
+            },
+            onOpenLocalBackupRestore = {
+                viewModel.refreshSavedBackupFiles()
+                showBackupDialog = true
             }
         )
     } else {
@@ -1114,6 +1116,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         BackupDialog(
             appLanguage = settingsState?.appLanguage ?: "ar",
             isBusy = isBackupRestoreBusy,
+            canCreateBackup = registeredUsers.isNotEmpty() || !activeUser.isNullOrBlank(),
             lastBackupInfo = lastBackupFileInfo,
             savedBackups = savedBackupFiles,
             onDismiss = { showBackupDialog = false },
@@ -7036,7 +7039,8 @@ fun WelcomeLoginScreen(
     onRegister: (String, Double, Long, String, Double, Boolean, Int, Int, Double, Boolean, String, List<Pair<String, Double>>) -> Unit,
     onDeleteUser: (String) -> Unit,
     onPrintBalancesReport: (() -> Unit)? = null,
-    onOpenCloudAuth: (() -> Unit)? = null
+    onOpenCloudAuth: (() -> Unit)? = null,
+    onOpenLocalBackupRestore: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var rememberChoice by remember(alwaysOpenDefaultAccount) { mutableStateOf(alwaysOpenDefaultAccount) }
@@ -7127,6 +7131,22 @@ fun WelcomeLoginScreen(
                     Icon(Icons.Default.CloudSync, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("استعادة حساب سحابي / تسجيل الدخول", color = EarnedBlue, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (onOpenLocalBackupRestore != null) {
+                OutlinedButton(
+                    onClick = onOpenLocalBackupRestore,
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("welcome_local_backup_restore_button")
+                ) {
+                    Icon(Icons.Default.RestorePage, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("استعادة نسخة احتياطية من الهاتف", color = EmeraldGreen, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -7698,35 +7718,27 @@ private fun Context.findActivity(): Activity? = when (this) {
 }
 
 private fun launchUniversalFilePicker(context: Context, launcher: androidx.activity.result.ActivityResultLauncher<Intent>, onFail: (String) -> Unit) {
+    val openDocIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val getContentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
     val intentsToTry = listOf(
-        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(
-                Intent.EXTRA_MIME_TYPES,
-                arrayOf(
-                    "*/*",
-                    "application/zip",
-                    "application/x-zip-compressed",
-                    "application/octet-stream",
-                    "application/x-sqlite3",
-                    "application/vnd.sqlite3",
-                    "application/sql",
-                    "application/database"
-                )
-            )
-        },
-        Intent(Intent.ACTION_GET_CONTENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
+        openDocIntent,
+        getContentIntent,
+        Intent.createChooser(getContentIntent, "اختر ملف النسخة الاحتياطية")
     )
 
     for (intent in intentsToTry) {
         try {
             launcher.launch(intent)
             return
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w("BackupPicker", "Intent launch failed: ${intent.action}", e)
         }
     }

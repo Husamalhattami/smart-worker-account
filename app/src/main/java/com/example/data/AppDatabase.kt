@@ -68,7 +68,37 @@ abstract class AppDatabase : RoomDatabase() {
         private fun sqlRandomUuidExpr(): String =
             "lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab', abs(random()) % 4 + 1, 1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))"
 
+        private val dbLifecycleLock = Any()
+
+        private fun tableExists(db: SupportSQLiteDatabase, table: String): Boolean {
+            return try {
+                db.query(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+                    arrayOf(table)
+                ).use { it.moveToFirst() }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun columnExists(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+            return try {
+                db.query("PRAGMA table_info(`$table`)").use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        if (nameIdx >= 0 && c.getString(nameIdx).equals(column, ignoreCase = true)) {
+                            return true
+                        }
+                    }
+                }
+                false
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         private fun ensureUniqueClientUuids(db: SupportSQLiteDatabase, table: String) {
+            if (!tableExists(db, table) || !columnExists(db, table, "clientUuid")) return
             val uuidExpr = sqlRandomUuidExpr()
             db.execSQL("UPDATE `$table` SET clientUuid = $uuidExpr WHERE clientUuid IS NULL OR trim(clientUuid) = ''")
             db.execSQL(
@@ -81,15 +111,16 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.d(TAG_ROOM_DB, "Running MIGRATION_15_16")
+                MIGRATION_14_15.migrate(db)
                 ensureUniqueClientUuids(db, "transactions")
                 ensureUniqueClientUuids(db, "salary_histories")
                 ensureUniqueClientUuids(db, "leave_records")
                 ensureUniqueClientUuids(db, "piece_types")
 
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_clientUuid` ON `transactions` (`clientUuid`)")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_salary_histories_clientUuid` ON `salary_histories` (`clientUuid`)")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_leave_records_clientUuid` ON `leave_records` (`clientUuid`)")
-                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_piece_types_clientUuid` ON `piece_types` (`clientUuid`)")
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_transactions_clientUuid` ON `transactions` (`clientUuid`)")
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_salary_histories_clientUuid` ON `salary_histories` (`clientUuid`)")
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_leave_records_clientUuid` ON `leave_records` (`clientUuid`)")
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_piece_types_clientUuid` ON `piece_types` (`clientUuid`)")
             }
         }
 
@@ -97,6 +128,30 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 Log.d(TAG_ROOM_DB, "Running MIGRATION_14_15")
                 val uuidExpr = sqlRandomUuidExpr()
+
+                // Ensure older optional tables & columns exist before altering them (guards partial/legacy v1..v14 backups)
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `currencies` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `symbol` TEXT NOT NULL, `flag` TEXT NOT NULL DEFAULT '', `isCustom` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `salary_histories` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `monthlySalary` REAL NOT NULL, `dailyRate` REAL NOT NULL, `effectiveStartDate` INTEGER NOT NULL, `note` TEXT NOT NULL DEFAULT '')"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `leave_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startDate` INTEGER NOT NULL, `endDate` INTEGER, `reason` TEXT NOT NULL DEFAULT 'إجازة', `createdAt` INTEGER NOT NULL)"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `piece_types` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `unitPrice` REAL NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN isSpendingDeductedFromSalary INTEGER NOT NULL DEFAULT 1")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN isWorkPaused INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN workMode TEXT NOT NULL DEFAULT 'MONTHLY'")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceName TEXT")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceQuantity REAL NOT NULL DEFAULT 0.0")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN pieceUnitPrice REAL NOT NULL DEFAULT 0.0")
 
                 safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN updatedAt INTEGER NOT NULL DEFAULT 0")
                 safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN syncState TEXT NOT NULL DEFAULT 'PENDING'")
@@ -316,6 +371,36 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Normalizes a temporary/staged SQLite file (e.g., copied while WAL journal flags were set)
+         * to DELETE journal mode without relying on missing -wal/-shm sidecar files.
+         */
+        fun normalizeTempSqliteJournalMode(file: java.io.File) {
+            if (!file.exists() || !hasValidSqliteHeader(file)) return
+            var rwDb: android.database.sqlite.SQLiteDatabase? = null
+            try {
+                // If header bytes 18..19 are WAL (2, 2), switch them safely via SQLite PRAGMA
+                val header = ByteArray(20)
+                val readLen = java.io.FileInputStream(file).use { it.read(header) }
+                if (readLen >= 20 && (header[18].toInt() == 2 || header[19].toInt() == 2)) {
+                    cleanupJournalSidecars(file)
+                    rwDb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        file.path,
+                        null,
+                        android.database.sqlite.SQLiteDatabase.OPEN_READWRITE
+                    )
+                    rwDb.rawQuery("PRAGMA journal_mode=DELETE", null).use { c -> c.moveToFirst() }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG_ROOM_DB, "Journal normalization skipped for ${file.name}: ${t.message}")
+            } finally {
+                try {
+                    rwDb?.close()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
         fun verifySqliteFileIntegrity(file: java.io.File): Pair<Boolean, String?> {
             if (!file.exists()) {
                 return false to "الملف غير موجود على الجهاز."
@@ -326,12 +411,13 @@ abstract class AppDatabase : RoomDatabase() {
             if (!hasValidSqliteHeader(file)) {
                 return false to "الملف المختار ليس ملف قاعدة بيانات SQLite صالحاً."
             }
+            normalizeTempSqliteJournalMode(file)
             var sqlite: android.database.sqlite.SQLiteDatabase? = null
             return try {
                 sqlite = android.database.sqlite.SQLiteDatabase.openDatabase(
                     file.path,
                     null,
-                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS
                 )
                 var integrityOk = false
                 sqlite.rawQuery("PRAGMA integrity_check", null).use { cursor ->
@@ -354,13 +440,13 @@ abstract class AppDatabase : RoomDatabase() {
                     return false to "ملف قاعدة البيانات لا يحتوي على جداول تطبيق حساب العامل الذكي (salary_settings)."
                 }
                 true to null
-            } catch (e: Exception) {
-                Log.e(TAG_ROOM_DB, "SQLite integrity check failed for ${file.name}: ${e.message}", e)
-                false to "تعذر فتح أو فحص ملف قاعدة البيانات: ${e.localizedMessage ?: "ملف غير صالح"}"
+            } catch (t: Throwable) {
+                Log.e(TAG_ROOM_DB, "SQLite integrity check failed for ${file.name}: ${t.message}", t)
+                false to "تعذر فتح أو فحص ملف قاعدة البيانات: ${t.localizedMessage ?: "ملف غير صالح"}"
             } finally {
                 try {
                     sqlite?.close()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
         }
@@ -380,48 +466,71 @@ abstract class AppDatabase : RoomDatabase() {
                 sqlite = android.database.sqlite.SQLiteDatabase.openDatabase(
                     file.path,
                     null,
-                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY or android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS
                 )
-                sqlite.rawQuery(
-                    "SELECT employeeName, currency, workMode, monthlySalary FROM salary_settings WHERE id = 1 LIMIT 1",
-                    null
-                ).use { c ->
-                    if (c.moveToFirst()) {
-                        val nameIdx = c.getColumnIndex("employeeName")
-                        val currIdx = c.getColumnIndex("currency")
-                        val modeIdx = c.getColumnIndex("workMode")
-                        val salIdx = c.getColumnIndex("monthlySalary")
-                        if (nameIdx >= 0) employeeName = c.getString(nameIdx)?.trim()?.takeIf { it.isNotBlank() }
-                        if (currIdx >= 0) currency = c.getString(currIdx)?.trim()?.ifBlank { currency } ?: currency
-                        if (modeIdx >= 0) workMode = c.getString(modeIdx)?.trim()?.ifBlank { workMode } ?: workMode
-                        if (salIdx >= 0) monthlySalary = c.getDouble(salIdx)
+                fun sqliteColumns(table: String): Set<String> {
+                    val cols = mutableSetOf<String>()
+                    try {
+                        sqlite.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                            val idx = c.getColumnIndex("name")
+                            while (c.moveToNext()) {
+                                if (idx >= 0) cols.add(c.getString(idx).orEmpty())
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    return cols
+                }
+
+                val settingsCols = sqliteColumns("salary_settings")
+                if (settingsCols.isNotEmpty()) {
+                    val selectCols = listOf("employeeName", "currency", "workMode", "monthlySalary")
+                        .filter { settingsCols.contains(it) }
+                    if (selectCols.isNotEmpty()) {
+                        sqlite.rawQuery(
+                            "SELECT ${selectCols.joinToString(", ")} FROM salary_settings WHERE id = 1 LIMIT 1",
+                            null
+                        ).use { c ->
+                            if (c.moveToFirst()) {
+                                val nameIdx = c.getColumnIndex("employeeName")
+                                val currIdx = c.getColumnIndex("currency")
+                                val modeIdx = c.getColumnIndex("workMode")
+                                val salIdx = c.getColumnIndex("monthlySalary")
+                                if (nameIdx >= 0) employeeName = c.getString(nameIdx)?.trim()?.takeIf { it.isNotBlank() }
+                                if (currIdx >= 0) currency = c.getString(currIdx)?.trim()?.ifBlank { currency } ?: currency
+                                if (modeIdx >= 0) workMode = c.getString(modeIdx)?.trim()?.ifBlank { workMode } ?: workMode
+                                if (salIdx >= 0) monthlySalary = c.getDouble(salIdx)
+                            }
+                        }
                     }
                 }
-                fun queryCount(table: String, whereClause: String? = null): Int {
+
+                fun queryCount(table: String): Int {
                     return try {
-                        val hasTable = sqlite.rawQuery(
-                            "SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
-                            arrayOf(table)
-                        ).use { it.moveToFirst() }
-                        if (!hasTable) return 0
-                        val sql = if (whereClause.isNullOrBlank()) "SELECT COUNT(*) FROM `$table`" else "SELECT COUNT(*) FROM `$table` WHERE $whereClause"
+                        val cols = sqliteColumns(table)
+                        if (cols.isEmpty()) return 0
+                        val sql = if (cols.contains("isDeleted")) {
+                            "SELECT COUNT(*) FROM `$table` WHERE IFNULL(isDeleted, 0) = 0"
+                        } else {
+                            "SELECT COUNT(*) FROM `$table`"
+                        }
                         sqlite.rawQuery(sql, null).use { c ->
                             if (c.moveToFirst()) c.getInt(0) else 0
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         0
                     }
                 }
-                txCount = queryCount("transactions", "IFNULL(isDeleted, 0) = 0")
-                shCount = queryCount("salary_histories", "IFNULL(isDeleted, 0) = 0")
-                lvCount = queryCount("leave_records", "IFNULL(isDeleted, 0) = 0")
-                ptCount = queryCount("piece_types", "IFNULL(isDeleted, 0) = 0")
-            } catch (e: Exception) {
-                Log.w(TAG_ROOM_DB, "Could not inspect worker preview from ${file.name}: ${e.message}")
+                txCount = queryCount("transactions")
+                shCount = queryCount("salary_histories")
+                lvCount = queryCount("leave_records")
+                ptCount = queryCount("piece_types")
+            } catch (t: Throwable) {
+                Log.w(TAG_ROOM_DB, "Could not inspect worker preview from ${file.name}: ${t.message}")
             } finally {
                 try {
                     sqlite?.close()
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
             return SqliteWorkerPreview(
@@ -437,51 +546,55 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         fun getDatabaseForUser(context: Context, userName: String?): AppDatabase {
-            val key = getDatabaseNameForUser(userName)
-            if (!userName.isNullOrBlank()) {
-                try {
-                    val targetDb = context.getDatabasePath(key)
-                    if (!targetDb.exists()) {
-                        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
-                        val legacyOwner = prefs.getString("legacy_db_owner", null)
-                        val registeredUsers = prefs.getStringSet("registered_users", emptySet()) ?: emptySet()
-                        val isFirstUser = legacyOwner == null && registeredUsers.size <= 1
-                        if (isFirstUser || (legacyOwner != null && legacyOwner.trim().equals(userName.trim(), ignoreCase = true))) {
-                            val defaultDb = context.getDatabasePath("salary_friend_database")
-                            if (defaultDb.exists() && hasValidSqliteHeader(defaultDb)) {
-                                instancesMap["salary_friend_database"]?.let { openDefault ->
-                                    if (openDefault.isOpen) {
-                                        try {
-                                            openDefault.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
-                                                c.moveToFirst()
+            synchronized(dbLifecycleLock) {
+                val key = getDatabaseNameForUser(userName)
+                if (!userName.isNullOrBlank()) {
+                    try {
+                        val targetDb = context.getDatabasePath(key)
+                        if (!targetDb.exists()) {
+                            val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+                            val legacyOwner = prefs.getString("legacy_db_owner", null)
+                            val registeredUsers = prefs.getStringSet("registered_users", emptySet()) ?: emptySet()
+                            val isFirstUser = legacyOwner == null && registeredUsers.size <= 1
+                            if (isFirstUser || (legacyOwner != null && legacyOwner.trim().equals(userName.trim(), ignoreCase = true))) {
+                                val defaultDb = context.getDatabasePath("salary_friend_database")
+                                if (defaultDb.exists() && hasValidSqliteHeader(defaultDb)) {
+                                    instancesMap["salary_friend_database"]?.let { openDefault ->
+                                        if (openDefault.isOpen) {
+                                            try {
+                                                openDefault.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
+                                                    c.moveToFirst()
+                                                }
+                                            } catch (_: Exception) {
                                             }
-                                        } catch (_: Exception) {
                                         }
                                     }
-                                }
-                                if (copyFileAtomic(defaultDb, targetDb, verifySqliteHeader = true)) {
-                                    val defaultWal = java.io.File(defaultDb.path + "-wal")
-                                    if (defaultWal.exists() && defaultWal.length() > 0L) {
-                                        copyFileAtomic(defaultWal, java.io.File(targetDb.path + "-wal"), verifySqliteHeader = false)
+                                    if (copyFileAtomic(defaultDb, targetDb, verifySqliteHeader = true)) {
+                                        val defaultWal = java.io.File(defaultDb.path + "-wal")
+                                        if (defaultWal.exists() && defaultWal.length() > 0L) {
+                                            copyFileAtomic(defaultWal, java.io.File(targetDb.path + "-wal"), verifySqliteHeader = false)
+                                        }
+                                        val defaultShm = java.io.File(defaultDb.path + "-shm")
+                                        if (defaultShm.exists() && defaultShm.length() > 0L) {
+                                            copyFileAtomic(defaultShm, java.io.File(targetDb.path + "-shm"), verifySqliteHeader = false)
+                                        }
+                                        prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
+                                        Log.d(TAG_ROOM_DB, "Migrated default salary_friend_database atomically to $key for legacy owner $userName")
                                     }
-                                    val defaultShm = java.io.File(defaultDb.path + "-shm")
-                                    if (defaultShm.exists() && defaultShm.length() > 0L) {
-                                        copyFileAtomic(defaultShm, java.io.File(targetDb.path + "-shm"), verifySqliteHeader = false)
-                                    }
+                                } else if (!defaultDb.exists()) {
                                     prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
-                                    Log.d(TAG_ROOM_DB, "Migrated default salary_friend_database atomically to $key for legacy owner $userName")
                                 }
-                            } else if (!defaultDb.exists()) {
-                                prefs.edit().putString("legacy_db_owner", userName.trim()).apply()
                             }
                         }
+                    } catch (e: Exception) {
+                        Log.e(TAG_ROOM_DB, "Error checking legacy database for $userName", e)
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG_ROOM_DB, "Error checking legacy database for $userName", e)
                 }
-            }
-            return instancesMap.getOrPut(key) {
-                Room.databaseBuilder(
+                val existing = instancesMap[key]
+                if (existing != null && existing.isOpen) {
+                    return existing
+                }
+                val created = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     key
@@ -499,6 +612,8 @@ abstract class AppDatabase : RoomDatabase() {
                         }
                     })
                     .build()
+                instancesMap[key] = created
+                return created
             }
         }
 
@@ -507,85 +622,93 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         fun closeDatabaseForUser(userName: String?) {
-            val key = getDatabaseNameForUser(userName)
-            instancesMap.remove(key)?.let { db ->
-                if (db.isOpen) {
-                    try {
-                        db.close()
-                        Log.d(TAG_ROOM_DB, "Closed Room database for $key")
-                    } catch (e: Exception) {
-                        Log.e(TAG_ROOM_DB, "Error closing database for $key", e)
+            synchronized(dbLifecycleLock) {
+                val key = getDatabaseNameForUser(userName)
+                instancesMap.remove(key)?.let { db ->
+                    if (db.isOpen) {
+                        try {
+                            db.close()
+                            Log.d(TAG_ROOM_DB, "Closed Room database for $key")
+                        } catch (e: Exception) {
+                            Log.e(TAG_ROOM_DB, "Error closing database for $key", e)
+                        }
                     }
                 }
             }
         }
 
         fun closeDatabase() {
-            instancesMap.forEach { (key, db) ->
-                if (db.isOpen) {
-                    try {
-                        db.close()
-                        Log.d(TAG_ROOM_DB, "Closed Room database: $key")
-                    } catch (e: Exception) {
-                        Log.e(TAG_ROOM_DB, "Error closing database $key", e)
+            synchronized(dbLifecycleLock) {
+                instancesMap.forEach { (key, db) ->
+                    if (db.isOpen) {
+                        try {
+                            db.close()
+                            Log.d(TAG_ROOM_DB, "Closed Room database: $key")
+                        } catch (e: Exception) {
+                            Log.e(TAG_ROOM_DB, "Error closing database $key", e)
+                        }
                     }
                 }
-            }
-            instancesMap.clear()
-            synchronized(this) {
+                instancesMap.clear()
                 INSTANCE = null
             }
         }
 
         fun checkpointDatabase(context: Context, userName: String? = null) {
-            val key = getDatabaseNameForUser(userName)
-            try {
-                val db = getDatabaseForUser(context, userName)
-                if (db.isOpen) {
-                    db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
-                        cursor.moveToFirst()
+            synchronized(dbLifecycleLock) {
+                val key = getDatabaseNameForUser(userName)
+                try {
+                    val db = getDatabaseForUser(context, userName)
+                    if (db.isOpen) {
+                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                            cursor.moveToFirst()
+                        }
+                        Log.d(TAG_ROOM_DB, "WAL checkpoint completed for $key")
                     }
-                    Log.d(TAG_ROOM_DB, "WAL checkpoint completed for $key")
+                } catch (e: Exception) {
+                    Log.w(TAG_ROOM_DB, "Checkpoint failed or not needed for $key", e)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG_ROOM_DB, "Checkpoint failed or not needed for $key", e)
             }
         }
 
         fun checkpointAndCloseForUser(context: Context, userName: String?) {
-            val key = getDatabaseNameForUser(userName)
-            val existing = instancesMap[key]
-            if (existing != null) {
-                if (existing.isOpen) {
-                    try {
-                        existing.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
-                            cursor.moveToFirst()
+            synchronized(dbLifecycleLock) {
+                val key = getDatabaseNameForUser(userName)
+                val existing = instancesMap[key]
+                if (existing != null) {
+                    if (existing.isOpen) {
+                        try {
+                            existing.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                                cursor.moveToFirst()
+                            }
+                            Log.d(TAG_ROOM_DB, "Checkpoint before close completed for $key")
+                        } catch (e: Exception) {
+                            Log.w(TAG_ROOM_DB, "Checkpoint before close warning for $key", e)
                         }
-                        Log.d(TAG_ROOM_DB, "Checkpoint before close completed for $key")
-                    } catch (e: Exception) {
-                        Log.w(TAG_ROOM_DB, "Checkpoint before close warning for $key", e)
                     }
+                    closeDatabaseForUser(userName)
                 }
-                closeDatabaseForUser(userName)
             }
         }
 
         fun checkpointAndCloseAll(context: Context) {
-            val openKeys = instancesMap.keys.toList()
-            for (key in openKeys) {
-                val db = instancesMap[key] ?: continue
-                if (db.isOpen) {
-                    try {
-                        db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
-                            cursor.moveToFirst()
+            synchronized(dbLifecycleLock) {
+                val openKeys = instancesMap.keys.toList()
+                for (key in openKeys) {
+                    val db = instancesMap[key] ?: continue
+                    if (db.isOpen) {
+                        try {
+                            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor ->
+                                cursor.moveToFirst()
+                            }
+                            Log.d(TAG_ROOM_DB, "Checkpoint before closeAll completed for $key")
+                        } catch (e: Exception) {
+                            Log.w(TAG_ROOM_DB, "Checkpoint warning during closeAll for $key", e)
                         }
-                        Log.d(TAG_ROOM_DB, "Checkpoint before closeAll completed for $key")
-                    } catch (e: Exception) {
-                        Log.w(TAG_ROOM_DB, "Checkpoint warning during closeAll for $key", e)
                     }
                 }
+                closeDatabase()
             }
-            closeDatabase()
         }
 
         fun exportDatabaseSnapshotAtomic(
@@ -593,21 +716,23 @@ abstract class AppDatabase : RoomDatabase() {
             userName: String?,
             targetFile: java.io.File
         ): Boolean {
-            val dbName = getDatabaseNameForUser(userName)
-            val dbFile = context.getDatabasePath(dbName)
-            if (!dbFile.exists()) {
-                // Ensure database is initialized if user exists in memory or newly created
-                getDatabaseForUser(context, userName).openHelper.writableDatabase
+            synchronized(dbLifecycleLock) {
+                val dbName = getDatabaseNameForUser(userName)
+                val dbFile = context.getDatabasePath(dbName)
+                if (!dbFile.exists()) {
+                    // Ensure database is initialized if user exists in memory or newly created
+                    getDatabaseForUser(context, userName).openHelper.writableDatabase
+                }
+                checkpointDatabase(context, userName)
+                closeDatabaseForUser(userName)
+                if (!dbFile.exists() || !hasValidSqliteHeader(dbFile)) {
+                    Log.e(TAG_ROOM_DB, "exportDatabaseSnapshotAtomic failed: missing or invalid SQLite file $dbName")
+                    return false
+                }
+                val copied = copyFileAtomic(dbFile, targetFile, verifySqliteHeader = true)
+                Log.d(TAG_ROOM_DB, "exportDatabaseSnapshotAtomic($dbName) -> ${targetFile.name}: success=$copied, size=${targetFile.length()}")
+                return copied
             }
-            checkpointDatabase(context, userName)
-            closeDatabaseForUser(userName)
-            if (!dbFile.exists() || !hasValidSqliteHeader(dbFile)) {
-                Log.e(TAG_ROOM_DB, "exportDatabaseSnapshotAtomic failed: missing or invalid SQLite file $dbName")
-                return false
-            }
-            val copied = copyFileAtomic(dbFile, targetFile, verifySqliteHeader = true)
-            Log.d(TAG_ROOM_DB, "exportDatabaseSnapshotAtomic($dbName) -> ${targetFile.name}: success=$copied, size=${targetFile.length()}")
-            return copied
         }
     }
 }

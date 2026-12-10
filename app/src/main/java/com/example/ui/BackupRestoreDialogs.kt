@@ -37,6 +37,7 @@ import java.util.Locale
 fun BackupDialog(
     appLanguage: String = "ar",
     isBusy: Boolean = false,
+    canCreateBackup: Boolean = true,
     lastBackupInfo: BackupFileSummary? = null,
     savedBackups: List<File> = emptyList(),
     onDismiss: () -> Unit,
@@ -142,81 +143,83 @@ fun BackupDialog(
                     }
                 }
 
-                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
+                if (canCreateBackup) {
+                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
 
-                Text(
-                    text = "📥 إنشاء ومشاركة نسخة احتياطية شاملة (.zip)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = EmeraldGreen,
-                    modifier = Modifier.align(Alignment.Start)
-                )
-                Text(
-                    text = "تشمل جميع العمال والعمليات وسجلات الرواتب والإجازات وأصناف القطع والإعدادات.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.textSub,
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Button(
-                    onClick = onSaveToPhone,
-                    enabled = !isBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("backup_save_phone_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "حفظ نسخة كاملة في الجوال",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "📥 إنشاء ومشاركة نسخة احتياطية شاملة (.zip)",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = EmeraldGreen,
+                        modifier = Modifier.align(Alignment.Start)
                     )
-                }
-
-                OutlinedButton(
-                    onClick = onExportSafBackup,
-                    enabled = !isBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("backup_export_saf_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, EmeraldGreen)
-                ) {
-                    Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
-                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "تصدير إلى مجلد مخصص (SAF)",
+                        text = "تشمل جميع العمال والعمليات وسجلات الرواتب والإجازات وأصناف القطع والإعدادات.",
                         style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Bold,
-                        color = EmeraldGreen
+                        color = LocalAppColors.current.textSub,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                }
 
-                Button(
-                    onClick = onShareBackup,
-                    enabled = !isBusy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("backup_share_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "مشاركة النسخة الاحتياطية",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    Button(
+                        onClick = onSaveToPhone,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("backup_save_phone_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "حفظ نسخة كاملة في الجوال",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onExportSafBackup,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("backup_export_saf_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, EmeraldGreen)
+                    ) {
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "تصدير إلى مجلد مخصص (SAF)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                    }
+
+                    Button(
+                        onClick = onShareBackup,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("backup_share_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "مشاركة النسخة الاحتياطية",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
@@ -575,6 +578,75 @@ fun BackupSelectionDialog(
                     }
                 }
             }
+        }
+
+        is InspectedBackup.LegacyJsonBackup -> {
+            AlertDialog(
+                onDismissRequest = { if (!isBusy) onCancel() },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.RestorePage,
+                        contentDescription = null,
+                        tint = EarnedBlue,
+                        modifier = Modifier.size(34.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "تأكيد استعادة نسخة JSON",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "الملف: ${inspected.displayName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "• العامل المكتشف: ${inspected.detectedWorkerName}\n" +
+                                "• العملة: ${inspected.currency}\n" +
+                                "• العمليات: ${inspected.transactionsCount} • أصناف القطع: ${inspected.pieceTypesCount}\n" +
+                                "• الحجم: ${BackupManager.formatFileSize(inspected.sizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        Surface(
+                            color = AmberOrange.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "سيتم استيراد البيانات وإعادة بناء قاعدة العامل بأمان مع التراجع التلقائي عند حدوث أي خطأ.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberOrange,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onConfirmRestore(null) },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier.testTag("confirm_single_restore_button")
+                    ) {
+                        Text("نعم، استعادة الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onCancel, enabled = !isBusy) {
+                        Text("إلغاء", color = LocalAppColors.current.textSub)
+                    }
+                },
+                containerColor = LocalAppColors.current.surface,
+                shape = RoundedCornerShape(20.dp)
+            )
         }
     }
 }

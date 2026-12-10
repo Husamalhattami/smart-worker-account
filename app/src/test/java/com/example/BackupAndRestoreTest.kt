@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -27,7 +28,10 @@ import com.example.data.Transaction
 import com.example.sync.SyncDatabase
 import com.example.sync.SyncManager
 import com.example.ui.BackupSelectionDialog
+import com.example.ui.WelcomeLoginScreen
 import com.example.viewmodel.SalaryViewModel
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -477,5 +481,287 @@ class BackupAndRestoreTest {
 
         val db = AppDatabase.getDatabaseForUser(context, "عامل_تزامن")
         assertEquals(1, db.transactionDao().getAllTransactionsDirect().size)
+    }
+
+    @Test
+    fun viewModelStaysOpenAndOperationalAfterExportAndFailedRestore() = runTest {
+        seedWorkerData("سعيد العدني", 150_000.0, "ريال يمني", "tx-stay-open", 1500.0)
+        val liveDbBefore = AppDatabase.getDatabaseForUser(context, "سعيد العدني")
+        val prevSettings = liveDbBefore.salaryDao().getSalarySettingsDirect()!!
+        liveDbBefore.salaryDao().insertOrUpdateSalarySettings(
+            prevSettings.copy(autoAddDailySpending = true, standardSpendingAmount = 1500.0)
+        )
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = SalaryViewModel(app)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            vm.settings.value?.employeeName == "سعيد العدني"
+        }
+
+        // 1. Export full backup (internally calls checkpointAndCloseAll)
+        var exportDone = false
+        var exportOk = false
+        vm.exportFullBackupToPhone { ok, _ ->
+            exportOk = ok
+            exportDone = true
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            exportDone && !vm.isBackupRestoreBusy.value
+        }
+        assertTrue("Export should succeed cleanly", exportOk)
+        assertEquals("سعيد العدني", vm.activeUser.value)
+        val openAfterExport = AppDatabase.getDatabaseForUser(context, "سعيد العدني")
+        assertEquals(150_000.0, openAfterExport.salaryDao().getSalarySettingsDirect()!!.monthlySalary, 0.01)
+        assertTrue("Database must be rebound & open after export", openAfterExport.isOpen)
+
+        // 2. Prepare another backup and force a Throwable failure during restore
+        val savedZip = BackupManager.listSavedBackupFiles(context).first()
+        val copyZip = File(context.cacheDir, "fail_copy_${savedZip.name}").apply {
+            savedZip.copyTo(this, overwrite = true)
+        }
+        vm.inspectBackupFromFile(copyZip)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            vm.pendingBackupInspection.value != null
+        }
+
+        BackupManager.testAfterCopyBeforeVerifyHook = {
+            throw OutOfMemoryError("Simulated restore failure")
+        }
+        var restoreDone = false
+        var restoreOk = true
+        vm.confirmPendingBackupRestore { ok, _ ->
+            restoreOk = ok
+            restoreDone = true
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            restoreDone && !vm.isBackupRestoreBusy.value
+        }
+        assertFalse("Failed restore must report false without crashing", restoreOk)
+        assertEquals("سعيد العدني", vm.activeUser.value)
+        val openAfterFailure = AppDatabase.getDatabaseForUser(context, "سعيد العدني")
+        val settingsAfterFailure = openAfterFailure.salaryDao().getSalarySettingsDirect()!!
+        assertEquals(150_000.0, settingsAfterFailure.monthlySalary, 0.01)
+        assertTrue("DB must be open after failed restore", openAfterFailure.isOpen)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            vm.settings.value?.monthlySalary == 150_000.0
+        }
+        copyZip.delete()
+    }
+
+    @Test
+    fun walModeSqliteBackupWithoutSidecarsRestoresCleanly() = runTest {
+        seedWorkerData("خالد التهامي", 135_000.0, "ريال يمني", "tx-wal-1", 2200.0)
+        val walSnapshot = File(context.cacheDir, "wal_flagged_backup.db")
+        assertTrue(AppDatabase.exportDatabaseSnapshotAtomic(context, "خالد التهامي", walSnapshot))
+
+        // Flip SQLite header bytes 18..19 to 2 (WAL format) and ensure no -wal/-shm sidecars exist
+        val bytes = walSnapshot.readBytes()
+        bytes[18] = 2
+        bytes[19] = 2
+        walSnapshot.writeBytes(bytes)
+        AppDatabase.cleanupJournalSidecars(walSnapshot)
+
+        AppDatabase.closeDatabase()
+        clearAllAppStorage()
+
+        val (inspected, err) = BackupManager.inspectBackupFromFile(context, walSnapshot)
+        assertNull("WAL-flagged DB should inspect without error: $err", err)
+        assertTrue(inspected is InspectedBackup.SingleSqliteBackup)
+
+        val outcome = BackupManager.executeRestore(context, inspected!!)
+        assertTrue("WAL-flagged DB should restore cleanly: $outcome", outcome is RestoreOutcome.Success)
+        val restoredDb = AppDatabase.getDatabaseForUser(context, "خالد التهامي")
+        assertEquals(135_000.0, restoredDb.salaryDao().getSalarySettingsDirect()!!.monthlySalary, 0.01)
+        assertEquals(1, restoredDb.transactionDao().getAllTransactionsDirect().size)
+        walSnapshot.delete()
+    }
+
+    @Test
+    fun olderSchemaSqliteBackupMissingNewColumnsPreviewsAndMigratesCleanly() = runTest {
+        val legacyFile = File(context.cacheDir, "legacy_v13_worker.db")
+        val rawDb = SQLiteDatabase.openOrCreateDatabase(legacyFile, null)
+        rawDb.execSQL(
+            """
+            CREATE TABLE salary_settings (
+                id INTEGER NOT NULL PRIMARY KEY,
+                monthlySalary REAL NOT NULL,
+                startWorkDate INTEGER NOT NULL,
+                stopWorkDate INTEGER,
+                currency TEXT NOT NULL,
+                standardSpendingAmount REAL NOT NULL,
+                priorAbsenceCount INTEGER NOT NULL,
+                priorSpendingsAmount REAL NOT NULL,
+                priorDrawsAmount REAL NOT NULL,
+                dailyReminderEnabled INTEGER NOT NULL,
+                dailyReminderHour INTEGER NOT NULL,
+                dailyReminderMinute INTEGER NOT NULL,
+                employeeName TEXT NOT NULL,
+                voiceEnabled INTEGER NOT NULL,
+                openingBalance REAL NOT NULL,
+                securityEnabled INTEGER NOT NULL,
+                securityPin TEXT NOT NULL,
+                biometricEnabled INTEGER NOT NULL,
+                autoAddDailySpending INTEGER NOT NULL,
+                themeMode TEXT NOT NULL,
+                appLanguage TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            INSERT INTO salary_settings VALUES (
+                1, 125000.0, 1760000000000, NULL, 'ريال يمني', 2000.0, 0, 0.0, 0.0,
+                1, 5, 0, 'عامل_قديم_13', 1, 0.0, 0, '', 0, 0, 'DARK', 'ar'
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                type TEXT NOT NULL,
+                amount REAL NOT NULL,
+                timestamp INTEGER NOT NULL,
+                voiceNotePath TEXT,
+                voiceText TEXT
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            "INSERT INTO transactions (type, amount, timestamp, voiceText) VALUES ('DRAW', 5000.0, 1760000000000, 'سحب قديم')"
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE currencies (
+                id TEXT NOT NULL PRIMARY KEY,
+                name TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                flag TEXT NOT NULL,
+                isCustom INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.version = 13
+        rawDb.close()
+
+        val (inspected, err) = BackupManager.inspectBackupFromFile(context, legacyFile)
+        assertNull("Legacy v13 DB should inspect cleanly without column error: $err", err)
+        assertTrue(inspected is InspectedBackup.SingleSqliteBackup)
+        val single = inspected as InspectedBackup.SingleSqliteBackup
+        assertEquals("عامل_قديم_13", single.detectedWorkerName)
+        assertEquals(1, single.transactionsCount)
+
+        val restoreOutcome = BackupManager.executeRestore(context, single)
+        assertTrue("Legacy v13 DB should migrate to v16 cleanly: $restoreOutcome", restoreOutcome is RestoreOutcome.Success)
+
+        val migratedDb = AppDatabase.getDatabaseForUser(context, "عامل_قديم_13")
+        val settings = migratedDb.salaryDao().getSalarySettingsDirect()!!
+        assertEquals(125_000.0, settings.monthlySalary, 0.01)
+        assertEquals("MONTHLY", settings.workMode)
+        val txs = migratedDb.transactionDao().getAllTransactionsDirect()
+        assertEquals(1, txs.size)
+        assertEquals(5000.0, txs.first().amount, 0.01)
+        legacyFile.delete()
+    }
+
+    @Test
+    fun legacyJsonBackupInspectsRendersInDialogAndRestoresCleanly() = runTest {
+        val jsonFile = File(context.cacheDir, "legacy_worker_backup.json")
+        val payload = JSONObject().apply {
+            put("settings", JSONObject().apply {
+                put("employeeName", "عمر الذماري")
+                put("monthlySalary", 95_000.0)
+                put("currency", "ريال يمني")
+                put("workMode", "PIECE")
+            })
+            put("transactions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "DEPOSIT")
+                    put("amount", 12_000.0)
+                    put("timestamp", 1_760_000_000_000L)
+                    put("voiceText", "دفعة مستعادة من JSON")
+                })
+            })
+            put("pieceTypes", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("name", "خياطة ثوب")
+                    put("unitPrice", 2500.0)
+                })
+            })
+        }
+        jsonFile.writeText(payload.toString())
+
+        val (inspected, err) = BackupManager.inspectBackupFromFile(context, jsonFile)
+        assertNull("Legacy JSON should inspect cleanly: $err", err)
+        assertTrue(inspected is InspectedBackup.LegacyJsonBackup)
+        val jsonInspected = inspected as InspectedBackup.LegacyJsonBackup
+        assertEquals("عمر الذماري", jsonInspected.detectedWorkerName)
+        assertEquals(1, jsonInspected.transactionsCount)
+        assertEquals(1, jsonInspected.pieceTypesCount)
+
+        var confirmClicked = false
+        composeRule.setContent {
+            BackupSelectionDialog(
+                inspected = jsonInspected,
+                isBusy = false,
+                onConfirmRestore = { confirmClicked = true },
+                onCancel = {}
+            )
+        }
+        composeRule.onNodeWithTag("confirm_single_restore_button").assertIsDisplayed().performClick()
+        assertTrue(confirmClicked)
+
+        val restoreOutcome = BackupManager.executeRestore(context, jsonInspected)
+        assertTrue("Legacy JSON should restore cleanly: $restoreOutcome", restoreOutcome is RestoreOutcome.Success)
+
+        val db = AppDatabase.getDatabaseForUser(context, "عمر الذماري")
+        assertEquals("PIECE", db.salaryDao().getSalarySettingsDirect()!!.workMode)
+        assertEquals(1, db.transactionDao().getAllTransactionsDirect().size)
+        assertEquals(1, db.pieceTypeDao().getAllPieceTypesDirect().size)
+        jsonFile.delete()
+    }
+
+    @Test
+    fun corruptZipAndUnreadableUrisReturnClearErrorsWithoutCrashing() {
+        // 1. Corrupt truncated ZIP header (triggers ZipException / ZipError in ZipFile + fallback)
+        val corruptZip = File(context.cacheDir, "broken_archive.zip").apply {
+            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x7F, 0x7F))
+        }
+        val (zipRes, zipErr) = BackupManager.inspectBackupFromUri(context, Uri.fromFile(corruptZip))
+        assertNull(zipRes)
+        assertNotNull(zipErr)
+        assertTrue("Expected Arabic error for broken ZIP, got: $zipErr", zipErr!!.isNotBlank())
+        corruptZip.delete()
+
+        // 2. Non-existent file:// URI
+        val missingUri = Uri.fromFile(File(context.cacheDir, "does_not_exist_12345.zip"))
+        val (missingRes, missingErr) = BackupManager.inspectBackupFromUri(context, missingUri)
+        assertNull(missingRes)
+        assertNotNull(missingErr)
+        assertTrue("Expected non-existent error message, got: $missingErr", missingErr!!.contains("غير موجود") || missingErr.contains("تعذر"))
+    }
+
+    @Test
+    fun welcomeLoginScreenShowsLocalBackupRestoreButtonAndTriggersCallback() {
+        var clicked = false
+        composeRule.setContent {
+            WelcomeLoginScreen(
+                registeredUsers = emptyList(),
+                onLogin = { _, _ -> },
+                onRegister = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
+                onDeleteUser = {},
+                onOpenLocalBackupRestore = { clicked = true }
+            )
+        }
+        composeRule.onNodeWithTag("welcome_local_backup_restore_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(clicked)
     }
 }

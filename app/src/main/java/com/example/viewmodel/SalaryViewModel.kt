@@ -668,6 +668,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         currentRepoFlow.value = getRepoForUser(target)
     }
 
+    private fun rebindOpenRepositoryPreservingUser(preferredActiveUser: String?) {
+        val deduped = linkedMapOf<String, String>()
+        (sharedPrefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+            .forEach { deduped.putIfAbsent(it.lowercase(Locale.US), it) }
+        val sortedUsers = deduped.values.toList().sorted()
+        registeredUsers.value = sortedUsers
+        val resolvedPreferred = preferredActiveUser?.trim()?.takeIf { it.isNotBlank() }?.let { pref ->
+            sortedUsers.firstOrNull { it.equals(pref, ignoreCase = true) }
+        }
+        activeUser.value = resolvedPreferred
+        currentRepoFlow.value = getRepoForUser(resolvedPreferred)
+    }
+
     fun refreshSavedBackupFiles() {
         _savedBackupFiles.value = BackupManager.listSavedBackupFiles(getApplication())
     }
@@ -687,29 +703,38 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             onComplete(false, msg)
             return
         }
+        val previousActiveUser = activeUser.value
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var callbackSuccess = false
+            var callbackMessage = ""
             try {
                 when (val outcome = BackupManager.saveFullBackupToDevice(getApplication())) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
-                        refreshSavedBackupFiles()
-                        _backupOperationResult.value = true to outcome.message
-                        withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit(outcome.message)
-                            onComplete(true, outcome.message)
-                        }
+                        callbackSuccess = true
+                        callbackMessage = outcome.message
                     }
                     is ExportOutcome.Error -> {
-                        _backupOperationResult.value = false to outcome.reason
-                        withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit(outcome.reason)
-                            onComplete(false, outcome.reason)
-                        }
+                        callbackSuccess = false
+                        callbackMessage = outcome.reason
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "exportFullBackupToPhone failed", t)
+                callbackSuccess = false
+                callbackMessage = "❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    refreshSavedBackupFiles()
+                    _isBackupRestoreBusy.value = false
+                    if (callbackMessage.isNotBlank()) {
+                        _backupOperationResult.value = callbackSuccess to callbackMessage
+                        _userNotice.tryEmit(callbackMessage)
+                        onComplete(callbackSuccess, callbackMessage)
+                    }
+                }
             }
         }
     }
@@ -721,28 +746,38 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             onComplete(false, msg)
             return
         }
+        val previousActiveUser = activeUser.value
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var callbackSuccess = false
+            var callbackMessage = ""
             try {
                 when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri)) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
-                        _backupOperationResult.value = true to outcome.message
-                        withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit(outcome.message)
-                            onComplete(true, outcome.message)
-                        }
+                        callbackSuccess = true
+                        callbackMessage = outcome.message
                     }
                     is ExportOutcome.Error -> {
-                        _backupOperationResult.value = false to outcome.reason
-                        withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit(outcome.reason)
-                            onComplete(false, outcome.reason)
-                        }
+                        callbackSuccess = false
+                        callbackMessage = outcome.reason
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "exportFullBackupToUri failed", t)
+                callbackSuccess = false
+                callbackMessage = "❌ تعذر تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    refreshSavedBackupFiles()
+                    _isBackupRestoreBusy.value = false
+                    if (callbackMessage.isNotBlank()) {
+                        _backupOperationResult.value = callbackSuccess to callbackMessage
+                        _userNotice.tryEmit(callbackMessage)
+                        onComplete(callbackSuccess, callbackMessage)
+                    }
+                }
             }
         }
     }
@@ -754,34 +789,46 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             onFailure(msg)
             return
         }
+        val previousActiveUser = activeUser.value
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var readyPair: Pair<File, BackupFileSummary>? = null
+            var successMsg: String? = null
+            var errMsg: String? = null
             try {
                 when (val outcome = BackupManager.prepareShareBackupFile(getApplication())) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
                         val file = outcome.file
                         if (file != null) {
-                            withContext(Dispatchers.Main) {
-                                _userNotice.tryEmit(outcome.message)
-                                onReady(file, outcome.summary)
-                            }
+                            readyPair = file to outcome.summary
+                            successMsg = outcome.message
                         } else {
-                            val err = "❌ تعذر العثور على الملف المؤقت للمشاركة."
-                            _backupOperationResult.value = false to err
-                            withContext(Dispatchers.Main) { onFailure(err) }
+                            errMsg = "❌ تعذر العثور على الملف المؤقت للمشاركة."
                         }
                     }
                     is ExportOutcome.Error -> {
-                        _backupOperationResult.value = false to outcome.reason
-                        withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit(outcome.reason)
-                            onFailure(outcome.reason)
-                        }
+                        errMsg = outcome.reason
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "prepareFullBackupForShare failed", t)
+                errMsg = "❌ تعذر تجهيز النسخة الاحتياطية للمشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    _isBackupRestoreBusy.value = false
+                    val ready = readyPair
+                    if (ready != null) {
+                        successMsg?.let { _userNotice.tryEmit(it) }
+                        onReady(ready.first, ready.second)
+                    } else {
+                        val err = errMsg ?: "❌ تعذر تجهيز ملف المشاركة."
+                        _backupOperationResult.value = false to err
+                        _userNotice.tryEmit(err)
+                        onFailure(err)
+                    }
+                }
             }
         }
     }
@@ -791,19 +838,29 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
             return
         }
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var inspectedResult: InspectedBackup? = null
+            var errResult: String? = null
             try {
                 val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri)
-                if (inspected != null) {
-                    _pendingBackupInspection.value = inspected
-                } else {
-                    val reason = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار."
-                    _backupOperationResult.value = false to reason
-                    _userNotice.tryEmit(reason)
+                inspectedResult = inspected
+                if (inspected == null) {
+                    errResult = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار."
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "inspectBackupFromUri failed", t)
+                errResult = "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    _isBackupRestoreBusy.value = false
+                    if (inspectedResult != null) {
+                        _pendingBackupInspection.value = inspectedResult
+                    } else if (errResult != null) {
+                        _backupOperationResult.value = false to errResult!!
+                        _userNotice.tryEmit(errResult!!)
+                    }
+                }
             }
         }
     }
@@ -813,19 +870,29 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
             return
         }
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var inspectedResult: InspectedBackup? = null
+            var errResult: String? = null
             try {
                 val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file)
-                if (inspected != null) {
-                    _pendingBackupInspection.value = inspected
-                } else {
-                    val reason = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية."
-                    _backupOperationResult.value = false to reason
-                    _userNotice.tryEmit(reason)
+                inspectedResult = inspected
+                if (inspected == null) {
+                    errResult = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية."
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "inspectBackupFromFile failed", t)
+                errResult = "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    _isBackupRestoreBusy.value = false
+                    if (inspectedResult != null) {
+                        _pendingBackupInspection.value = inspectedResult
+                    } else if (errResult != null) {
+                        _backupOperationResult.value = false to errResult!!
+                        _userNotice.tryEmit(errResult!!)
+                    }
+                }
             }
         }
     }
@@ -842,40 +909,54 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val inspected = _pendingBackupInspection.value ?: return
         if (_isBackupRestoreBusy.value) {
-            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            val msg = "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to msg
+            onComplete(false, msg)
             return
         }
+        val previousActiveUser = activeUser.value
         _pendingBackupInspection.value = null
+        _isBackupRestoreBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            _isBackupRestoreBusy.value = true
+            var success = false
+            var message = ""
             try {
                 when (
                     val outcome = BackupManager.executeRestore(
                         context = getApplication(),
                         inspected = inspected,
                         selectedWorkers = selectedWorkers,
-                        fallbackActiveUser = activeUser.value
+                        fallbackActiveUser = previousActiveUser
                     )
                 ) {
                     is RestoreOutcome.Success -> {
-                        withContext(Dispatchers.Main) {
-                            reloadRegisteredUsersFromPrefs()
-                            refreshSavedBackupFiles()
-                            _backupOperationResult.value = true to outcome.message
-                            _userNotice.tryEmit(outcome.message)
-                            onComplete(true, outcome.message)
-                        }
+                        success = true
+                        message = outcome.message
                     }
                     is RestoreOutcome.Error -> {
-                        withContext(Dispatchers.Main) {
-                            _backupOperationResult.value = false to outcome.reason
-                            _userNotice.tryEmit(outcome.reason)
-                            onComplete(false, outcome.reason)
-                        }
+                        success = false
+                        message = outcome.reason
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "confirmPendingBackupRestore failed", t)
+                BackupManager.cleanupInspectedBackup(inspected)
+                success = false
+                message = "❌ فشلت استعادة النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
             } finally {
-                _isBackupRestoreBusy.value = false
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    if (success) {
+                        reloadRegisteredUsersFromPrefs()
+                    } else {
+                        rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    }
+                    refreshSavedBackupFiles()
+                    _isBackupRestoreBusy.value = false
+                    val finalMsg = message.ifBlank { "❌ تعذر إكمال استعادة النسخة الاحتياطية." }
+                    _backupOperationResult.value = success to finalMsg
+                    _userNotice.tryEmit(finalMsg)
+                    onComplete(success, finalMsg)
+                }
             }
         }
     }
@@ -2203,18 +2284,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         speakOutText("تمت إضافة الصرفيات التلقائية المتأخرة")
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e("SalaryViewModel", "Error auto-adding spendings for $workerName", e)
             }
         }
     }
 
     private fun autoAddDailySpendingsIfEnabled(settings: SalarySettings) {
+        if (_isBackupRestoreBusy.value || BackupManager.isOperationInProgress()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val user = activeUser.value
-            if (user != null) {
-                val uDb = AppDatabase.getDatabaseForUser(getApplication(), user)
-                syncAutoDailySpendingsForWorker(user, uDb, settings)
+            if (_isBackupRestoreBusy.value || BackupManager.isOperationInProgress()) return@launch
+            try {
+                val user = activeUser.value
+                if (user != null) {
+                    val uDb = AppDatabase.getDatabaseForUser(getApplication(), user)
+                    syncAutoDailySpendingsForWorker(user, uDb, settings)
+                }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "Error launching auto-add spendings", t)
             }
         }
     }

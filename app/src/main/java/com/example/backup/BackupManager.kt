@@ -11,7 +11,10 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import com.example.data.AppDatabase
+import com.example.data.PieceType
+import com.example.data.SalaryRepository
 import com.example.data.SalarySettings
+import com.example.data.Transaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -29,6 +32,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 data class BackupFileSummary(
@@ -81,6 +85,17 @@ sealed interface InspectedBackup {
         val alwaysOpenDefaultAccount: Boolean,
         val defaultAccountName: String?,
         val workers: List<BackupWorkerEntry>
+    ) : InspectedBackup
+
+    data class LegacyJsonBackup(
+        override val tempFile: File,
+        override val displayName: String,
+        override val sizeBytes: Long,
+        val detectedWorkerName: String,
+        val currency: String,
+        val monthlySalary: Double,
+        val transactionsCount: Int,
+        val pieceTypesCount: Int
     ) : InspectedBackup
 }
 
@@ -216,9 +231,9 @@ object BackupManager {
                 Log.d(TAG_BACKUP_EXPORT, "saveFullBackupToDevice success: file=${finalSummary.fileName}, size=${finalSummary.sizeBytes}, workers=${finalSummary.workersCount}")
                 ExportOutcome.Success(finalSummary, targetFile, msg)
             }
-        } catch (e: Exception) {
-            Log.e(TAG_BACKUP_EXPORT, "saveFullBackupToDevice failed: ${e.message}", e)
-            ExportOutcome.Error("❌ فشل إنشاء النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_EXPORT, "saveFullBackupToDevice failed: ${t.message}", t)
+            ExportOutcome.Error("❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}")
         } finally {
             operationInProgress.set(false)
         }
@@ -249,9 +264,9 @@ object BackupManager {
                 Log.d(TAG_BACKUP_EXPORT, "exportFullBackupToUri success: file=${summary.fileName}, size=${summary.sizeBytes}, workers=${summary.workersCount}")
                 ExportOutcome.Success(summary.copy(locationNote = "تم التصدير عبر منتقي النظام (SAF)"), null, msg)
             }
-        } catch (e: Exception) {
-            Log.e(TAG_BACKUP_EXPORT, "exportFullBackupToUri failed: ${e.message}", e)
-            ExportOutcome.Error("❌ فشل تصدير النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ في الكتابة"}")
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_EXPORT, "exportFullBackupToUri failed: ${t.message}", t)
+            ExportOutcome.Error("❌ فشل تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ في الكتابة"}")
         } finally {
             tempZip.delete()
             operationInProgress.set(false)
@@ -273,9 +288,9 @@ object BackupManager {
                 Log.d(TAG_BACKUP_EXPORT, "prepareShareBackupFile success: file=$fileName, size=${summary.sizeBytes}")
                 ExportOutcome.Success(summary.copy(locationNote = "مشاركة خارجية"), cacheFile, msg)
             }
-        } catch (e: Exception) {
-            Log.e(TAG_BACKUP_EXPORT, "prepareShareBackupFile failed: ${e.message}", e)
-            ExportOutcome.Error("❌ فشل تجهيز ملف المشاركة: ${e.localizedMessage ?: "خطأ غير متوقع"}")
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_EXPORT, "prepareShareBackupFile failed: ${t.message}", t)
+            ExportOutcome.Error("❌ فشل تجهيز ملف المشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}")
         } finally {
             operationInProgress.set(false)
         }
@@ -440,13 +455,37 @@ object BackupManager {
     }
 
     fun inspectBackupFromUri(context: Context, uri: Uri): Pair<InspectedBackup?, String?> {
-        var displayName = queryDisplayName(context, uri)
-        if (displayName.isBlank()) displayName = "ملف_خارجي"
-        return inspectBackupFromStream(
-            context = context,
-            streamProvider = { context.contentResolver.openInputStream(uri) },
-            sourceName = displayName
-        )
+        return try {
+            var displayName = queryDisplayName(context, uri)
+            if (displayName.isBlank()) {
+                displayName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "ملف_خارجي"
+            }
+
+            if (uri.scheme.equals("file", ignoreCase = true)) {
+                val path = uri.path
+                if (!path.isNullOrBlank()) {
+                    val directFile = File(path)
+                    if (!directFile.exists()) {
+                        return null to "الملف (${directFile.name}) غير موجود على الجهاز."
+                    }
+                    if (directFile.canRead()) {
+                        return inspectBackupFromFile(context, directFile)
+                    }
+                }
+            }
+
+            inspectBackupFromStream(
+                context = context,
+                streamProvider = { context.contentResolver.openInputStream(uri) },
+                sourceName = displayName
+            )
+        } catch (se: SecurityException) {
+            Log.e(TAG_BACKUP_RESTORE, "SecurityException inspecting URI $uri", se)
+            null to "⚠️ لا يملك التطبيق صلاحية قراءة الملف من هذا المسار مباشرة. يرجى اختيار الملف من (التنزيلات) أو (مدير الملفات الرسمي للنظام)."
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_RESTORE, "Unexpected error inspecting URI $uri", t)
+            null to "❌ تعذر فتح الملف المختار: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+        }
     }
 
     fun inspectBackupFromFile(context: Context, file: File): Pair<InspectedBackup?, String?> {
@@ -462,7 +501,7 @@ object BackupManager {
 
     /**
      * Reads [streamProvider] ONLY ONCE into a temporary cache file, then validates magic bytes,
-     * archive structure (if ZIP), and SQLite integrity before returning an [InspectedBackup].
+     * archive structure (if ZIP), JSON legacy format, or SQLite integrity before returning [InspectedBackup].
      */
     fun inspectBackupFromStream(
         context: Context,
@@ -475,7 +514,15 @@ object BackupManager {
             "temp_restore_inspect_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.bin"
         )
         try {
-            val rawStream = streamProvider()
+            val rawStream = try {
+                streamProvider()
+            } catch (se: SecurityException) {
+                Log.e(TAG_BACKUP_RESTORE, "SecurityException opening stream for $sourceName", se)
+                return null to "⚠️ لا يملك التطبيق صلاحية قراءة الملف ($sourceName). يرجى اختياره عبر مدير الملفات أو التنزيلات."
+            } catch (fnf: java.io.FileNotFoundException) {
+                Log.e(TAG_BACKUP_RESTORE, "FileNotFoundException opening stream for $sourceName", fnf)
+                return null to "الملف ($sourceName) غير موجود أو تم نقله من مساره."
+            }
             if (rawStream == null) {
                 Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed: InputStream is null for $sourceName")
                 return null to "تعذر قراءة الملف ($sourceName). قد لا يملك التطبيق صلاحية فتحه من هذا المسار."
@@ -532,14 +579,121 @@ object BackupManager {
                 ) to null
             }
 
+            if (sizeBytes <= 15L * 1024L * 1024L && isLikelyJsonFile(tempFile)) {
+                val jsonRes = inspectLegacyJsonFile(tempFile, sourceName, sizeBytes)
+                if (jsonRes.first != null) {
+                    return jsonRes
+                }
+            }
+
             tempFile.delete()
             Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected unknown format: $sourceName (size=$sizeBytes)")
-            return null to "الملف المختار ($sourceName) ليس نسخة احتياطية صالحة للتطبيق (.zip أو .db)."
-        } catch (e: Exception) {
+            return null to "الملف المختار ($sourceName) ليس نسخة احتياطية صالحة للتطبيق (.zip أو .db أو .json)."
+        } catch (t: Throwable) {
             tempFile.delete()
-            Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed for $sourceName: ${e.message}", e)
-            return null to "فشلت قراءة أو فحص ملف النسخة الاحتياطية: ${e.localizedMessage ?: "ملف غير صالح"}"
+            Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed for $sourceName: ${t.message}", t)
+            return null to "فشلت قراءة أو فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
         }
+    }
+
+    private fun isLikelyJsonFile(file: File): Boolean {
+        return try {
+            val head = ByteArray(64)
+            val len = FileInputStream(file).use { it.read(head) }
+            if (len <= 0) return false
+            val text = String(head, 0, len, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+            text.startsWith("{")
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun inspectLegacyJsonFile(
+        tempJsonFile: File,
+        sourceName: String,
+        sizeBytes: Long
+    ): Pair<InspectedBackup?, String?> {
+        return try {
+            val text = tempJsonFile.readText(Charsets.UTF_8).trimStart('\uFEFF')
+            val root = JSONObject(text)
+            val sObj = root.optJSONObject("settings")
+                ?: return null to "ملف JSON لا يحتوي على بيانات الإعدادات."
+            val workerName = sObj.optString("employeeName", "").trim().ifBlank { "حساب_افتراضي" }
+            val currency = sObj.optString("currency", "ريال يمني").trim().ifBlank { "ريال يمني" }
+            val monthlySalary = sObj.optDouble("monthlySalary", 0.0)
+            val txCount = root.optJSONArray("transactions")?.length() ?: 0
+            val ptCount = root.optJSONArray("pieceTypes")?.length() ?: 0
+            InspectedBackup.LegacyJsonBackup(
+                tempFile = tempJsonFile,
+                displayName = sourceName,
+                sizeBytes = sizeBytes,
+                detectedWorkerName = workerName,
+                currency = currency,
+                monthlySalary = monthlySalary,
+                transactionsCount = txCount,
+                pieceTypesCount = ptCount
+            ) to null
+        } catch (t: Throwable) {
+            Log.w(TAG_BACKUP_RESTORE, "Failed parsing candidate JSON $sourceName: ${t.message}")
+            null to "ملف JSON غير صالح للاستعادة."
+        }
+    }
+
+    private fun extractArchiveToDirectory(archiveFile: File, destDir: File): Map<String, File> {
+        val extracted = linkedMapOf<String, File>()
+        destDir.mkdirs()
+        try {
+            ZipFile(archiveFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.isDirectory) continue
+                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    if (entryName.isBlank() || entryName.contains("..")) continue
+                    val outFile = File(destDir, entryName)
+                    val canonicalDest = destDir.canonicalPath
+                    val canonicalOut = outFile.canonicalPath
+                    if (!canonicalOut.startsWith(canonicalDest + File.separator)) continue
+                    outFile.parentFile?.mkdirs()
+                    BufferedInputStream(zip.getInputStream(entry)).use { input ->
+                        FileOutputStream(outFile).use { output ->
+                            input.copyTo(output)
+                            output.fd.sync()
+                        }
+                    }
+                    extracted[entryName] = outFile
+                }
+            }
+            return extracted
+        } catch (t: Throwable) {
+            Log.w(TAG_BACKUP_RESTORE, "ZipFile read failed (${t.message}), retrying via ZipInputStream")
+            extracted.clear()
+        }
+
+        ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
+            var entry: ZipEntry? = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    if (entryName.isNotBlank() && !entryName.contains("..")) {
+                        val outFile = File(destDir, entryName)
+                        val canonicalDest = destDir.canonicalPath
+                        val canonicalOut = outFile.canonicalPath
+                        if (canonicalOut.startsWith(canonicalDest + File.separator)) {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { output ->
+                                zis.copyTo(output)
+                                output.fd.sync()
+                            }
+                            extracted[entryName] = outFile
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        return extracted
     }
 
     private fun inspectMultiWorkerZip(
@@ -551,120 +705,112 @@ object BackupManager {
         val verifyDir = File(context.cacheDir, "zip_verify_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
         verifyDir.mkdirs()
         try {
-            ZipFile(tempZipFile).use { zip ->
-                val manifestEntry = zip.getEntry(MANIFEST_FILE_NAME)
-                if (manifestEntry == null) {
-                    tempZipFile.delete()
-                    Log.e(TAG_BACKUP_RESTORE, "ZIP missing manifest.json: $sourceName")
-                    return null to "ملف الأرشيف ($sourceName) لا يحتوي على بيانات النسخة الاحتياطية (manifest.json)."
-                }
-                val manifestText = zip.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val manifest = JSONObject(manifestText)
-                val format = manifest.optString("format", "")
-                if (format != BACKUP_FORMAT_V1) {
-                    tempZipFile.delete()
-                    return null to "صيغة النسخة الاحتياطية غير مدعومة ($format)."
-                }
-
-                val workersArray = manifest.optJSONArray("workers")
-                if (workersArray == null || workersArray.length() == 0) {
-                    tempZipFile.delete()
-                    return null to "النسخة الاحتياطية الشاملة لا تحتوي على أي حساب عامل."
-                }
-
-                val parsedWorkers = mutableListOf<BackupWorkerEntry>()
-                for (i in 0 until workersArray.length()) {
-                    val obj = workersArray.optJSONObject(i) ?: continue
-                    val workerName = obj.optString("workerName", "").trim()
-                    val dbEntryName = obj.optString("dbEntryName", "").trim()
-                    if (workerName.isBlank() || dbEntryName.isBlank() || dbEntryName.contains("..")) {
-                        tempZipFile.delete()
-                        return null to "ملف النسخة الاحتياطية يحتوي على مسار غير آمن أو بيانات عامل ناقصة."
-                    }
-                    val dbEntry = zip.getEntry(dbEntryName)
-                    if (dbEntry == null) {
-                        tempZipFile.delete()
-                        return null to "بيانات العامل ($workerName) مفقودة داخل ملف النسخة الاحتياطية."
-                    }
-
-                    val extractedDb = File(verifyDir, "verify_$i.db")
-                    BufferedInputStream(zip.getInputStream(dbEntry)).use { input ->
-                        FileOutputStream(extractedDb).use { output ->
-                            input.copyTo(output)
-                            output.fd.sync()
-                        }
-                    }
-                    val (validDb, dbErr) = AppDatabase.verifySqliteFileIntegrity(extractedDb)
-                    if (!validDb) {
-                        tempZipFile.delete()
-                        return null to "قاعدة بيانات العامل ($workerName) تالفة داخل النسخة الاحتياطية: ${dbErr.orEmpty()}"
-                    }
-                    val preview = AppDatabase.readWorkerPreviewFromSqlite(extractedDb)
-                    val deletedDates = mutableListOf<String>()
-                    val delArr = obj.optJSONArray("deletedSpendingDates")
-                    if (delArr != null) {
-                        for (d in 0 until delArr.length()) {
-                            delArr.optString(d).takeIf { it.isNotBlank() }?.let { deletedDates.add(it) }
-                        }
-                    }
-                    parsedWorkers.add(
-                        BackupWorkerEntry(
-                            workerName = workerName,
-                            dbEntryName = dbEntryName,
-                            employeeName = obj.optString("employeeName", preview.employeeName ?: workerName),
-                            currency = obj.optString("currency", preview.currency),
-                            workMode = obj.optString("workMode", preview.workMode),
-                            monthlySalary = obj.optDouble("monthlySalary", preview.monthlySalary),
-                            transactionsCount = preview.transactionsCount,
-                            salaryHistoriesCount = preview.salaryHistoriesCount,
-                            leavesCount = preview.leavesCount,
-                            pieceTypesCount = preview.pieceTypesCount,
-                            deletedSpendingDates = deletedDates
-                        )
-                    )
-                }
-
-                if (parsedWorkers.isEmpty()) {
-                    tempZipFile.delete()
-                    return null to "لم يتم العثور على أي حساب عامل صالح داخل ملف النسخة الاحتياطية."
-                }
-
-                val regArr = manifest.optJSONArray("registeredUsers")
-                val regUsers = mutableListOf<String>()
-                if (regArr != null) {
-                    for (r in 0 until regArr.length()) {
-                        regArr.optString(r).trim().takeIf { it.isNotBlank() }?.let { regUsers.add(it) }
-                    }
-                }
-                if (regUsers.isEmpty()) {
-                    regUsers.addAll(parsedWorkers.map { it.workerName })
-                }
-
-                val activeUser = manifest.optString("activeUser", "").trim().takeIf { it.isNotBlank() }
-                val alwaysOpen = manifest.optBoolean("alwaysOpenDefaultAccount", false)
-                val defaultAcc = manifest.optString("defaultAccountName", "").trim().takeIf { it.isNotBlank() }
-                val createdAtMs = manifest.optLong("createdAtMs", tempZipFile.lastModified())
-
-                Log.d(
-                    TAG_BACKUP_RESTORE,
-                    "inspectMultiWorkerZip verified: source=$sourceName, workers=${parsedWorkers.size}, active=$activeUser, size=$sizeBytes"
-                )
-                return InspectedBackup.MultiWorkerZipBackup(
-                    tempFile = tempZipFile,
-                    displayName = sourceName,
-                    sizeBytes = sizeBytes,
-                    createdAtMs = createdAtMs,
-                    activeUser = activeUser,
-                    registeredUsers = regUsers,
-                    alwaysOpenDefaultAccount = alwaysOpen,
-                    defaultAccountName = defaultAcc,
-                    workers = parsedWorkers
-                ) to null
+            val extractedEntries = extractArchiveToDirectory(tempZipFile, verifyDir)
+            val manifestFile = extractedEntries[MANIFEST_FILE_NAME]
+            if (manifestFile == null) {
+                tempZipFile.delete()
+                Log.e(TAG_BACKUP_RESTORE, "ZIP missing manifest.json: $sourceName")
+                return null to "ملف الأرشيف ($sourceName) لا يحتوي على بيانات النسخة الاحتياطية (manifest.json)."
             }
-        } catch (e: Exception) {
+            val manifestText = manifestFile.readText(Charsets.UTF_8)
+            val manifest = JSONObject(manifestText)
+            val format = manifest.optString("format", "")
+            if (format != BACKUP_FORMAT_V1) {
+                tempZipFile.delete()
+                return null to "صيغة النسخة الاحتياطية غير مدعومة ($format)."
+            }
+
+            val workersArray = manifest.optJSONArray("workers")
+            if (workersArray == null || workersArray.length() == 0) {
+                tempZipFile.delete()
+                return null to "النسخة الاحتياطية الشاملة لا تحتوي على أي حساب عامل."
+            }
+
+            val parsedWorkers = mutableListOf<BackupWorkerEntry>()
+            for (i in 0 until workersArray.length()) {
+                val obj = workersArray.optJSONObject(i) ?: continue
+                val workerName = obj.optString("workerName", "").trim()
+                val dbEntryName = obj.optString("dbEntryName", "").trim().replace('\\', '/').trimStart('/')
+                if (workerName.isBlank() || dbEntryName.isBlank() || dbEntryName.contains("..")) {
+                    tempZipFile.delete()
+                    return null to "ملف النسخة الاحتياطية يحتوي على مسار غير آمن أو بيانات عامل ناقصة."
+                }
+                val extractedDb = extractedEntries[dbEntryName]
+                if (extractedDb == null || !extractedDb.exists()) {
+                    tempZipFile.delete()
+                    return null to "بيانات العامل ($workerName) مفقودة داخل ملف النسخة الاحتياطية."
+                }
+
+                val (validDb, dbErr) = AppDatabase.verifySqliteFileIntegrity(extractedDb)
+                if (!validDb) {
+                    tempZipFile.delete()
+                    return null to "قاعدة بيانات العامل ($workerName) تالفة داخل النسخة الاحتياطية: ${dbErr.orEmpty()}"
+                }
+                val preview = AppDatabase.readWorkerPreviewFromSqlite(extractedDb)
+                val deletedDates = mutableListOf<String>()
+                val delArr = obj.optJSONArray("deletedSpendingDates")
+                if (delArr != null) {
+                    for (d in 0 until delArr.length()) {
+                        delArr.optString(d).takeIf { it.isNotBlank() }?.let { deletedDates.add(it) }
+                    }
+                }
+                parsedWorkers.add(
+                    BackupWorkerEntry(
+                        workerName = workerName,
+                        dbEntryName = dbEntryName,
+                        employeeName = obj.optString("employeeName", preview.employeeName ?: workerName),
+                        currency = obj.optString("currency", preview.currency),
+                        workMode = obj.optString("workMode", preview.workMode),
+                        monthlySalary = obj.optDouble("monthlySalary", preview.monthlySalary),
+                        transactionsCount = preview.transactionsCount,
+                        salaryHistoriesCount = preview.salaryHistoriesCount,
+                        leavesCount = preview.leavesCount,
+                        pieceTypesCount = preview.pieceTypesCount,
+                        deletedSpendingDates = deletedDates
+                    )
+                )
+            }
+
+            if (parsedWorkers.isEmpty()) {
+                tempZipFile.delete()
+                return null to "لم يتم العثور على أي حساب عامل صالح داخل ملف النسخة الاحتياطية."
+            }
+
+            val regArr = manifest.optJSONArray("registeredUsers")
+            val regUsers = mutableListOf<String>()
+            if (regArr != null) {
+                for (r in 0 until regArr.length()) {
+                    regArr.optString(r).trim().takeIf { it.isNotBlank() }?.let { regUsers.add(it) }
+                }
+            }
+            if (regUsers.isEmpty()) {
+                regUsers.addAll(parsedWorkers.map { it.workerName })
+            }
+
+            val activeUser = manifest.optString("activeUser", "").trim().takeIf { it.isNotBlank() }
+            val alwaysOpen = manifest.optBoolean("alwaysOpenDefaultAccount", false)
+            val defaultAcc = manifest.optString("defaultAccountName", "").trim().takeIf { it.isNotBlank() }
+            val createdAtMs = manifest.optLong("createdAtMs", tempZipFile.lastModified())
+
+            Log.d(
+                TAG_BACKUP_RESTORE,
+                "inspectMultiWorkerZip verified: source=$sourceName, workers=${parsedWorkers.size}, active=$activeUser, size=$sizeBytes"
+            )
+            return InspectedBackup.MultiWorkerZipBackup(
+                tempFile = tempZipFile,
+                displayName = sourceName,
+                sizeBytes = sizeBytes,
+                createdAtMs = createdAtMs,
+                activeUser = activeUser,
+                registeredUsers = regUsers,
+                alwaysOpenDefaultAccount = alwaysOpen,
+                defaultAccountName = defaultAcc,
+                workers = parsedWorkers
+            ) to null
+        } catch (t: Throwable) {
             tempZipFile.delete()
-            Log.e(TAG_BACKUP_RESTORE, "inspectMultiWorkerZip failed for $sourceName: ${e.message}", e)
-            return null to "تعذر قراءة أرشيف النسخة الاحتياطية (.zip): ${e.localizedMessage ?: "ملف تالف"}"
+            Log.e(TAG_BACKUP_RESTORE, "inspectMultiWorkerZip failed for $sourceName: ${t.message}", t)
+            return null to "تعذر قراءة أرشيف النسخة الاحتياطية (.zip): ${t.localizedMessage ?: "ملف تالف"}"
         } finally {
             verifyDir.deleteRecursively()
         }
@@ -675,7 +821,7 @@ object BackupManager {
             inspected?.tempFile?.let {
                 if (it.exists()) it.delete()
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
@@ -776,6 +922,13 @@ object BackupManager {
                             val targetWorkerName = inspected.detectedWorkerName?.trim()?.takeIf { it.isNotBlank() }
                                 ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
                                 ?: "حساب_افتراضي"
+                            val stagedCopy = File(extractDir, "staged_single.db")
+                            val stagedOk = AppDatabase.copyFileAtomic(inspected.tempFile, stagedCopy, verifySqliteHeader = true)
+                            if (!stagedOk) {
+                                throw IllegalStateException("تعذر تجهيز ملف قاعدة البيانات المؤقت للاستعادة.")
+                            }
+                            AppDatabase.normalizeTempSqliteJournalMode(stagedCopy)
+
                             val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
                             targetDbsTouched.add(dbName)
                             val targetDbFile = context.getDatabasePath(dbName)
@@ -786,7 +939,7 @@ object BackupManager {
                             }
 
                             AppDatabase.cleanupJournalSidecars(targetDbFile)
-                            val copied = AppDatabase.copyFileAtomic(inspected.tempFile, targetDbFile, verifySqliteHeader = true)
+                            val copied = AppDatabase.copyFileAtomic(stagedCopy, targetDbFile, verifySqliteHeader = true)
                             if (!copied) {
                                 throw IllegalStateException("فشل نسخ ملف قاعدة البيانات إلى مسار التطبيق.")
                             }
@@ -801,6 +954,9 @@ object BackupManager {
                                 roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetWorkerName))
                             } else if (loadedSettings.employeeName != targetWorkerName) {
                                 roomDb.salaryDao().insertOrUpdateSalarySettings(loadedSettings.copy(employeeName = targetWorkerName))
+                            }
+                            if (roomDb.currencyDao().getCurrencyCount() == 0) {
+                                roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
                             }
                             roomDb.currencyDao().getAllCurrenciesDirect()
                             val txCount = roomDb.transactionDao().getAllTransactionsDirect().count { !it.isDeleted }
@@ -847,56 +1003,53 @@ object BackupManager {
                             var totalOps = 0
                             val deletedDatesUpdates = mutableMapOf<String, Set<String>>()
 
-                            ZipFile(inspected.tempFile).use { zip ->
-                                chosenEntries.forEachIndexed { idx, worker ->
-                                    val entry = zip.getEntry(worker.dbEntryName)
-                                        ?: throw IllegalStateException("بيانات العامل (${worker.workerName}) غير موجودة في الأرشيف.")
-                                    val tempExtract = File(extractDir, "restore_$idx.db")
-                                    BufferedInputStream(zip.getInputStream(entry)).use { input ->
-                                        FileOutputStream(tempExtract).use { output ->
-                                            input.copyTo(output)
-                                            output.fd.sync()
-                                        }
-                                    }
+                            val extractedMap = extractArchiveToDirectory(inspected.tempFile, extractDir)
+                            chosenEntries.forEach { worker ->
+                                val normalizedKey = worker.dbEntryName.replace('\\', '/').trimStart('/')
+                                val tempExtract = extractedMap[normalizedKey]
+                                    ?: throw IllegalStateException("بيانات العامل (${worker.workerName}) غير موجودة في الأرشيف.")
+                                AppDatabase.normalizeTempSqliteJournalMode(tempExtract)
 
-                                    val dbName = AppDatabase.getDatabaseNameForUser(worker.workerName)
-                                    targetDbsTouched.add(dbName)
-                                    val targetDbFile = context.getDatabasePath(dbName)
-                                    if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
-                                        val rb = File(rollbackDir, dbName)
-                                        AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
-                                        backedUpDbFiles[dbName] = rb
-                                    }
+                                val dbName = AppDatabase.getDatabaseNameForUser(worker.workerName)
+                                targetDbsTouched.add(dbName)
+                                val targetDbFile = context.getDatabasePath(dbName)
+                                if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                    val rb = File(rollbackDir, dbName)
+                                    AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                    backedUpDbFiles[dbName] = rb
+                                }
 
-                                    AppDatabase.cleanupJournalSidecars(targetDbFile)
-                                    val copied = AppDatabase.copyFileAtomic(tempExtract, targetDbFile, verifySqliteHeader = true)
-                                    if (!copied) {
-                                        throw IllegalStateException("تعذر كتابة قاعدة بيانات العامل (${worker.workerName}).")
-                                    }
-                                    AppDatabase.cleanupJournalSidecars(targetDbFile)
+                                AppDatabase.cleanupJournalSidecars(targetDbFile)
+                                val copied = AppDatabase.copyFileAtomic(tempExtract, targetDbFile, verifySqliteHeader = true)
+                                if (!copied) {
+                                    throw IllegalStateException("تعذر كتابة قاعدة بيانات العامل (${worker.workerName}).")
+                                }
+                                AppDatabase.cleanupJournalSidecars(targetDbFile)
 
-                                    testAfterCopyBeforeVerifyHook?.invoke()
+                                testAfterCopyBeforeVerifyHook?.invoke()
 
-                                    // Open via Room cleanly to run migrations & verify data integrity
-                                    val roomDb = AppDatabase.getDatabaseForUser(context, worker.workerName)
-                                    val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
-                                    if (loadedSettings == null) {
-                                        roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = worker.workerName))
-                                    } else if (loadedSettings.employeeName != worker.workerName) {
-                                        roomDb.salaryDao().insertOrUpdateSalarySettings(loadedSettings.copy(employeeName = worker.workerName))
-                                    }
-                                    roomDb.currencyDao().getAllCurrenciesDirect()
-                                    val txCount = roomDb.transactionDao().getAllTransactionsDirect().count { !it.isDeleted }
-                                    val shCount = roomDb.salaryHistoryDao().getAllSalaryHistoriesDirect().count { !it.isDeleted }
-                                    val lvCount = roomDb.leaveDao().getAllLeavesDirect().count { !it.isDeleted }
-                                    val ptCount = roomDb.pieceTypeDao().getAllPieceTypesDirect().count { !it.isDeleted }
-                                    totalOps += (txCount + shCount + lvCount + ptCount)
-                                    restoredNames.add(worker.workerName)
+                                // Open via Room cleanly to run migrations & verify data integrity
+                                val roomDb = AppDatabase.getDatabaseForUser(context, worker.workerName)
+                                val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
+                                if (loadedSettings == null) {
+                                    roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = worker.workerName))
+                                } else if (loadedSettings.employeeName != worker.workerName) {
+                                    roomDb.salaryDao().insertOrUpdateSalarySettings(loadedSettings.copy(employeeName = worker.workerName))
+                                }
+                                if (roomDb.currencyDao().getCurrencyCount() == 0) {
+                                    roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
+                                }
+                                roomDb.currencyDao().getAllCurrenciesDirect()
+                                val txCount = roomDb.transactionDao().getAllTransactionsDirect().count { !it.isDeleted }
+                                val shCount = roomDb.salaryHistoryDao().getAllSalaryHistoriesDirect().count { !it.isDeleted }
+                                val lvCount = roomDb.leaveDao().getAllLeavesDirect().count { !it.isDeleted }
+                                val ptCount = roomDb.pieceTypeDao().getAllPieceTypesDirect().count { !it.isDeleted }
+                                totalOps += (txCount + shCount + lvCount + ptCount)
+                                restoredNames.add(worker.workerName)
 
-                                    if (worker.deletedSpendingDates.isNotEmpty()) {
-                                        deletedDatesUpdates["deleted_spending_dates_${worker.workerName}"] =
-                                            worker.deletedSpendingDates.toSet()
-                                    }
+                                if (worker.deletedSpendingDates.isNotEmpty()) {
+                                    deletedDatesUpdates["deleted_spending_dates_${worker.workerName}"] =
+                                        worker.deletedSpendingDates.toSet()
                                 }
                             }
 
@@ -931,6 +1084,142 @@ object BackupManager {
                                 activeWorker = targetActive,
                                 totalOperations = totalOps,
                                 message = "✅ تم استعادة ${restoredNames.size} حسابات عمال و$totalOps عملية بنجاح!"
+                            )
+                        }
+
+                        is InspectedBackup.LegacyJsonBackup -> {
+                            val targetWorkerName = inspected.detectedWorkerName.trim().takeIf { it.isNotBlank() }
+                                ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
+                                ?: "حساب_افتراضي"
+                            val jsonText = inspected.tempFile.readText(Charsets.UTF_8).trimStart('\uFEFF')
+                            val root = JSONObject(jsonText)
+                            val sObj = root.optJSONObject("settings")
+                                ?: throw IllegalStateException("ملف JSON لا يحتوي على بيانات الإعدادات.")
+
+                            val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
+                            targetDbsTouched.add(dbName)
+                            val targetDbFile = context.getDatabasePath(dbName)
+                            if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                val rb = File(rollbackDir, dbName)
+                                AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                backedUpDbFiles[dbName] = rb
+                            }
+
+                            AppDatabase.cleanupJournalSidecars(targetDbFile)
+                            if (targetDbFile.exists()) {
+                                targetDbFile.delete()
+                            }
+
+                            val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
+                            val restoredSettings = SalarySettings(
+                                id = 1,
+                                monthlySalary = sObj.optDouble("monthlySalary", 150000.0),
+                                startWorkDate = sObj.optLong("startWorkDate", System.currentTimeMillis()),
+                                stopWorkDate = if (sObj.has("stopWorkDate") && !sObj.isNull("stopWorkDate")) sObj.optLong("stopWorkDate") else null,
+                                currency = sObj.optString("currency", "ريال يمني").trim().ifBlank { "ريال يمني" },
+                                standardSpendingAmount = sObj.optDouble("standardSpendingAmount", 2000.0),
+                                priorAbsenceCount = sObj.optInt("priorAbsenceCount", 0),
+                                priorSpendingsAmount = sObj.optDouble("priorSpendingsAmount", 0.0),
+                                priorDrawsAmount = sObj.optDouble("priorDrawsAmount", 0.0),
+                                dailyReminderEnabled = sObj.optBoolean("dailyReminderEnabled", true),
+                                dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
+                                dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
+                                employeeName = targetWorkerName,
+                                voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+                                openingBalance = sObj.optDouble("openingBalance", 0.0),
+                                autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
+                                isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
+                                isWorkPaused = sObj.optBoolean("isWorkPaused", false),
+                                themeMode = sObj.optString("themeMode", "DARK").ifBlank { "DARK" },
+                                appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
+                                workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" }
+                            )
+                            roomDb.salaryDao().insertOrUpdateSalarySettings(restoredSettings)
+                            roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
+
+                            val curArr = root.optJSONArray("currencies")
+                            if (curArr != null) {
+                                for (i in 0 until curArr.length()) {
+                                    val cObj = curArr.optJSONObject(i) ?: continue
+                                    val cId = cObj.optString("id", "").trim()
+                                    val cName = cObj.optString("name", "").trim()
+                                    if (cId.isNotBlank() && cName.isNotBlank()) {
+                                        roomDb.currencyDao().insertCurrency(
+                                            com.example.data.CurrencyItem(
+                                                id = cId,
+                                                name = cName,
+                                                symbol = cObj.optString("symbol", cName.take(3)),
+                                                flag = cObj.optString("flag", "💱"),
+                                                isCustom = cObj.optBoolean("isCustom", true)
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            var totalOps = 0
+                            val txArr = root.optJSONArray("transactions")
+                            if (txArr != null) {
+                                for (i in 0 until txArr.length()) {
+                                    val tObj = txArr.optJSONObject(i) ?: continue
+                                    val txType = tObj.optString("type", "").trim()
+                                    if (txType.isBlank()) continue
+                                    val txUuid = tObj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+                                    roomDb.transactionDao().insertTransaction(
+                                        Transaction(
+                                            type = txType,
+                                            amount = tObj.optDouble("amount", 0.0),
+                                            timestamp = tObj.optLong("timestamp", System.currentTimeMillis()),
+                                            voiceText = tObj.optString("voiceText", "").takeIf { it.isNotBlank() },
+                                            pieceName = tObj.optString("pieceName", "").takeIf { it.isNotBlank() },
+                                            pieceQuantity = tObj.optDouble("pieceQuantity", 0.0),
+                                            pieceUnitPrice = tObj.optDouble("pieceUnitPrice", 0.0),
+                                            clientUuid = txUuid
+                                        )
+                                    )
+                                    totalOps++
+                                }
+                            }
+
+                            val ptArr = root.optJSONArray("pieceTypes")
+                            if (ptArr != null) {
+                                for (i in 0 until ptArr.length()) {
+                                    val pObj = ptArr.optJSONObject(i) ?: continue
+                                    val pName = pObj.optString("name", "").trim()
+                                    if (pName.isBlank()) continue
+                                    val ptUuid = pObj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+                                    roomDb.pieceTypeDao().insertPieceType(
+                                        PieceType(
+                                            name = pName,
+                                            unitPrice = pObj.optDouble("unitPrice", 0.0),
+                                            clientUuid = ptUuid
+                                        )
+                                    )
+                                    totalOps++
+                                }
+                            }
+
+                            testAfterCopyBeforeVerifyHook?.invoke()
+
+                            val mergedByLower = linkedMapOf<String, String>()
+                            prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }
+                                .forEach { mergedByLower[it.lowercase(Locale.US)] = it }
+                            mergedByLower[targetWorkerName.lowercase(Locale.US)] = targetWorkerName
+
+                            val editor = prefs.edit()
+                                .putStringSet("registered_users", LinkedHashSet(mergedByLower.values))
+                                .putString("active_user", targetWorkerName)
+                            if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
+                                editor.putString("legacy_db_owner", targetWorkerName)
+                            }
+                            editor.commit()
+
+                            Log.d(TAG_BACKUP_RESTORE, "Restored legacy JSON worker '$targetWorkerName' (ops=$totalOps)")
+                            RestoreOutcome.Success(
+                                restoredWorkers = listOf(targetWorkerName),
+                                activeWorker = targetWorkerName,
+                                totalOperations = totalOps,
+                                message = "✅ تم استعادة حساب العامل ($targetWorkerName) من ملف JSON بنجاح ($totalOps عملية)!"
                             )
                         }
                     }
