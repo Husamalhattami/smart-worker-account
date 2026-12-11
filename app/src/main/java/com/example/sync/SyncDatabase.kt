@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CachedPlanEntity::class,
         CachedPaymentEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class SyncDatabase : RoomDatabase() {
@@ -94,6 +94,17 @@ abstract class SyncDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN accountTier TEXT NOT NULL DEFAULT 'INDIVIDUAL'")
+                safeExec(db, "ALTER TABLE local_account ADD COLUMN maxWorkers INTEGER NOT NULL DEFAULT 1")
+                safeExec(db, "ALTER TABLE cached_subscription_plans ADD COLUMN accountTier TEXT NOT NULL DEFAULT 'INDIVIDUAL'")
+                safeExec(db, "ALTER TABLE cached_subscription_plans ADD COLUMN maxWorkers INTEGER NOT NULL DEFAULT 1")
+                safeExec(db, "ALTER TABLE cached_subscription_plans ADD COLUMN operationsLimit INTEGER")
+                safeExec(db, "ALTER TABLE cached_subscription_plans ADD COLUMN features TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): SyncDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -101,7 +112,7 @@ abstract class SyncDatabase : RoomDatabase() {
                     SyncDatabase::class.java,
                     "core_sync_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { INSTANCE = it }
             }

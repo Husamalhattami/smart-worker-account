@@ -1311,7 +1311,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             File(dbFile.path + "-shm").delete()
             File(dbFile.path + "-journal").delete()
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.e("SalaryViewModel", "Failed deleting database files for $trimmedName", e)
         }
 
         if (activeUser.value == trimmedName) {
@@ -1565,14 +1565,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Toggle pause/resume work
     fun toggleWorkPause(isPaused: Boolean) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val now = System.currentTimeMillis()
             if (isPaused) {
                 val updated = currentSettings.copy(
                     isWorkPaused = true,
-                    stopWorkDate = now
+                    stopWorkDate = now,
+                    updatedAt = now,
+                    syncState = "PENDING"
                 )
                 repository.insertOrUpdateSalarySettings(updated)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
                 _userNotice.tryEmit("⏸️ تم إيقاف احتساب العمل والتراكم اليومي مؤقتاً (وضع الإجازة)")
                 speakOutText("تم إيقاف احتساب العمل مؤقتاً")
             } else {
@@ -1586,9 +1590,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val updated = currentSettings.copy(
                     isWorkPaused = false,
                     stopWorkDate = null,
-                    startWorkDate = newStartWorkDate
+                    startWorkDate = newStartWorkDate,
+                    updatedAt = now,
+                    syncState = "PENDING"
                 )
                 repository.insertOrUpdateSalarySettings(updated)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
                 _userNotice.tryEmit("▶️ تم استئناف احتساب العمل والأجر اليومي بنجاح")
                 speakOutText("تم استئناف احتساب العمل بنجاح")
             }

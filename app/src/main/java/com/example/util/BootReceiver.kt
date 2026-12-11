@@ -19,7 +19,9 @@ class BootReceiver : BroadcastReceiver() {
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    val db = AppDatabase.getDatabase(context)
+                    val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+                    val activeUser = prefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }
+                    val db = AppDatabase.getDatabaseForUser(context, activeUser)
                     val settings = db.salaryDao().getSalarySettingsDirect() ?: SalarySettings()
                     if (settings.dailyReminderEnabled) {
                         ReminderHelper.scheduleDailyReminder(

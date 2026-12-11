@@ -11,7 +11,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.example.ui.SalaryApp
 import com.example.ui.theme.MyApplicationTheme
-import com.example.util.AdMobManager
 import com.example.viewmodel.SalaryViewModel
 
 class MainActivity : FragmentActivity() {
@@ -19,7 +18,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AdMobManager.init(this)
         enableEdgeToEdge()
         setContent {
             val settingsState by viewModel.settings.collectAsState()
@@ -63,7 +61,7 @@ class MainActivity : FragmentActivity() {
             // Wait slightly for TTS to initialize fully
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 val name = viewModel.settings.value?.employeeName ?: ""
-                val nameToCall = if (name.isBlank()) "محمد" else (name.trim().split(" ").firstOrNull() ?: "محمد")
+                val nameToCall = if (name.isBlank()) "العامل" else (name.trim().split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "العامل")
                 viewModel.speakOutText("أهلاً بك يا $nameToCall. يرجى تسجيل بيانات يومك من شغل أو غياب أو صرفة الآن لتفادي النسيان.")
             }, 1500)
         }

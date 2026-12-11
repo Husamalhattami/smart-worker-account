@@ -37,7 +37,9 @@ data class LocalAccountEntity(
     val appVersion: String,
     val accountLinked: Boolean = false,
     val initialBackfillDone: Boolean = false,
-    val createdAt: Long
+    val createdAt: Long,
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1
 )
 
 @Entity(tableName = "install_events_local")
@@ -88,7 +90,11 @@ data class CachedPlanEntity(
     val currencyName: String = "",
     val currencySymbol: String = "",
     val durationDays: Int,
-    val discountPercent: Double
+    val discountPercent: Double,
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1,
+    val operationsLimit: Int? = null,
+    val features: String = ""
 )
 
 @Entity(tableName = "cached_payments")
@@ -136,4 +142,9 @@ object AccountStatus {
     const val SUSPENDED = "SUSPENDED"
     const val BLOCKED = "BLOCKED"
     const val PENDING_PAYMENT = "PENDING_PAYMENT"
+}
+
+object AccountTier {
+    const val INDIVIDUAL = "INDIVIDUAL"
+    const val ENTERPRISE = "ENTERPRISE"
 }

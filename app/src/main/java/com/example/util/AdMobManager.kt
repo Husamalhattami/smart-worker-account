@@ -32,11 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.atomic.AtomicBoolean
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
@@ -80,12 +81,28 @@ object AdMobManager {
 
     private var interstitialAd: InterstitialAd? = null
     private var isLoadingInterstitial = false
+    private val isInitialized = AtomicBoolean(false)
+
+    internal fun isInitializedForTesting(): Boolean = isInitialized.get()
+
+    internal fun resetInitializationForTesting() {
+        isInitialized.set(false)
+        interstitialAd = null
+        isLoadingInterstitial = false
+    }
 
     /**
      * تهيئة مكتبة إعلانات AdMob وبدء تحميل أول إعلان بيني في الخلفية.
-     * يتم استدعاء هذه الدالة في دالة onCreate داخل MainActivity.
+     * يتم استدعاء هذه الدالة في دالة onCreate داخل MainApplication.
      */
     fun init(context: Context) {
+        if (!isInitialized.compareAndSet(false, true)) {
+            return
+        }
+        if (android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            return
+        }
+        val appContext = context.applicationContext ?: context
         try {
             // تسجيل معرفات أجهزة الاختبار لضمان توفير إعلانات الاختبار في المحاكي ومنع خطأ No Fill
             val requestConfiguration = RequestConfiguration.Builder()
@@ -93,12 +110,13 @@ object AdMobManager {
                 .build()
             MobileAds.setRequestConfiguration(requestConfiguration)
 
-            MobileAds.initialize(context) { initializationStatus ->
+            MobileAds.initialize(appContext) { initializationStatus ->
                 Log.d("AdMobManager", "AdMob Initialized: $initializationStatus")
                 // تحميل الإعلان البيني فور اكتمال التهيئة
-                loadInterstitial(context.applicationContext)
+                loadInterstitial(appContext)
             }
         } catch (e: Exception) {
+            isInitialized.set(false)
             Log.w("AdMobManager", "Notice during AdMob initialization: ${e.message}")
         }
     }
@@ -217,16 +235,19 @@ fun AdMobBanner(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var adView by remember { mutableStateOf<AdView?>(null) }
+    val adViewHolder = remember { arrayOfNulls<AdView>(1) }
     var isAdLoaded by remember { mutableStateOf(false) }
 
     // إدارة دورة حياة الإعلان (Pause, Resume, Destroy) لمنع أي تسرب للذاكرة عند التنقل
-    DisposableEffect(lifecycleOwner, adView) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> adView?.pause()
-                Lifecycle.Event.ON_RESUME -> adView?.resume()
-                Lifecycle.Event.ON_DESTROY -> adView?.destroy()
+                Lifecycle.Event.ON_PAUSE -> adViewHolder[0]?.pause()
+                Lifecycle.Event.ON_RESUME -> adViewHolder[0]?.resume()
+                Lifecycle.Event.ON_DESTROY -> {
+                    adViewHolder[0]?.destroy()
+                    adViewHolder[0] = null
+                }
                 else -> {}
             }
         }
@@ -234,8 +255,8 @@ fun AdMobBanner(
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            adView?.destroy()
-            adView = null
+            adViewHolder[0]?.destroy()
+            adViewHolder[0] = null
         }
     }
 
@@ -282,10 +303,13 @@ fun AdMobBanner(
                                 }
                             }
                             loadAd(AdRequest.Builder().build())
-                            adView = this
+                            adViewHolder[0] = this
                         }
                     },
                     onRelease = { view ->
+                        if (adViewHolder[0] === view) {
+                            adViewHolder[0] = null
+                        }
                         view.destroy()
                     }
                 )

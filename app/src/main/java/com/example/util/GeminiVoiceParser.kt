@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.util.Log
 import com.example.BuildConfig
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -109,7 +110,18 @@ object GeminiClient {
 
     val service: GeminiService = retrofit.create(GeminiService::class.java)
 
+    internal fun hasUsableApiKey(rawKey: String = BuildConfig.GEMINI_API_KEY): Boolean {
+        val trimmed = rawKey.trim()
+        return trimmed.isNotBlank() &&
+            trimmed != "MY_GEMINI_API_KEY" &&
+            !trimmed.startsWith("YOUR_", ignoreCase = true)
+    }
+
     suspend fun parseArabicVoiceText(text: String): VoiceParseResult? {
+        if (!hasUsableApiKey()) {
+            return null
+        }
+
         val systemPrompt = """
             You are a transaction parsing engine for an Arabic salary tracking app.
             Your job is to read an Arabic voice transcription and return a JSON object with:
@@ -155,7 +167,7 @@ object GeminiClient {
                 null
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("GeminiClient", "Gemini voice parse fallback: ${e.message}")
             null
         }
     }

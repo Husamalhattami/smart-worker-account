@@ -2,7 +2,10 @@ package com.example.util
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
@@ -18,6 +21,12 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 object PdfPrintHelper {
+
+    internal tailrec fun findActivity(context: Context?): Activity? = when (context) {
+        is Activity -> context
+        is ContextWrapper -> findActivity(context.baseContext)
+        else -> null
+    }
 
     private fun isSameDay(ms1: Long, ms2: Long): Boolean {
         val c1 = Calendar.getInstance().apply { timeInMillis = ms1 }
@@ -71,12 +80,29 @@ object PdfPrintHelper {
             leaves = leaves
         )
 
+        val activity = findActivity(context)
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            Log.w("PdfPrintHelper", "Cannot launch salary PDF print: no active Activity found.")
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext ?: context,
+                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
         // Run on UI Thread to initialize WebView and print
-        (context as? Activity)?.runOnUiThread {
-            val webView = WebView(context)
+        activity.runOnUiThread {
+            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+                return@runOnUiThread
+            }
+            val webView = WebView(activity)
             webView.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
                     val employeeCleanName = empName.replace(" ", "_")
                     val jobName = "كشف_حساب_$employeeCleanName"
 
@@ -93,7 +119,7 @@ object PdfPrintHelper {
                         PrintAttributes.Builder().build()
                     )
                     Log.d("PdfPrintHelper", "PDF_SUCCESS")
-                    Toast.makeText(context, "جاري فتح كشف الحساب ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "جاري فتح كشف الحساب ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
                     onSuccess?.invoke()
                 }
             }
@@ -1725,11 +1751,28 @@ object PdfPrintHelper {
             """.trimIndent())
         }
 
-        (context as? Activity)?.runOnUiThread {
-            val webView = WebView(context)
+        val activity = findActivity(context)
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            Log.w("PdfPrintHelper", "Cannot launch worker balances PDF print: no active Activity found.")
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext ?: context,
+                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        activity.runOnUiThread {
+            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+                return@runOnUiThread
+            }
+            val webView = WebView(activity)
             webView.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val printManager = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
                     val jobName = if (cutoffDateStr != null) "كشف_أرصدة_العمال_حتى_${cutoffDateStr.replace("/", "-")}" else "كشف_أرصدة_العمال"
 
                     val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -1745,7 +1788,7 @@ object PdfPrintHelper {
                         PrintAttributes.Builder().build()
                     )
                     Log.d("PdfPrintHelper", "PDF_SUCCESS")
-                    Toast.makeText(context, "جاري فتح كشف أرصدة العمال ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(activity, "جاري فتح كشف أرصدة العمال ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
                     onSuccess?.invoke()
                 }
             }
