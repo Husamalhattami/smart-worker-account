@@ -393,6 +393,7 @@ class EnterpriseTierAndAdFreeTest {
     @Config(qualifiers = "w411dp-h915dp")
     fun adminDashboardShowsCollectionSummaryPriorityBannerTiersAndWorkerSuspension() {
         val nowMs = 1_762_600_000_000L
+        SyncManager.setTestHooks(isOnline = { true })
         val adminAcc = LocalAccountEntity(
             id = 1,
             localUserId = "adm-boss",

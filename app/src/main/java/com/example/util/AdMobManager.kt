@@ -82,11 +82,23 @@ object AdMobManager {
     private var interstitialAd: InterstitialAd? = null
     private var isLoadingInterstitial = false
     private val isInitialized = AtomicBoolean(false)
+    private val adsDisabled = AtomicBoolean(false)
+
+    fun setAdsDisabled(disabled: Boolean) {
+        adsDisabled.set(disabled)
+        if (disabled) {
+            interstitialAd = null
+            isLoadingInterstitial = false
+        }
+    }
+
+    fun isAdsDisabled(): Boolean = adsDisabled.get()
 
     internal fun isInitializedForTesting(): Boolean = isInitialized.get()
 
     internal fun resetInitializationForTesting() {
         isInitialized.set(false)
+        adsDisabled.set(false)
         interstitialAd = null
         isLoadingInterstitial = false
     }
@@ -127,7 +139,7 @@ object AdMobManager {
      */
     fun loadInterstitial(context: Context, useTestIdFallback: Boolean = false) {
         try {
-            if (interstitialAd != null || isLoadingInterstitial) {
+            if (adsDisabled.get() || interstitialAd != null || isLoadingInterstitial) {
                 return
             }
             isLoadingInterstitial = true
@@ -181,6 +193,10 @@ object AdMobManager {
      */
     fun showInterstitial(activity: Activity?, onAdClosed: () -> Unit = {}) {
         try {
+            if (adsDisabled.get()) {
+                onAdClosed()
+                return
+            }
             val ad = interstitialAd
             if (ad != null && activity != null && !activity.isFinishing && !activity.isDestroyed) {
                 Log.d("AdMobManager", "INTERSTITIAL_SHOW")
@@ -233,6 +249,9 @@ fun AdMobBanner(
     modifier: Modifier = Modifier,
     adUnitId: String = AdMobIds.BANNER_ID
 ) {
+    if (AdMobManager.isAdsDisabled()) {
+        return
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val adViewHolder = remember { arrayOfNulls<AdView>(1) }

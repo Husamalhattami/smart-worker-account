@@ -153,6 +153,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val adminError by viewModel.adminError.collectAsStateWithLifecycle()
     val adminIsOfflineError by viewModel.adminIsOfflineError.collectAsStateWithLifecycle()
     val hasActiveFinancialTransactions by viewModel.hasActiveFinancialTransactions.collectAsStateWithLifecycle()
+    val cloudBackupStatus by viewModel.cloudBackupStatus.collectAsStateWithLifecycle()
+    val archivedWorkers by viewModel.archivedWorkers.collectAsStateWithLifecycle()
+    val isAdFree = com.example.sync.SyncManager.isAdFreeAccount(context, localAccountState)
+    val isExpiringSoon = com.example.sync.SyncManager.isExpiringSoon(context, localAccountState)
+
+    LaunchedEffect(isAdFree) {
+        AdMobManager.setAdsDisabled(isAdFree)
+    }
     LaunchedEffect(Unit) {
         viewModel.refreshSubscriptionStatus()
         viewModel.userNotice.collect { notice ->
@@ -530,17 +538,19 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             }
         },
         bottomBar = {
-            Surface(
-                color = LocalAppColors.current.bg,
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
+            if (!isAdFree) {
+                Surface(
+                    color = LocalAppColors.current.bg,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp
                 ) {
-                    AdMobBanner()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
+                        AdMobBanner()
+                    }
                 }
             }
         },
@@ -567,6 +577,49 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     showAddTxDialog = true
                 }
             )
+
+            if (isExpiringSoon) {
+                val remDays = com.example.sync.SyncManager.remainingTrialOrAccessDays(context, localAccountState)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expiring_soon_banner"),
+                    colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "تنبيه: صلاحية الحساب على وشك الانتهاء",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberOrange
+                            )
+                            Text(
+                                text = "متبقي $remDays يوم تقريباً. جدد اشتراكك الآن للحفاظ على المزايا دون انقطاع.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.text
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { viewModel.openSubscriptionPaywall() },
+                            colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("تجديد", color = Color.Black, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
 
             // --- ACTIVE LEAVE / WORK PAUSED BANNER ---
             val activeLeave = LeaveUtils.getCurrentlyActiveLeave(leavesState)
@@ -829,6 +882,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         MainMenuDialog(
             appLanguage = settingsState?.appLanguage ?: "ar",
             isAdmin = localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true,
+            workMode = settingsState?.workMode ?: "MONTHLY",
             onDismiss = { showMainMenuDialog = false },
             onOpenAppSettings = {
                 showMainMenuDialog = false
@@ -933,11 +987,22 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     // --- WORKER ACCOUNTS & SWITCH WORKER DIALOG ---
     if (showWorkerAccountsDialog) {
+        val maxAllowed = com.example.sync.SyncManager.getMaxAllowedWorkers(localAccountState)
+        val isEnt = localAccountState?.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
         WorkerAccountsDialog(
             currentActiveUser = activeUser,
             registeredUsers = registeredUsers,
             alwaysOpenDefaultAccount = alwaysOpenDefaultAccount,
             isRecovering = isCloudRecoveryBusy,
+            maxAllowedWorkers = maxAllowed,
+            isEnterpriseTier = isEnt,
+            archivedWorkers = archivedWorkers,
+            onArchiveWorker = { name -> viewModel.archiveWorker(name) },
+            onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
+            onUpgradeEnterprise = {
+                showWorkerAccountsDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onToggleAlwaysOpen = { enabled ->
                 viewModel.setAlwaysOpenDefaultAccount(enabled, activeUser)
             },
@@ -1127,6 +1192,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             canCreateBackup = registeredUsers.isNotEmpty() || !activeUser.isNullOrBlank(),
             lastBackupInfo = lastBackupFileInfo,
             savedBackups = savedBackupFiles,
+            cloudBackupStatus = cloudBackupStatus,
+            onCloudBackupNow = if (localAccountState?.isAuthenticatedUser == true) {
+                { viewModel.triggerManualCloudBackup() }
+            } else null,
+            onRestoreCloudBackup = if (localAccountState?.isAuthenticatedUser == true) {
+                { viewModel.restoreLatestCloudBackupFromStorage() }
+            } else null,
             onDismiss = { showBackupDialog = false },
             onSaveToPhone = {
                 viewModel.exportFullBackupToPhone()
@@ -1468,6 +1540,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showAdminDashboardDialog = false
                 viewModel.signOutCloudAccount()
             },
+            workersCount = registeredUsers.count { !viewModel.isWorkerArchived(it) }.coerceAtLeast(1),
+            cloudBackupStatus = cloudBackupStatus,
+            onTriggerCloudBackup = { viewModel.triggerManualCloudBackup() },
+            onRestoreCloudBackup = { viewModel.restoreLatestCloudBackupFromStorage() },
             onDismiss = { showAccountSyncDialog = false }
         )
     }
@@ -1497,6 +1573,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onLoadMorePayments = { viewModel.loadMoreAdminPayments() },
             onLoadMoreActions = { viewModel.loadMoreAdminActions() },
+            onSetWorkerSuspended = { workerAccountId, suspend, reason, onOk ->
+                viewModel.adminSetWorkerSuspended(workerAccountId, suspend, reason, onOk)
+            },
+            onUpdateUserTier = { uid, tier, maxW, rsn, onOk ->
+                viewModel.adminUpdateUserTier(uid, tier, maxW, rsn, onOk)
+            },
+            onManagePlanExtended = { id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats, onOk ->
+                viewModel.adminManagePlanExtended(id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats, onOk)
+            },
             onDismiss = { showAdminDashboardDialog = false }
         )
     }
@@ -1519,20 +1604,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
             },
             onGoogleSignIn = {
-                if (!com.example.sync.SupabaseClient.isConfigured()) {
-                    viewModel.reportCloudAuthError("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
-                } else {
-                    val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl()
-                    val launchHost = activity ?: context
-                    val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl)).apply {
-                        if (activity == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    try {
-                        launchHost.startActivity(browserIntent)
-                    } catch (_: Exception) {
-                        viewModel.reportCloudAuthError("تعذر فتح المتصفح لإتمام تسجيل الدخول عبر Google.")
-                    }
-                }
+                viewModel.signInWithGoogleNative(activity ?: context)
             },
             onDismiss = { showCloudAuthDialog = false }
         )
@@ -5762,9 +5834,18 @@ fun WorkerAccountsDialog(
     onDeleteUser: (String) -> Unit,
     onPrintBalancesReport: () -> Unit = {},
     isRecovering: Boolean = false,
-    onRecoverFromCloud: (() -> Unit)? = null
+    onRecoverFromCloud: (() -> Unit)? = null,
+    maxAllowedWorkers: Int = 1,
+    isEnterpriseTier: Boolean = false,
+    archivedWorkers: Set<String> = emptySet(),
+    onArchiveWorker: (String) -> Unit = {},
+    onUnarchiveWorker: (String) -> Unit = {},
+    onUpgradeEnterprise: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val activeWorkersList = registeredUsers.filterNot { w -> archivedWorkers.any { it.equals(w, ignoreCase = true) } }
+    val archivedWorkersList = registeredUsers.filter { w -> archivedWorkers.any { it.equals(w, ignoreCase = true) } }
+    val canAddMoreWorkers = activeWorkersList.size < maxAllowedWorkers
     var showCreateForm by remember { mutableStateOf(registeredUsers.isEmpty()) }
     var userToDelete by remember { mutableStateOf<String?>(null) }
 
@@ -6029,6 +6110,40 @@ fun WorkerAccountsDialog(
                     }
                 }
 
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = EarnedBlue.copy(alpha = 0.08f)),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.3f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isEnterpriseTier) "باقة المؤسسة (متعددة العمال)" else "حساب فردي (عامل واحد)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EarnedBlue
+                            )
+                            Text(
+                                text = "العمال النشطون: ${activeWorkersList.size} من $maxAllowedWorkers",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                        if (!canAddMoreWorkers) {
+                            OutlinedButton(onClick = onUpgradeEnterprise) {
+                                Text("ترقية", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = AmberOrange)
+                            }
+                        }
+                    }
+                }
+
                 if (registeredUsers.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -6041,7 +6156,7 @@ fun WorkerAccountsDialog(
                             color = LocalAppColors.current.text
                         )
 
-                        registeredUsers.forEach { user ->
+                        activeWorkersList.forEach { user ->
                             val isActive = (user == currentActiveUser)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -6086,20 +6201,66 @@ fun WorkerAccountsDialog(
                                         }
                                     }
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (!isActive) {
                                             Button(
                                                 onClick = { onLogin(user) },
                                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                                                 shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
-                                                Text("تبديل للحساب 🔑", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                                Text("تبديل", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+
+                                        if (activeWorkersList.size > 1) {
+                                            IconButton(onClick = { onArchiveWorker(user) }) {
+                                                Icon(imageVector = Icons.Default.Archive, contentDescription = "أرشفة العامل", tint = AmberOrange)
                                             }
                                         }
 
                                         IconButton(onClick = { userToDelete = user }) {
                                             Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (archivedWorkersList.isNotEmpty()) {
+                            Text(
+                                text = "عمال مؤرشفون (البيانات محفوظة):",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberOrange
+                            )
+                            archivedWorkersList.forEach { archivedUser ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg.copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.4f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = archivedUser,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = LocalAppColors.current.textSub,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(onClick = { onUnarchiveWorker(archivedUser) }) {
+                                                Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                                            }
+                                            IconButton(onClick = { userToDelete = archivedUser }) {
+                                                Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                            }
                                         }
                                     }
                                 }
@@ -6183,25 +6344,48 @@ fun WorkerAccountsDialog(
                     }
                 }
 
-                Button(
-                    onClick = { showCreateForm = !showCreateForm },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (showCreateForm) LocalAppColors.current.border else EarnedBlue
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = if (showCreateForm) Icons.Default.ExpandLess else Icons.Default.Add,
-                        contentDescription = null,
-                        tint = Color.White
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (showCreateForm) "إخفاء نموذج الإضافة" else "عمل / إضافة حساب عامل جديد",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
+                if (canAddMoreWorkers) {
+                    Button(
+                        onClick = { showCreateForm = !showCreateForm },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (showCreateForm) LocalAppColors.current.border else EarnedBlue
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = if (showCreateForm) Icons.Default.ExpandLess else Icons.Default.Add,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (showCreateForm) "إخفاء نموذج الإضافة" else "عمل / إضافة حساب عامل جديد",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = onUpgradeEnterprise,
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upgrade_enterprise_workers_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WorkspacePremium,
+                            contentDescription = null,
+                            tint = Color.Black
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "تم بلوغ حد العمال ($maxAllowedWorkers) • ترقية لحساب مؤسسة",
+                            color = Color.Black,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
 
                 AnimatedVisibility(visible = showCreateForm) {
@@ -7774,6 +7958,7 @@ private fun launchUniversalFilePicker(context: Context, launcher: androidx.activ
 fun MainMenuDialog(
     appLanguage: String = "ar",
     isAdmin: Boolean = false,
+    workMode: String = "MONTHLY",
     onDismiss: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenUserSettings: () -> Unit,
@@ -7986,14 +8171,16 @@ fun MainMenuDialog(
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onManageLeaves() }
                             )
-                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
-                            MenuOptionCard(
-                                title = "✂️ أصناف وأسعار القطع",
-                                subtitle = "إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة",
-                                icon = Icons.Default.ContentCut,
-                                color = EmeraldGreen,
-                                onClick = { dismissWithAnimation(); onOpenPieceTypes() }
-                            )
+                            if (workMode.equals("PIECE", ignoreCase = true)) {
+                                HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                                MenuOptionCard(
+                                    title = "✂️ أصناف وأسعار القطع",
+                                    subtitle = "إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة",
+                                    icon = Icons.Default.ContentCut,
+                                    color = EmeraldGreen,
+                                    onClick = { dismissWithAnimation(); onOpenPieceTypes() }
+                                )
+                            }
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
                                 title = "🔒 تصفية وإقفال حساب الفترة الحالية",

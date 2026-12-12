@@ -25,8 +25,15 @@ android {
     val supabasePublishableKey = (System.getenv("SUPABASE_PUBLISHABLE_KEY") ?: envPublishableKey)
       ?.takeIf { it.isNotBlank() && !it.contains("YOUR_SUPABASE") }
       ?: "sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi"
+    val envGoogleWebClientId = rootProject.file(".env").takeIf { it.exists() }?.readLines()
+      ?.firstOrNull { it.trim().startsWith("GOOGLE_WEB_CLIENT_ID=") }
+      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")
+    val googleWebClientId = (System.getenv("GOOGLE_WEB_CLIENT_ID") ?: envGoogleWebClientId)
+      ?.takeIf { it.isNotBlank() && !it.contains("YOUR_GOOGLE") }
+      ?: ""
     buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
     buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")
+    buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -84,6 +91,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("SUPABASE_PUBLISHABLE_KEY")
+  ignoreList.add("GOOGLE_WEB_CLIENT_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -124,9 +132,9 @@ dependencies {
   // If you are using Firebase Auth with other providers (e.g. Email/Password), you may only need
   // firebase-auth.
   // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)

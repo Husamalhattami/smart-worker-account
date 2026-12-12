@@ -23,7 +23,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.backup.BackupFileSummary
 import com.example.backup.BackupManager
 import com.example.backup.InspectedBackup
+import com.example.backup.CloudBackupStatus
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.util.AppLanguage
@@ -40,6 +42,9 @@ fun BackupDialog(
     canCreateBackup: Boolean = true,
     lastBackupInfo: BackupFileSummary? = null,
     savedBackups: List<File> = emptyList(),
+    cloudBackupStatus: CloudBackupStatus? = null,
+    onCloudBackupNow: (() -> Unit)? = null,
+    onRestoreCloudBackup: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSaveToPhone: () -> Unit,
     onExportSafBackup: () -> Unit = {},
@@ -139,6 +144,66 @@ fun BackupDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.textSub
                             )
+                        }
+                    }
+                }
+
+                if (cloudBackupStatus != null) {
+                    val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
+                    val cloudColor = when (cloudBackupStatus.status) {
+                        "SUCCESS" -> EmeraldGreen
+                        "FAILED" -> CrimsonRed
+                        else -> EarnedBlue
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = cloudColor.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, cloudColor.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_dialog_cloud_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "☁️ النسخ السحابي التلقائي (كل 48 ساعة)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = cloudColor
+                            )
+                            val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { dateFmt.format(Date(it)) } ?: "لم يتم الرفع بعد"
+                            Text(
+                                text = "آخر نسخة سحابية: $lastAtTxt",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.text
+                            )
+                            if (onCloudBackupNow != null || onRestoreCloudBackup != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (onCloudBackupNow != null) {
+                                        OutlinedButton(
+                                            onClick = onCloudBackupNow,
+                                            enabled = !isBusy && !isCloudBackupRunning,
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        ) {
+                                            Text("نسخ سحابي الآن", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (onRestoreCloudBackup != null) {
+                                        OutlinedButton(
+                                            onClick = onRestoreCloudBackup,
+                                            enabled = !isBusy && !isCloudBackupRunning,
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                        ) {
+                                            Text("استعادة من السحابة", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

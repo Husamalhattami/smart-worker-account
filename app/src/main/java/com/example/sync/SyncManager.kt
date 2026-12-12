@@ -804,6 +804,57 @@ object SyncManager {
             }
         }
 
+        return completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleSignIn")
+    }
+
+    suspend fun completeGoogleIdTokenSignIn(
+        context: Context,
+        idToken: String,
+        rawNonce: String
+    ): AuthActionResult {
+        val account0 = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) {
+            return AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
+        }
+        if (idToken.isBlank()) {
+            return AuthActionResult.Error("تعذر الحصول على رمز التحقق من Google.")
+        }
+
+        val resolved = when (
+            val tokenRes = transport.signInWithGoogleIdToken(
+                context = context,
+                idToken = idToken.trim(),
+                rawNonce = rawNonce.trim()
+            )
+        ) {
+            is TransportCallResult.Success -> tokenRes.data
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleIdTokenSignIn HttpError ${tokenRes.code}: ${tokenRes.message}")
+                return AuthActionResult.Error(
+                    "تعذر تسجيل الدخول عبر Google (HTTP ${tokenRes.code}): ${friendlyAuthError(tokenRes.message)}"
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleIdTokenSignIn NetworkError: ${tokenRes.message}")
+                return AuthActionResult.Error("تعذر الاتصال بالخادم أثناء تسجيل الدخول عبر Google: ${tokenRes.message}")
+            }
+            TransportCallResult.NotConfigured -> {
+                return AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
+            }
+        }
+
+        return completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleIdTokenSignIn")
+    }
+
+    private suspend fun completeResolvedGoogleSignIn(
+        context: Context,
+        account0: LocalAccountEntity,
+        resolved: ResolvedOAuthSession,
+        sourceTag: String
+    ): AuthActionResult {
         val session = resolved.session
         val dao = db(context).syncDao()
         val resolvedEmail = session.email.trim().lowercase()
@@ -833,13 +884,13 @@ object SyncManager {
         var finalAcc = when (bootRes) {
             is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, session)
             is TransportCallResult.HttpError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during Google sign-in: code=${bootRes.code}, msg=${bootRes.message}")
+                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during $sourceTag: code=${bootRes.code}, msg=${bootRes.message}")
                 return AuthActionResult.Error(
                     "تم تسجيل الدخول عبر Google لكن تعذر ربط الحساب بالخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
                 )
             }
             is TransportCallResult.NetworkError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during Google sign-in: ${bootRes.message}")
+                Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during $sourceTag: ${bootRes.message}")
                 return AuthActionResult.Error("تعذر ربط حساب Google بالخادم: ${bootRes.message}")
             }
             TransportCallResult.NotConfigured -> {
@@ -860,7 +911,7 @@ object SyncManager {
             is CloudRecoveryOutcome.Success -> {
                 Log.d(
                     TAG_CLOUD_RECOVERY,
-                    "completeGoogleSignIn success: userId=${session.userId}, email=$resolvedEmail, workers=${recovery.summary.workersCount}, ops=${recovery.summary.operationsCount}"
+                    "$sourceTag success: userId=${session.userId}, email=$resolvedEmail, workers=${recovery.summary.workersCount}, ops=${recovery.summary.operationsCount}"
                 )
                 AuthActionResult.Success(
                     account = finalAcc,
@@ -870,7 +921,7 @@ object SyncManager {
                 )
             }
             is CloudRecoveryOutcome.Error -> {
-                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn recovery failed: ${recovery.message}")
+                Log.e(TAG_CLOUD_RECOVERY, "$sourceTag recovery failed: ${recovery.message}")
                 AuthActionResult.Error(recovery.message)
             }
         }
@@ -1149,6 +1200,63 @@ object SyncManager {
         if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
         val res = transport.adminReviewPayment(
             context, session, paymentId, decision, customDays, customExpiresAtMs, rejectionReason
+        )
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminSetWorkerSuspended(
+        context: Context,
+        workerAccountId: String,
+        suspend: Boolean,
+        reason: String = ""
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminSetWorkerSuspended(context, session, workerAccountId, suspend, reason)
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminUpdateUserTier(
+        context: Context,
+        userId: String,
+        accountTier: String,
+        maxWorkers: Int,
+        reason: String = ""
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminUpdateUserTier(context, session, userId, accountTier, maxWorkers, reason)
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminManagePlanExtended(
+        context: Context,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = "",
+        accountTier: String = AccountTier.INDIVIDUAL,
+        maxWorkers: Int = 1,
+        operationsLimit: Int? = null,
+        features: String = ""
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminManagePlanExtended(
+            context, session, id, code, name, description, billingPeriod,
+            price, currency, durationDays, discountPercent, isActive, currencyName, currencySymbol,
+            accountTier, maxWorkers, operationsLimit, features
         )
         if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
         return adminLoadDashboardSnapshot(context)
@@ -1815,7 +1923,11 @@ object SyncManager {
                         currencyName = meta.name,
                         currencySymbol = meta.symbol,
                         durationDays = it.durationDays,
-                        discountPercent = it.discountPercent
+                        discountPercent = it.discountPercent,
+                        accountTier = it.accountTier.ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = it.maxWorkers.coerceAtLeast(1),
+                        operationsLimit = it.operationsLimit,
+                        features = it.features
                     )
                 }
             )
@@ -1856,6 +1968,8 @@ object SyncManager {
             adminWhatsappNumber = normalizeWhatsappDigits(server.adminWhatsappNumber),
             transferInstructions = server.transferInstructions.ifBlank { DEFAULT_TRANSFER_INSTRUCTIONS },
             activePlanName = server.activePlanName,
+            accountTier = server.accountTier.ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+            maxWorkers = server.maxWorkers.coerceAtLeast(1),
             canWrite = server.canWrite,
             serverTimeOffsetMs = offset,
             isAuthenticatedUser = current.isAuthenticatedUser || !session.isAnonymous,
@@ -1866,6 +1980,12 @@ object SyncManager {
             accountLinked = true
         )
         dao.upsertAccount(updated)
+        com.example.backup.CloudBackupManager.syncFromServerStatus(
+            context = context,
+            serverLastBackupAtMs = server.lastBackupAtMs,
+            serverStatus = server.lastBackupStatus,
+            serverError = server.lastBackupError
+        )
         if (updated.localUserId.isNotBlank()) {
             DeviceIdentityProvider.persistLocalUserId(context, updated.localUserId)
         }
@@ -1891,7 +2011,11 @@ object SyncManager {
                         currencyName = meta.name,
                         currencySymbol = meta.symbol,
                         durationDays = it.durationDays,
-                        discountPercent = it.discountPercent
+                        discountPercent = it.discountPercent,
+                        accountTier = it.accountTier.ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = it.maxWorkers.coerceAtLeast(1),
+                        operationsLimit = it.operationsLimit,
+                        features = it.features
                     )
                 }
             )
@@ -2099,6 +2223,54 @@ object SyncManager {
         return effective == AccountStatus.TRIAL || effective == AccountStatus.ACTIVE || effective == AccountStatus.GRACE_PERIOD
     }
 
+    fun getMaxAllowedWorkers(account: LocalAccountEntity?): Int {
+        if (account == null) return 1
+        return if (account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            account.maxWorkers.coerceAtLeast(1)
+        } else {
+            1
+        }
+    }
+
+    fun canCreateAdditionalWorker(
+        context: Context,
+        account: LocalAccountEntity?,
+        existingWorkersCount: Int
+    ): Boolean {
+        if (account != null && !canPerformWriteOperation(context, account)) {
+            return false
+        }
+        return existingWorkersCount < getMaxAllowedWorkers(account)
+    }
+
+    fun isAdFreeAccount(context: Context, account: LocalAccountEntity?): Boolean {
+        if (account == null) return false
+        return evaluateEffectiveLocalAccess(context, account) == AccountStatus.ACTIVE
+    }
+
+    fun isExpiringSoon(
+        context: Context,
+        account: LocalAccountEntity?,
+        thresholdDays: Long = 3L
+    ): Boolean {
+        if (account == null) return false
+        val effective = evaluateEffectiveLocalAccess(context, account)
+        if (effective != AccountStatus.ACTIVE && effective != AccountStatus.TRIAL) return false
+        val daysLeft = remainingTrialOrAccessDays(context, account)
+        return daysLeft in 1L..thresholdDays
+    }
+
+    fun currentTransport(): SupabaseTransport = transport
+
+    suspend fun getAuthenticatedOnlineSession(context: Context): SupabaseSession? {
+        if (!transport.isConfigured()) return null
+        if (transport === SupabaseClient && !isInternetAvailable(context)) return null
+        val res = transport.ensureSession(context)
+        if (res !is TransportCallResult.Success) return null
+        val session = res.data
+        return if (session.isAnonymous || session.userId.isBlank()) null else session
+    }
+
     fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
         if (account == null) return DEFAULT_TRIAL_DAYS
         val now = currentVerifiedUtcMs(context, account)
@@ -2133,6 +2305,7 @@ object SyncManager {
             .put("stop_work_date", s.stopWorkDate ?: JSONObject.NULL)
             .put("is_work_paused", s.isWorkPaused)
             .put("is_spending_deducted_from_salary", s.isSpendingDeductedFromSalary)
+            .put("updated_at_ms", s.updatedAt)
             .toString()
     }
 
@@ -2149,6 +2322,7 @@ object SyncManager {
             .put("piece_quantity", t.pieceQuantity)
             .put("piece_unit_price", t.pieceUnitPrice)
             .put("is_deleted", isDeleted)
+            .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 
@@ -2162,6 +2336,7 @@ object SyncManager {
             .put("effective_start_date", h.effectiveStartDate)
             .put("note", h.note)
             .put("is_deleted", isDeleted)
+            .put("updated_at_ms", h.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 
@@ -2175,6 +2350,7 @@ object SyncManager {
             .put("reason", l.reason)
             .put("created_at", l.createdAt)
             .put("is_deleted", isDeleted)
+            .put("updated_at_ms", l.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 
@@ -2187,6 +2363,7 @@ object SyncManager {
             .put("unit_price", pt.unitPrice)
             .put("created_at", pt.createdAt)
             .put("is_deleted", isDeleted)
+            .put("updated_at_ms", pt.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 

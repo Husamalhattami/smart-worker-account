@@ -23,6 +23,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE isDeleted = 0 ORDER BY timestamp DESC")
     suspend fun getAllTransactionsDirect(): List<Transaction>
 
+    @Query("SELECT * FROM transactions ORDER BY timestamp DESC")
+    suspend fun getAllTransactionsIncludingDeletedDirect(): List<Transaction>
+
     @Query("SELECT * FROM transactions WHERE syncState != 'SYNCED'")
     suspend fun getUnsyncedTransactions(): List<Transaction>
 
@@ -80,6 +83,9 @@ interface SalaryHistoryDao {
     @Query("SELECT * FROM salary_histories WHERE isDeleted = 0 ORDER BY effectiveStartDate ASC")
     suspend fun getAllSalaryHistoriesDirect(): List<SalaryHistory>
 
+    @Query("SELECT * FROM salary_histories ORDER BY effectiveStartDate ASC")
+    suspend fun getAllSalaryHistoriesIncludingDeletedDirect(): List<SalaryHistory>
+
     @Query("SELECT * FROM salary_histories WHERE id = :id LIMIT 1")
     suspend fun getSalaryHistoryByIdDirect(id: Int): SalaryHistory?
 
@@ -106,6 +112,9 @@ interface LeaveDao {
 
     @Query("SELECT * FROM leave_records WHERE isDeleted = 0 ORDER BY startDate DESC")
     suspend fun getAllLeavesDirect(): List<LeaveRecord>
+
+    @Query("SELECT * FROM leave_records ORDER BY startDate DESC")
+    suspend fun getAllLeavesIncludingDeletedDirect(): List<LeaveRecord>
 
     @Query("SELECT * FROM leave_records WHERE id = :id LIMIT 1")
     suspend fun getLeaveByIdDirect(id: Int): LeaveRecord?
@@ -139,6 +148,9 @@ interface PieceTypeDao {
 
     @Query("SELECT * FROM piece_types WHERE isDeleted = 0 ORDER BY createdAt ASC")
     suspend fun getAllPieceTypesDirect(): List<PieceType>
+
+    @Query("SELECT * FROM piece_types ORDER BY createdAt ASC")
+    suspend fun getAllPieceTypesIncludingDeletedDirect(): List<PieceType>
 
     @Query("SELECT * FROM piece_types WHERE id = :id LIMIT 1")
     suspend fun getPieceTypeByIdDirect(id: Int): PieceType?

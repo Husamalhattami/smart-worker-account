@@ -560,7 +560,8 @@ class CloudRecoveryAndCurrencyTest {
                 SyncDatabase.MIGRATION_1_2,
                 SyncDatabase.MIGRATION_2_3,
                 SyncDatabase.MIGRATION_3_4,
-                SyncDatabase.MIGRATION_4_5
+                SyncDatabase.MIGRATION_4_5,
+                SyncDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()

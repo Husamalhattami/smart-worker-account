@@ -11,7 +11,10 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import com.example.data.AppDatabase
+import com.example.data.CurrencyItem
+import com.example.data.LeaveRecord
 import com.example.data.PieceType
+import com.example.data.SalaryHistory
 import com.example.data.SalaryRepository
 import com.example.data.SalarySettings
 import com.example.data.Transaction
@@ -21,6 +24,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -296,6 +300,40 @@ object BackupManager {
         }
     }
 
+    suspend fun exportCloudBackupZipBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> {
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return null to null
+        }
+        val fileName = getSuggestedFullBackupFileName()
+        val tempZip = File(context.cacheDir, "cloud_export_${System.currentTimeMillis()}.zip")
+        return try {
+            operationMutex.withLock {
+                val summary = buildFullBackupZipInternal(context, tempZip, fileName)
+                    ?: return@withLock null to null
+                val bytes = tempZip.readBytes()
+                if (bytes.isEmpty()) null to null else summary to bytes
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_EXPORT, "exportCloudBackupZipBytes failed: ${t.message}", t)
+            null to null
+        } finally {
+            tempZip.delete()
+            operationInProgress.set(false)
+        }
+    }
+
+    fun inspectBackupFromBytes(
+        context: Context,
+        bytes: ByteArray,
+        sourceName: String = "cloud_latest_backup.zip"
+    ): Pair<InspectedBackup?, String?> {
+        return inspectBackupFromStream(
+            context = context,
+            streamProvider = { ByteArrayInputStream(bytes) },
+            sourceName = sourceName
+        )
+    }
+
     private fun buildFullBackupZipInternal(
         context: Context,
         outputZipFile: File,
@@ -427,6 +465,12 @@ object BackupManager {
                 }
             }
 
+            val verifyErr = verifyGeneratedZipArchive(context, tempZipFile, workerEntries.size)
+            if (verifyErr != null) {
+                Log.e(TAG_BACKUP_EXPORT, "Post-export ZIP verification failed: $verifyErr")
+                return null
+            }
+
             if (outputZipFile.exists() && !outputZipFile.delete()) {
                 return null
             }
@@ -451,6 +495,45 @@ object BackupManager {
         } finally {
             tempZipFile.delete()
             stagingDir.deleteRecursively()
+        }
+    }
+
+    private fun verifyGeneratedZipArchive(
+        context: Context,
+        zipFile: File,
+        expectedWorkersCount: Int
+    ): String? {
+        if (!zipFile.exists() || zipFile.length() <= 0L) {
+            return "ملف النسخة الاحتياطية الناتج فارغ."
+        }
+        val checkDir = File(
+            context.cacheDir,
+            "zip_out_verify_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        )
+        return try {
+            val extracted = extractArchiveToDirectory(zipFile, checkDir)
+            val manifestFile = extracted[MANIFEST_FILE_NAME]
+                ?: return "ملف manifest.json مفقود في الأرشيف."
+            val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
+            val workers = manifest.optJSONArray("workers")
+                ?: return "قائمة العمال مفقودة في الأرشيف."
+            if (workers.length() != expectedWorkersCount) {
+                return "عدد العمال في الأرشيف غير مطابق ($expectedWorkersCount)."
+            }
+            for (i in 0 until workers.length()) {
+                val entry = workers.optJSONObject(i)?.optString("dbEntryName", "").orEmpty()
+                val dbFile = extracted[entry]
+                    ?: return "ملف قاعدة بيانات العامل مفقود: $entry"
+                val (valid, err) = AppDatabase.verifySqliteFileIntegrity(dbFile)
+                if (!valid) {
+                    return err ?: "فشل التحقق من سلامة SQLite للملف $entry"
+                }
+            }
+            null
+        } catch (t: Throwable) {
+            t.localizedMessage ?: "تعذر التحقق من سلامة ملف ZIP"
+        } finally {
+            checkDir.deleteRecursively()
         }
     }
 
@@ -825,11 +908,109 @@ object BackupManager {
         }
     }
 
+    private data class LiveWorkerSnapshot(
+        val settings: SalarySettings?,
+        val transactions: List<Transaction>,
+        val salaryHistories: List<SalaryHistory>,
+        val leaves: List<LeaveRecord>,
+        val pieceTypes: List<PieceType>,
+        val currencies: List<CurrencyItem>
+    )
+
+    private suspend fun captureLiveWorkerSnapshot(
+        context: Context,
+        workerName: String
+    ): LiveWorkerSnapshot? {
+        val dbName = AppDatabase.getDatabaseNameForUser(workerName)
+        if (!context.getDatabasePath(dbName).exists()) return null
+        return try {
+            val db = AppDatabase.getDatabaseForUser(context, workerName)
+            LiveWorkerSnapshot(
+                settings = db.salaryDao().getSalarySettingsDirect(),
+                transactions = db.transactionDao().getAllTransactionsIncludingDeletedDirect(),
+                salaryHistories = db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect(),
+                leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect(),
+                pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect(),
+                currencies = db.currencyDao().getAllCurrenciesDirect()
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG_BACKUP_RESTORE, "captureLiveWorkerSnapshot skipped for '$workerName': ${t.message}")
+            null
+        }
+    }
+
+    private suspend fun mergeLiveSnapshotIntoRestoredDb(
+        roomDb: AppDatabase,
+        live: LiveWorkerSnapshot?,
+        backupCreatedAtMs: Long
+    ) {
+        if (live == null) return
+
+        val restoredSettings = roomDb.salaryDao().getSalarySettingsDirect()
+        if (live.settings != null && (restoredSettings == null || live.settings.updatedAt > restoredSettings.updatedAt)) {
+            roomDb.salaryDao().insertOrUpdateSalarySettings(live.settings)
+        }
+
+        val existingCurIds = roomDb.currencyDao().getAllCurrenciesDirect().map { it.id }.toSet()
+        live.currencies.filter { !existingCurIds.contains(it.id) }.forEach { cur ->
+            roomDb.currencyDao().insertCurrency(cur)
+        }
+
+        val txDao = roomDb.transactionDao()
+        live.transactions.forEach { liveTx ->
+            val restoredTx = txDao.getTransactionByClientUuid(liveTx.clientUuid)
+            val shouldKeepLive = when {
+                restoredTx != null -> liveTx.updatedAt > restoredTx.updatedAt || (liveTx.isDeleted && liveTx.updatedAt >= restoredTx.updatedAt)
+                else -> liveTx.isDeleted || backupCreatedAtMs <= 0L || liveTx.updatedAt > backupCreatedAtMs
+            }
+            if (shouldKeepLive) {
+                txDao.insertTransaction(liveTx.copy(id = restoredTx?.id ?: 0))
+            }
+        }
+
+        val shDao = roomDb.salaryHistoryDao()
+        live.salaryHistories.forEach { liveSh ->
+            val restoredSh = shDao.getSalaryHistoryByClientUuid(liveSh.clientUuid)
+            val shouldKeepLive = when {
+                restoredSh != null -> liveSh.updatedAt > restoredSh.updatedAt || (liveSh.isDeleted && liveSh.updatedAt >= restoredSh.updatedAt)
+                else -> liveSh.isDeleted || backupCreatedAtMs <= 0L || liveSh.updatedAt > backupCreatedAtMs
+            }
+            if (shouldKeepLive) {
+                shDao.insertSalaryHistory(liveSh.copy(id = restoredSh?.id ?: 0))
+            }
+        }
+
+        val lvDao = roomDb.leaveDao()
+        live.leaves.forEach { liveLv ->
+            val restoredLv = lvDao.getLeaveByClientUuid(liveLv.clientUuid)
+            val shouldKeepLive = when {
+                restoredLv != null -> liveLv.updatedAt > restoredLv.updatedAt || (liveLv.isDeleted && liveLv.updatedAt >= restoredLv.updatedAt)
+                else -> liveLv.isDeleted || backupCreatedAtMs <= 0L || liveLv.updatedAt > backupCreatedAtMs
+            }
+            if (shouldKeepLive) {
+                lvDao.insertLeave(liveLv.copy(id = restoredLv?.id ?: 0))
+            }
+        }
+
+        val ptDao = roomDb.pieceTypeDao()
+        live.pieceTypes.forEach { livePt ->
+            val restoredPt = ptDao.getPieceTypeByClientUuid(livePt.clientUuid)
+            val shouldKeepLive = when {
+                restoredPt != null -> livePt.updatedAt > restoredPt.updatedAt || (livePt.isDeleted && livePt.updatedAt >= restoredPt.updatedAt)
+                else -> livePt.isDeleted || backupCreatedAtMs <= 0L || livePt.updatedAt > backupCreatedAtMs
+            }
+            if (shouldKeepLive) {
+                ptDao.insertPieceType(livePt.copy(id = restoredPt?.id ?: 0))
+            }
+        }
+    }
+
     suspend fun executeRestore(
         context: Context,
         inspected: InspectedBackup,
         selectedWorkers: Set<String>? = null,
-        fallbackActiveUser: String? = null
+        fallbackActiveUser: String? = null,
+        mergeWithExisting: Boolean = true
     ): RestoreOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
             Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected: concurrent restore/backup already running")
@@ -853,6 +1034,43 @@ object BackupManager {
                 prefs.all.forEach { (k, v) ->
                     if (k.startsWith("deleted_spending_dates_") && v is Set<*>) {
                         prevDeletedDates[k] = v.filterIsInstance<String>().toSet()
+                    }
+                }
+
+                // Capture live LWW snapshots before closing DBs if mergeWithExisting is enabled
+                val liveSnapshotsByWorkerLower = linkedMapOf<String, LiveWorkerSnapshot>()
+                if (mergeWithExisting) {
+                    when (inspected) {
+                        is InspectedBackup.SingleSqliteBackup -> {
+                            val wName = inspected.detectedWorkerName?.trim()?.takeIf { it.isNotBlank() }
+                                ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
+                                ?: "حساب_افتراضي"
+                            captureLiveWorkerSnapshot(context, wName)?.let {
+                                liveSnapshotsByWorkerLower[wName.lowercase(Locale.US)] = it
+                            }
+                        }
+                        is InspectedBackup.MultiWorkerZipBackup -> {
+                            val targets = if (selectedWorkers.isNullOrEmpty()) {
+                                inspected.workers
+                            } else {
+                                inspected.workers.filter { w ->
+                                    selectedWorkers.any { sel -> sel.equals(w.workerName, ignoreCase = true) }
+                                }
+                            }
+                            targets.forEach { w ->
+                                captureLiveWorkerSnapshot(context, w.workerName)?.let {
+                                    liveSnapshotsByWorkerLower[w.workerName.lowercase(Locale.US)] = it
+                                }
+                            }
+                        }
+                        is InspectedBackup.LegacyJsonBackup -> {
+                            val wName = inspected.detectedWorkerName.trim().takeIf { it.isNotBlank() }
+                                ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
+                                ?: "حساب_افتراضي"
+                            captureLiveWorkerSnapshot(context, wName)?.let {
+                                liveSnapshotsByWorkerLower[wName.lowercase(Locale.US)] = it
+                            }
+                        }
                     }
                 }
 
@@ -949,6 +1167,13 @@ object BackupManager {
 
                             // Open via Room cleanly (runs ALL_MIGRATIONS) and verify employeeName & readability
                             val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
+                            if (mergeWithExisting) {
+                                mergeLiveSnapshotIntoRestoredDb(
+                                    roomDb = roomDb,
+                                    live = liveSnapshotsByWorkerLower[targetWorkerName.lowercase(Locale.US)],
+                                    backupCreatedAtMs = inspected.tempFile.lastModified()
+                                )
+                            }
                             val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
                             if (loadedSettings == null) {
                                 roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetWorkerName))
@@ -1030,6 +1255,13 @@ object BackupManager {
 
                                 // Open via Room cleanly to run migrations & verify data integrity
                                 val roomDb = AppDatabase.getDatabaseForUser(context, worker.workerName)
+                                if (mergeWithExisting) {
+                                    mergeLiveSnapshotIntoRestoredDb(
+                                        roomDb = roomDb,
+                                        live = liveSnapshotsByWorkerLower[worker.workerName.lowercase(Locale.US)],
+                                        backupCreatedAtMs = inspected.createdAtMs
+                                    )
+                                }
                                 val loadedSettings = roomDb.salaryDao().getSalarySettingsDirect()
                                 if (loadedSettings == null) {
                                     roomDb.salaryDao().insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = worker.workerName))
@@ -1200,6 +1432,14 @@ object BackupManager {
                             }
 
                             testAfterCopyBeforeVerifyHook?.invoke()
+
+                            if (mergeWithExisting) {
+                                mergeLiveSnapshotIntoRestoredDb(
+                                    roomDb = roomDb,
+                                    live = liveSnapshotsByWorkerLower[targetWorkerName.lowercase(Locale.US)],
+                                    backupCreatedAtMs = inspected.tempFile.lastModified()
+                                )
+                            }
 
                             val mergedByLower = linkedMapOf<String, String>()
                             prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }

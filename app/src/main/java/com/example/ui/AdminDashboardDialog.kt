@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -76,6 +77,8 @@ internal fun translateActionType(actionType: String): String = when (actionType.
     "REVIEW_PAYMENT" -> "مراجعة طلب دفع"
     "MANAGE_PLAN", "CREATE_PLAN", "UPDATE_PLAN" -> "إدارة باقة اشتراك"
     "UPDATE_TRIAL_CONFIG" -> "تحديث إعدادات التجربة والدفع"
+    "SET_WORKER_SUSPENDED" -> "تحديث حالة إيقاف عامل"
+    "UPDATE_USER_TIER" -> "تحديث فئة الحساب وحد العمال"
     else -> actionType
 }
 
@@ -140,6 +143,27 @@ fun AdminDashboardDialog(
     ) -> Unit,
     onLoadMorePayments: () -> Unit = {},
     onLoadMoreActions: () -> Unit = {},
+    onSetWorkerSuspended: (workerAccountId: String, suspend: Boolean, reason: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onUpdateUserTier: (userId: String, accountTier: String, maxWorkers: Int, reason: String, onSuccess: () -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onManagePlanExtended: ((
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String,
+        accountTier: String,
+        maxWorkers: Int,
+        operationsLimit: Int?,
+        features: String,
+        onSuccess: () -> Unit
+    ) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     BackHandler { onDismiss() }
@@ -164,83 +188,89 @@ fun AdminDashboardDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f)
-                .widthIn(max = 760.dp)
-                .testTag("admin_dashboard_dialog"),
-            shape = RoundedCornerShape(24.dp),
-            color = LocalAppColors.current.surface,
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
-        ) {
-            Column(
+        BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val isCompactHeight = maxHeight < 520.dp
+            val pad = if (isCompactHeight) 8.dp else 16.dp
+            val gap = if (isCompactHeight) 4.dp else 10.dp
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth(if (isCompactHeight) 0.98f else 0.96f)
+                    .fillMaxHeight(if (isCompactHeight) 0.97f else 0.92f)
+                    .widthIn(max = 760.dp)
+                    .testTag("admin_dashboard_dialog"),
+                shape = RoundedCornerShape(24.dp),
+                color = LocalAppColors.current.surface,
+                border = BorderStroke(1.dp, LocalAppColors.current.border)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(pad),
+                    verticalArrangement = Arrangement.spacedBy(gap)
                 ) {
+                    // Header
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(EmeraldGreen.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AdminPanelSettings,
-                                contentDescription = "إدارة النظام",
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "إدارة النظام",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
-                            )
-                            Text(
-                                text = if (isOnline) "متصل بالخادم المركزي • التحكم بالصلاحيات والاشتراكات" else "لا يوجد اتصال بالإنترنت",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isOnline) EmeraldGreen else CrimsonRed
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onRefresh,
-                            enabled = !isLoading,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("admin_refresh_button")
-                        ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = EarnedBlue)
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isCompactHeight) 32.dp else 44.dp)
+                                    .background(EmeraldGreen.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = "إدارة النظام",
+                                    tint = EmeraldGreen,
+                                    modifier = Modifier.size(if (isCompactHeight) 20.dp else 26.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "إدارة النظام",
+                                    style = if (isCompactHeight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = if (isOnline) "متصل بالخادم المركزي • التحكم بالصلاحيات والاشتراكات" else "لا يوجد اتصال بالإنترنت",
+                                    style = if (isCompactHeight) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (isOnline) EmeraldGreen else CrimsonRed
+                                )
                             }
                         }
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("admin_close_button")
-                        ) {
-                            Text("إغلاق", color = LocalAppColors.current.textSub)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRefresh,
+                                enabled = !isLoading,
+                                modifier = Modifier
+                                    .size(if (isCompactHeight) 40.dp else 48.dp)
+                                    .testTag("admin_refresh_button")
+                            ) {
+                                if (isLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = EarnedBlue)
+                                }
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("admin_close_button")
+                            ) {
+                                Text("إغلاق", color = LocalAppColors.current.textSub)
+                            }
                         }
                     }
-                }
 
                 if (!isAuthorizedAdmin) {
                     Surface(
@@ -284,13 +314,13 @@ fun AdminDashboardDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 4.dp else 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
@@ -301,6 +331,8 @@ fun AdminDashboardDialog(
                                 Text(
                                     text = errorMessage ?: "عمليات إدارة النظام تتطلب اتصالاً نشطاً بالإنترنت.",
                                     style = MaterialTheme.typography.bodySmall,
+                                    maxLines = if (isCompactHeight) 1 else 3,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = LocalAppColors.current.text
                                 )
                             }
@@ -314,15 +346,57 @@ fun AdminDashboardDialog(
                     }
                 }
 
-                // Stats Bar
-                snapshot?.let { snap ->
-                    AdminStatsStrip(snap)
-                }
-
-                // Navigation Tabs
+                // Pending Payments Count & Urgent Alert Banner
                 val pendingPayCount = snapshot?.payments?.count {
                     it.status == PaymentStatus.PENDING_REVIEW || it.status == PaymentStatus.PENDING
                 } ?: 0
+
+                if (pendingPayCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AmberOrange.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.55f)),
+                        onClick = { selectedTab = AdminTab.PAYMENTS },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_pending_alert_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = AmberOrange, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "يوجد $pendingPayCount طلب اشتراك بانتظار مراجعتك",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                            }
+                            Text(
+                                text = "مراجعة الآن",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberOrange
+                            )
+                        }
+                    }
+                }
+
+                // Stats Bar (includes admin_collection_card as first card so it stays composed without shrinking vertical list space)
+                snapshot?.let { snap ->
+                    AdminStatsStrip(snap, compact = isCompactHeight)
+                }
+
+                // Navigation Tabs
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -350,7 +424,11 @@ fun AdminDashboardDialog(
                 }
 
                 // Content Body
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                     if (snapshot == null && isLoading) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
@@ -399,7 +477,12 @@ fun AdminDashboardDialog(
                                 }
                             )
                             AdminTab.WORKER_ACCOUNTS -> AdminWorkerAccountsTab(
-                                workerAccounts = snapshot.workerAccounts
+                                workerAccounts = snapshot.workerAccounts,
+                                isBusy = isLoading,
+                                isOnline = isOnline,
+                                onSetWorkerSuspended = { workerAccountId, suspend, reason ->
+                                    onSetWorkerSuspended(workerAccountId, suspend, reason) {}
+                                }
                             )
                             AdminTab.PAYMENTS -> AdminPaymentsTab(
                                 payments = snapshot.payments,
@@ -415,20 +498,41 @@ fun AdminDashboardDialog(
                                 onAddPlan = { showNewPlanModal = true },
                                 onEditPlan = { editingPlan = it },
                                 onTogglePlanActive = { plan, nextActive ->
-                                    onManagePlan(
-                                        plan.id,
-                                        plan.code,
-                                        plan.name,
-                                        plan.description,
-                                        plan.billingPeriod,
-                                        plan.price,
-                                        plan.currency,
-                                        plan.durationDays,
-                                        plan.discountPercent,
-                                        nextActive,
-                                        plan.currencyName,
-                                        plan.currencySymbol
-                                    ) {}
+                                    if (onManagePlanExtended != null) {
+                                        onManagePlanExtended(
+                                            plan.id,
+                                            plan.code,
+                                            plan.name,
+                                            plan.description,
+                                            plan.billingPeriod,
+                                            plan.price,
+                                            plan.currency,
+                                            plan.durationDays,
+                                            plan.discountPercent,
+                                            nextActive,
+                                            plan.currencyName,
+                                            plan.currencySymbol,
+                                            plan.accountTier,
+                                            plan.maxWorkers,
+                                            plan.operationsLimit,
+                                            plan.features
+                                        ) {}
+                                    } else {
+                                        onManagePlan(
+                                            plan.id,
+                                            plan.code,
+                                            plan.name,
+                                            plan.description,
+                                            plan.billingPeriod,
+                                            plan.price,
+                                            plan.currency,
+                                            plan.durationDays,
+                                            plan.discountPercent,
+                                            nextActive,
+                                            plan.currencyName,
+                                            plan.currencySymbol
+                                        ) {}
+                                    }
                                 }
                             )
                             AdminTab.TRIAL -> AdminTrialConfigTab(
@@ -451,6 +555,7 @@ fun AdminDashboardDialog(
                     }
                 }
             }
+            }
         }
     }
 
@@ -470,6 +575,11 @@ fun AdminDashboardDialog(
                     editingUser = null
                 }
             },
+            onUpdateUserTier = { uid, tier, maxW, rsn ->
+                onUpdateUserTier(uid, tier, maxW, rsn) {
+                    editingUser = null
+                }
+            },
             onDismiss = { editingUser = null }
         )
     }
@@ -485,6 +595,14 @@ fun AdminDashboardDialog(
                     editingPlan = null
                 }
             },
+            onSavePlanExtended = if (onManagePlanExtended != null) {
+                { id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats ->
+                    onManagePlanExtended(id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats) {
+                        showNewPlanModal = false
+                        editingPlan = null
+                    }
+                }
+            } else null,
             onDismiss = {
                 showNewPlanModal = false
                 editingPlan = null
@@ -508,7 +626,7 @@ fun AdminDashboardDialog(
 }
 
 @Composable
-private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
+private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot, compact: Boolean = false) {
     val users = snapshot.users
     val activeCount = users.count { it.accountStatus == AccountStatus.ACTIVE }
     val trialCount = users.count { it.accountStatus == AccountStatus.TRIAL }
@@ -542,14 +660,35 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
         Triple("مشترك نشط", "$activeCount", EmeraldGreen),
         Triple("فترة مجانية", "$trialCount", EarnedBlue),
         Triple("بانتظار المراجعة", "$pendingRev", AmberOrange),
-        Triple("موقوف/محظور/منتهي", "$restrictedCount", CrimsonRed),
-        Triple("إجمالي التحصيل", revenueSummaryText, EmeraldGreen)
+        Triple("موقوف/محظور/منتهي", "$restrictedCount", CrimsonRed)
     )
 
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.testTag("admin_stats_strip")
     ) {
+        item(key = "collection_summary") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = EmeraldGreen.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("admin_collection_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldGreen)
+                    Text("الحسابات/المدفوعات المعتمدة: ${snapshot.approvedPaymentsCount}", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.text)
+                    Text(
+                        revenueSummaryText,
+                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldGreen
+                    )
+                }
+            }
+        }
         items(cards) { (title, value, color) ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -557,14 +696,34 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot) {
                 border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
-                    Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = color)
+                    Text(
+                        value,
+                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = color
+                    )
                 }
             }
         }
+    }
+}
+
+private fun userPriorityRank(user: AdminUserDto, nowMs: Long): Int {
+    val soonMs = 3L * 86_400_000L
+    val isExpiringSoon = (user.accountStatus == AccountStatus.ACTIVE || user.accountStatus == AccountStatus.TRIAL) &&
+        user.accessUntilMs != null && user.accessUntilMs > nowMs && (user.accessUntilMs - nowMs) <= soonMs
+    return when {
+        user.accountStatus == AccountStatus.PENDING_PAYMENT -> 0
+        isExpiringSoon -> 1
+        user.accountStatus == AccountStatus.EXPIRED -> 2
+        user.accountStatus == AccountStatus.GRACE_PERIOD -> 3
+        user.accountStatus == AccountStatus.SUSPENDED || user.accountStatus == AccountStatus.BLOCKED -> 4
+        user.accountStatus == AccountStatus.ACTIVE -> 5
+        else -> 6
     }
 }
 
@@ -580,46 +739,38 @@ private fun AdminUsersTab(
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     var query by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("ALL") }
+    val nowMs = remember { System.currentTimeMillis() }
 
     val filtered = remember(users, query, filterStatus) {
         val q = query.trim().lowercase()
         users.filter { u ->
-            if (filterStatus != "ALL" && u.accountStatus != filterStatus) return@filter false
+            if (filterStatus == "EXPIRING_SOON") {
+                val until = u.accessUntilMs ?: return@filter false
+                if (until <= nowMs || (until - nowMs) > 3L * 86_400_000L) return@filter false
+            } else if (filterStatus != "ALL" && u.accountStatus != filterStatus) {
+                return@filter false
+            }
             if (q.isBlank()) return@filter true
             u.displayName.lowercase().contains(q) ||
                 u.email.lowercase().contains(q) ||
                 u.phone.lowercase().contains(q) ||
                 u.localUserId.lowercase().contains(q)
-        }
+        }.sortedWith(compareBy<AdminUserDto> { userPriorityRank(it, nowMs) }.thenByDescending { it.lastSyncAtMs ?: it.createdAtMs ?: 0L })
     }
 
     val statusFilters = listOf(
         "ALL" to "الكل",
-        AccountStatus.ACTIVE to "نشط",
-        AccountStatus.TRIAL to "تجريبي",
-        AccountStatus.GRACE_PERIOD to "سماح",
+        AccountStatus.PENDING_PAYMENT to "قيد المراجعة",
+        "EXPIRING_SOON" to "قارب الانتهاء",
         AccountStatus.EXPIRED to "منتهي",
         AccountStatus.SUSPENDED to "موقوف",
-        AccountStatus.BLOCKED to "محظور"
+        AccountStatus.BLOCKED to "محظور",
+        AccountStatus.ACTIVE to "نشط",
+        AccountStatus.TRIAL to "تجريبي",
+        AccountStatus.GRACE_PERIOD to "سماح"
     )
 
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = EarnedBlue.copy(alpha = 0.08f),
-            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.25f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_users_profiles_notice")
-        ) {
-            Text(
-                text = "مستخدمو التطبيق المستقلون (profiles): أصحاب الحسابات والاشتراكات المستقلة. حسابات العمال التابعة لهم معروضة في تبويب «حسابات العمال داخل المستخدمين» ولا يُنشأ لهم مستخدمون مستقلون تلقائياً.",
-                style = MaterialTheme.typography.bodySmall,
-                color = LocalAppColors.current.textSub,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-        }
-
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -647,7 +798,9 @@ private fun AdminUsersTab(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("admin_users_list"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { user ->
@@ -714,6 +867,48 @@ private fun AdminUsersTab(
                                     text = "حتى: ${user.accessUntilMs?.let { dayFmt.format(Date(it)) } ?: "—"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.textSub
+                                )
+                            }
+
+                            val isEnt = user.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)
+                            val tierLabel = if (isEnt) "مؤسسة (${user.maxWorkers} عمال)" else "فردي (عامل واحد)"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = (if (isEnt) EarnedBlue else EmeraldGreen).copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = tierLabel,
+                                        color = if (isEnt) EarnedBlue else EmeraldGreen,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = LocalAppColors.current.surface
+                                ) {
+                                    Text(
+                                        text = "العمال: ${user.workersCount}/${user.maxWorkers}",
+                                        color = LocalAppColors.current.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            if (user.lastBackupAtMs != null || user.lastBackupStatus.isNotBlank()) {
+                                val backupDate = user.lastBackupAtMs?.let { dayFmt.format(Date(it)) } ?: "—"
+                                Text(
+                                    text = "النسخ السحابي: ${user.lastBackupStatus.ifBlank { "مكتمل" }} ($backupDate)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textMuted
                                 )
                             }
 
@@ -785,6 +980,23 @@ private fun AdminUsersTab(
                                 }
                             }
                         }
+                    }
+                }
+                item(key = "admin_users_profiles_notice") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EarnedBlue.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_users_profiles_notice")
+                    ) {
+                        Text(
+                            text = "مستخدمو التطبيق المستقلون (profiles): أصحاب الحسابات والاشتراكات المستقلة. حسابات العمال التابعة لهم معروضة في تبويب «حسابات العمال داخل المستخدمين» ولا يُنشأ لهم مستخدمون مستقلون تلقائياً.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
             }

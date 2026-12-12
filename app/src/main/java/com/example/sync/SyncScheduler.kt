@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 object SyncScheduler {
     private const val PERIODIC_NAME = "smart_worker_periodic_sync"
     private const val ONCE_NAME = "smart_worker_one_time_sync"
+    const val PERIODIC_CLOUD_BACKUP_NAME = "smart_worker_periodic_cloud_backup_48h"
 
     fun scheduleOneTimeSync(context: Context) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>()
@@ -33,6 +34,18 @@ object SyncScheduler {
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             PERIODIC_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    fun schedulePeriodicCloudBackup(context: Context) {
+        val request = PeriodicWorkRequestBuilder<CloudBackupWorker>(48, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            PERIODIC_CLOUD_BACKUP_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )

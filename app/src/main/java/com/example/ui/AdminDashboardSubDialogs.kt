@@ -22,6 +22,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import com.example.sync.AccountStatus
+import com.example.sync.AccountTier
 import com.example.sync.AdminPaymentDto
 import com.example.sync.AdminPlanDto
 import com.example.sync.AdminUserDto
@@ -55,12 +56,22 @@ internal fun AdminUserManageModal(
         customDays: Int?,
         reason: String
     ) -> Unit,
+    onUpdateUserTier: ((
+        userId: String,
+        accountTier: String,
+        maxWorkers: Int,
+        reason: String
+    ) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
     val oneDayMs = 86_400_000L
 
     var selectedStatus by remember(user.id) { mutableStateOf(user.rawStatus.ifBlank { user.accountStatus }) }
+    var selectedTier by remember(user.id) {
+        mutableStateOf(if (user.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) AccountTier.ENTERPRISE else AccountTier.INDIVIDUAL)
+    }
+    var maxWorkersText by remember(user.id) { mutableStateOf(user.maxWorkers.coerceAtLeast(1).toString()) }
     var daysFromNowText by remember(user.id) {
         val remDays = user.accessUntilMs?.let { ((it - System.currentTimeMillis()) / oneDayMs).coerceAtLeast(0L) } ?: 30L
         mutableStateOf(remDays.toString())
@@ -291,6 +302,77 @@ internal fun AdminUserManageModal(
                         Text("حفظ التغييرات", fontWeight = FontWeight.Bold)
                     }
                 }
+
+                if (onUpdateUserTier != null) {
+                    HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.4f))
+                    Text(
+                        text = "نوع الحساب والحد الأقصى للعمال",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = EarnedBlue
+                    )
+                    Text(
+                        text = "العمال المسجلون حالياً: ${user.workersCount} من ${user.maxWorkers}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.textSub
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedTier == AccountTier.INDIVIDUAL,
+                            onClick = {
+                                selectedTier = AccountTier.INDIVIDUAL
+                                maxWorkersText = "1"
+                            },
+                            label = { Text("فردي (عامل واحد)") },
+                            modifier = Modifier.weight(1f).testTag("admin_user_tier_individual")
+                        )
+                        FilterChip(
+                            selected = selectedTier == AccountTier.ENTERPRISE,
+                            onClick = {
+                                selectedTier = AccountTier.ENTERPRISE
+                                if ((maxWorkersText.toIntOrNull() ?: 1) <= 1) {
+                                    maxWorkersText = "5"
+                                }
+                            },
+                            label = { Text("مؤسسة (متعدد)") },
+                            modifier = Modifier.weight(1f).testTag("admin_user_tier_enterprise")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = maxWorkersText,
+                        onValueChange = { maxWorkersText = it.filter { ch -> ch.isDigit() } },
+                        enabled = selectedTier == AccountTier.ENTERPRISE,
+                        label = { Text("الحد الأقصى للعمال") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_user_max_workers_input")
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val resolvedMax = if (selectedTier == AccountTier.ENTERPRISE) {
+                                (maxWorkersText.toIntOrNull() ?: 5).coerceAtLeast(1)
+                            } else {
+                                1
+                            }
+                            onUpdateUserTier(
+                                user.id,
+                                selectedTier,
+                                resolvedMax,
+                                reason.trim().ifBlank { "تحديث نوع الحساب من لوحة الإدارة" }
+                            )
+                        },
+                        enabled = !isBusy && isOnline,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_save_user_tier_button")
+                    ) {
+                        Text("تحديث نوع الحساب وحد العمال", fontWeight = FontWeight.Bold, color = EarnedBlue)
+                    }
+                }
             }
         }
     }
@@ -315,6 +397,24 @@ internal fun AdminPlanEditorModal(
         currencyName: String,
         currencySymbol: String
     ) -> Unit,
+    onSavePlanExtended: ((
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String,
+        accountTier: String,
+        maxWorkers: Int,
+        operationsLimit: Int?,
+        features: String
+    ) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var code by remember(existingPlan?.id) { mutableStateOf(existingPlan?.code.orEmpty()) }
@@ -337,6 +437,16 @@ internal fun AdminPlanEditorModal(
     }
     var durationDaysText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.durationDays?.toString() ?: "30") }
     var discountText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.discountPercent?.toString() ?: "0") }
+    var accountTier by remember(existingPlan?.id) {
+        mutableStateOf(if (existingPlan?.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) AccountTier.ENTERPRISE else AccountTier.INDIVIDUAL)
+    }
+    var maxWorkersText by remember(existingPlan?.id) {
+        mutableStateOf((existingPlan?.maxWorkers ?: 1).coerceAtLeast(1).toString())
+    }
+    var operationsLimitText by remember(existingPlan?.id) {
+        mutableStateOf(existingPlan?.operationsLimit?.toString().orEmpty())
+    }
+    var featuresText by remember(existingPlan?.id) { mutableStateOf(existingPlan?.features.orEmpty()) }
     var isActive by remember(existingPlan?.id) { mutableStateOf(existingPlan?.isActive ?: true) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
@@ -502,6 +612,65 @@ internal fun AdminPlanEditorModal(
                     )
                 }
 
+                Text("الفئة وحدود الباقة", style = MaterialTheme.typography.labelLarge, color = LocalAppColors.current.text)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = accountTier == AccountTier.INDIVIDUAL,
+                        onClick = {
+                            accountTier = AccountTier.INDIVIDUAL
+                            maxWorkersText = "1"
+                        },
+                        label = { Text("فردي (عامل واحد)") },
+                        modifier = Modifier.weight(1f).testTag("admin_plan_tier_individual")
+                    )
+                    FilterChip(
+                        selected = accountTier == AccountTier.ENTERPRISE,
+                        onClick = {
+                            accountTier = AccountTier.ENTERPRISE
+                            if ((maxWorkersText.toIntOrNull() ?: 1) <= 1) {
+                                maxWorkersText = "10"
+                            }
+                        },
+                        label = { Text("مؤسسة (متعدد)") },
+                        modifier = Modifier.weight(1f).testTag("admin_plan_tier_enterprise")
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = maxWorkersText,
+                        onValueChange = { maxWorkersText = it.filter { ch -> ch.isDigit() } },
+                        enabled = accountTier == AccountTier.ENTERPRISE,
+                        label = { Text("عدد العمال المسموح") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("admin_plan_max_workers_input")
+                    )
+                    OutlinedTextField(
+                        value = operationsLimitText,
+                        onValueChange = { operationsLimitText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("حد العمليات (فارغ=مفتوح)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("admin_plan_ops_limit_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = featuresText,
+                    onValueChange = { featuresText = it },
+                    label = { Text("مميزات الباقة (تفصل بفاصلة أو سطر)") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_plan_features_input")
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -532,6 +701,12 @@ internal fun AdminPlanEditorModal(
                         val daysVal = durationDaysText.trim().toIntOrNull()
                         val discountVal = discountText.trim().toDoubleOrNull() ?: 0.0
                         val normalizedCurr = currency.trim().uppercase(Locale.US)
+                        val resolvedMaxWorkers = if (accountTier == AccountTier.ENTERPRISE) {
+                            (maxWorkersText.trim().toIntOrNull() ?: 10).coerceAtLeast(1)
+                        } else {
+                            1
+                        }
+                        val resolvedOpsLimit = operationsLimitText.trim().takeIf { it.isNotBlank() }?.toIntOrNull()
                         when {
                             cleanCode.isBlank() || cleanName.isBlank() -> {
                                 validationError = "يرجى إدخال الكود واسم الباقة"
@@ -551,20 +726,41 @@ internal fun AdminPlanEditorModal(
                             else -> {
                                 validationError = null
                                 val resolvedMeta = MoneyUtils.getCurrencyMetadata(normalizedCurr, currencyName, currencySymbol)
-                                onSavePlan(
-                                    existingPlan?.id,
-                                    cleanCode,
-                                    cleanName,
-                                    description.trim(),
-                                    billingPeriod,
-                                    MoneyUtils.roundMoney2(priceVal),
-                                    normalizedCurr,
-                                    daysVal,
-                                    MoneyUtils.roundMoney2(discountVal),
-                                    isActive,
-                                    resolvedMeta.name,
-                                    resolvedMeta.symbol
-                                )
+                                if (onSavePlanExtended != null) {
+                                    onSavePlanExtended(
+                                        existingPlan?.id,
+                                        cleanCode,
+                                        cleanName,
+                                        description.trim(),
+                                        billingPeriod,
+                                        MoneyUtils.roundMoney2(priceVal),
+                                        normalizedCurr,
+                                        daysVal,
+                                        MoneyUtils.roundMoney2(discountVal),
+                                        isActive,
+                                        resolvedMeta.name,
+                                        resolvedMeta.symbol,
+                                        accountTier,
+                                        resolvedMaxWorkers,
+                                        resolvedOpsLimit,
+                                        featuresText.trim()
+                                    )
+                                } else {
+                                    onSavePlan(
+                                        existingPlan?.id,
+                                        cleanCode,
+                                        cleanName,
+                                        description.trim(),
+                                        billingPeriod,
+                                        MoneyUtils.roundMoney2(priceVal),
+                                        normalizedCurr,
+                                        daysVal,
+                                        MoneyUtils.roundMoney2(discountVal),
+                                        isActive,
+                                        resolvedMeta.name,
+                                        resolvedMeta.symbol
+                                    )
+                                }
                             }
                         }
                     },

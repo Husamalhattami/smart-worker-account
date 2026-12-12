@@ -26,7 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.CloudUpload
 import com.example.sync.AccountStatus
+import com.example.sync.AccountTier
+import com.example.backup.CloudBackupStatus
 import com.example.sync.LocalAccountEntity
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
@@ -50,6 +53,10 @@ fun AccountSyncDialog(
     onOpenPlans: () -> Unit = {},
     onOpenAdminDashboard: () -> Unit = {},
     onSignOut: () -> Unit = {},
+    workersCount: Int = 1,
+    cloudBackupStatus: CloudBackupStatus? = null,
+    onTriggerCloudBackup: () -> Unit = {},
+    onRestoreCloudBackup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -181,6 +188,18 @@ fun AccountSyncDialog(
                                     color = statusColor
                                 )
                             }
+                            val maxWorkers = SyncManager.getMaxAllowedWorkers(account)
+                            val tierAr = if (account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+                                "حساب مؤسسة ($workersCount / $maxWorkers عمال)"
+                            } else {
+                                "حساب فردي (عامل واحد)"
+                            }
+                            Text(
+                                text = "نوع الحساب: $tierAr",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = EarnedBlue
+                            )
                             Text(
                                 text = "تاريخ بدء التجربة: ${dayFmt.format(Date(account.trialStartedAt))}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -212,6 +231,79 @@ fun AccountSyncDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.textMuted
                             )
+                        }
+                    }
+                }
+
+                if (cloudBackupStatus != null) {
+                    val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
+                    val bColor = when (cloudBackupStatus.status) {
+                        "SUCCESS" -> EmeraldGreen
+                        "FAILED" -> CrimsonRed
+                        "RUNNING", "IN_PROGRESS" -> EarnedBlue
+                        else -> LocalAppColors.current.textSub
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = LocalAppColors.current.bg,
+                        border = BorderStroke(1.dp, bColor.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cloud_backup_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "النسخ الاحتياطي السحابي التلقائي (كل 48 ساعة)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalAppColors.current.text
+                            )
+                            val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { dateFmt.format(Date(it)) } ?: "لم يتم الرفع بعد"
+                            val statusText = when (cloudBackupStatus.status) {
+                                "SUCCESS" -> "مكتمل وآمن"
+                                "FAILED" -> "فشل آخر رفع: ${cloudBackupStatus.lastError}"
+                                "RUNNING", "IN_PROGRESS" -> "جاري الرفع الآن..."
+                                else -> "بانتظار أول نسخة"
+                            }
+                            Text(
+                                text = "الحالة: $statusText • آخر نسخة: $lastAtTxt",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bColor
+                            )
+                            if (account?.isAuthenticatedUser == true) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onTriggerCloudBackup,
+                                        enabled = !isCloudBackupRunning && !isRecovering,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("manual_cloud_backup_button")
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("نسخ سحابي الآن", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onRestoreCloudBackup,
+                                        enabled = !isCloudBackupRunning && !isRecovering,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("restore_cloud_backup_storage_button")
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("استعادة من السحابة", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

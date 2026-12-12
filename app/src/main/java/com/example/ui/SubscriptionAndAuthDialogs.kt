@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.sync.AccountStatus
+import com.example.sync.AccountTier
 import com.example.sync.CachedPaymentEntity
 import com.example.sync.CachedPlanEntity
 import com.example.sync.LocalAccountEntity
@@ -423,8 +424,10 @@ fun SubscriptionPaywallDialog(
                             color = LocalAppColors.current.text
                         )
                         if (account != null) {
+                            val isEntAcc = account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)
+                            val tierDesc = if (isEntAcc) "حساب مؤسسة (${account.maxWorkers} عمال)" else "حساب فردي (عامل واحد)"
                             Text(
-                                text = "انتهاء الصلاحية: ${dayFmt.format(Date(account.accessUntil))} • معرف الحساب: ${account.localUserId.take(10)}...",
+                                text = "$tierDesc • انتهاء الصلاحية: ${dayFmt.format(Date(account.accessUntil))}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.textMuted
                             )
@@ -543,16 +546,35 @@ fun SubscriptionPaywallDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val tierLabel = if (plan.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+                                            "باقة مؤسسة • حتى ${plan.maxWorkers} عمال"
+                                        } else {
+                                            "باقة فردية • عامل واحد"
+                                        }
+                                        val opsText = plan.operationsLimit?.let { " • حتى $it عملية" } ?: ""
                                         Text(
                                             text = plan.name,
                                             fontWeight = FontWeight.Bold,
                                             color = LocalAppColors.current.text
+                                        )
+                                        Text(
+                                            text = "$tierLabel$opsText",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = EarnedBlue
                                         )
                                         if (plan.description.isNotBlank()) {
                                             Text(
                                                 text = plan.description,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = LocalAppColors.current.textMuted
+                                            )
+                                        }
+                                        if (plan.features.isNotBlank()) {
+                                            Text(
+                                                text = "المميزات: ${plan.features}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = LocalAppColors.current.textSub
                                             )
                                         }
                                         Text(

@@ -21,7 +21,30 @@ ALTER TABLE public.profiles
     ADD COLUMN IF NOT EXISTS grace_until timestamptz,
     ADD COLUMN IF NOT EXISTS admin_note text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS last_login_at timestamptz,
-    ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false;
+    ADD COLUMN IF NOT EXISTS is_admin boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS account_tier text NOT NULL DEFAULT 'INDIVIDUAL',
+    ADD COLUMN IF NOT EXISTS max_workers integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS last_backup_at timestamptz,
+    ADD COLUMN IF NOT EXISTS last_backup_status text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS last_backup_error text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS last_backup_object_path text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS last_backup_size_bytes bigint NOT NULL DEFAULT 0;
+
+ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_account_tier_check;
+ALTER TABLE public.profiles
+    ADD CONSTRAINT profiles_account_tier_check
+    CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+
+UPDATE public.profiles
+SET account_tier = COALESCE(NULLIF(upper(trim(account_tier)), ''), 'INDIVIDUAL'),
+    max_workers = GREATEST(1, COALESCE(max_workers, 1))
+WHERE account_tier IS NULL OR trim(account_tier) = '' OR max_workers IS NULL OR max_workers < 1;
+
+ALTER TABLE public.worker_accounts
+    ADD COLUMN IF NOT EXISTS is_suspended boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS suspended_reason text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS suspended_at timestamptz,
+    ADD COLUMN IF NOT EXISTS is_archived boolean NOT NULL DEFAULT false;
 
 UPDATE public.profiles
 SET trial_ends_at = COALESCE(trial_ends_at, access_until),
@@ -132,12 +155,26 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
 ALTER TABLE public.subscription_plans ALTER COLUMN currency SET DEFAULT 'YER';
 ALTER TABLE public.subscription_plans
     ADD COLUMN IF NOT EXISTS currency_name text NOT NULL DEFAULT 'ريال يمني',
-    ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي';
+    ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي',
+    ADD COLUMN IF NOT EXISTS account_tier text NOT NULL DEFAULT 'INDIVIDUAL',
+    ADD COLUMN IF NOT EXISTS max_workers integer NOT NULL DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS operations_limit integer,
+    ADD COLUMN IF NOT EXISTS features text NOT NULL DEFAULT '';
 
-INSERT INTO public.subscription_plans (code, name, description, billing_period, price, currency, currency_name, currency_symbol, duration_days, discount_percent, sort_order)
+ALTER TABLE public.subscription_plans DROP CONSTRAINT IF EXISTS subscription_plans_account_tier_check;
+ALTER TABLE public.subscription_plans
+    ADD CONSTRAINT subscription_plans_account_tier_check
+    CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+
+INSERT INTO public.subscription_plans (
+    code, name, description, billing_period, price, currency, currency_name, currency_symbol,
+    duration_days, discount_percent, sort_order, account_tier, max_workers, operations_limit, features
+)
 VALUES
-    ('monthly_pro', 'الاشتراك الشهري', 'مزامنة سحابية غير محدودة، نسخ احتياطي آمن، وتقارير PDF كاملة', 'MONTHLY', 3000.00, 'YER', 'ريال يمني', 'ر.ي', 30, 0, 1),
-    ('yearly_pro', 'الاشتراك السنوي (وفر 33%)', 'جميع المزايا لمدة سنة كاملة مع أولوية الدعم والنسخ الاحتياطي', 'YEARLY', 24000.00, 'YER', 'ريال يمني', 'ر.ي', 365, 33, 2)
+    ('monthly_pro', 'الاشتراك الشهري (فردي)', 'حساب فردي لعامل واحد مع مزامنة سحابية ونسخ احتياطي آمن وتقارير PDF بدون إعلانات', 'MONTHLY', 3000.00, 'YER', 'ريال يمني', 'ر.ي', 30, 0, 1, 'INDIVIDUAL', 1, NULL, 'عامل واحد • بدون إعلانات • نسخ احتياطي سحابي كل 48 ساعة • تقارير PDF'),
+    ('yearly_pro', 'الاشتراك السنوي (فردي - وفر 33%)', 'حساب فردي لعامل واحد لمدة سنة كاملة بدون إعلانات مع نسخ احتياطي سحابي آمن', 'YEARLY', 24000.00, 'YER', 'ريال يمني', 'ر.ي', 365, 33, 2, 'INDIVIDUAL', 1, NULL, 'عامل واحد • بدون إعلانات • نسخ احتياطي سحابي • أولوية الدعم'),
+    ('enterprise_monthly', 'باقة المؤسسة الشهرية', 'إدارة حتى 5 عمال مع عزل كامل لكل عامل وتقارير PDF وبدون إعلانات', 'MONTHLY', 9000.00, 'YER', 'ريال يمني', 'ر.ي', 30, 0, 3, 'ENTERPRISE', 5, NULL, 'حتى 5 عمال • بدون إعلانات • نسخ احتياطي سحابي كل 48 ساعة • تقارير شاملة'),
+    ('enterprise_yearly', 'باقة المؤسسة السنوية', 'إدارة حتى 10 عمال لمدة سنة كاملة مع نسخ احتياطي سحابي فوري وبدون إعلانات', 'YEARLY', 72000.00, 'YER', 'ريال يمني', 'ر.ي', 365, 33, 4, 'ENTERPRISE', 10, NULL, 'حتى 10 عمال • بدون إعلانات • نسخ احتياطي سحابي آمن • دعم مميز')
 ON CONFLICT (code) DO NOTHING;
 
 -- Backfill currency display metadata on existing plans without altering admin-configured prices or non-placeholder currencies
@@ -297,6 +334,8 @@ BEGIN
            OR NEW.grace_days IS DISTINCT FROM OLD.grace_days
            OR NEW.grace_until IS DISTINCT FROM OLD.grace_until
            OR NEW.is_admin IS DISTINCT FROM OLD.is_admin
+           OR NEW.account_tier IS DISTINCT FROM OLD.account_tier
+           OR NEW.max_workers IS DISTINCT FROM OLD.max_workers
            OR NEW.local_user_id IS DISTINCT FROM OLD.local_user_id THEN
             RAISE EXCEPTION 'Unauthorized modification of protected subscription/trial/admin fields';
         END IF;
@@ -450,7 +489,11 @@ BEGIN
         'currency_name', COALESCE(NULLIF(trim(sp.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
         'currency_symbol', COALESCE(NULLIF(trim(sp.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
         'duration_days', sp.duration_days,
-        'discount_percent', sp.discount_percent
+        'discount_percent', sp.discount_percent,
+        'account_tier', COALESCE(NULLIF(upper(trim(sp.account_tier)), ''), 'INDIVIDUAL'),
+        'max_workers', GREATEST(1, COALESCE(sp.max_workers, 1)),
+        'operations_limit', sp.operations_limit,
+        'features', COALESCE(sp.features, '')
     ) ORDER BY sp.sort_order ASC, sp.price ASC), '[]'::jsonb)
     INTO v_plans
     FROM public.subscription_plans sp
@@ -519,6 +562,11 @@ BEGIN
         'admin_whatsapp_number', COALESCE(NULLIF(v_whatsapp, ''), '967778383570'),
         'transfer_instructions', COALESCE(v_transfer_info, ''),
         'active_subscription', v_active_sub,
+        'account_tier', COALESCE(NULLIF(upper(trim(p_profile.account_tier)), ''), 'INDIVIDUAL'),
+        'max_workers', GREATEST(1, COALESCE(p_profile.max_workers, 1)),
+        'last_backup_at', CASE WHEN p_profile.last_backup_at IS NOT NULL THEN (EXTRACT(EPOCH FROM p_profile.last_backup_at) * 1000)::bigint ELSE NULL END,
+        'last_backup_status', COALESCE(p_profile.last_backup_status, ''),
+        'last_backup_error', COALESCE(p_profile.last_backup_error, ''),
         'available_plans', v_plans,
         'recent_payments', v_payments,
         'server_now', (EXTRACT(EPOCH FROM now()) * 1000)::bigint
@@ -776,6 +824,13 @@ DECLARE
     v_new_ops integer := 0;
     v_pay_plan public.subscription_plans%ROWTYPE;
     v_pay_amount numeric(12, 2);
+    v_worker_key text;
+    v_worker_archived boolean;
+    v_existing_worker public.worker_accounts%ROWTYPE;
+    v_active_workers_count integer;
+    v_allowed_workers integer;
+    v_incoming_updated_ms bigint;
+    v_incoming_updated_ts timestamptz;
 BEGIN
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
@@ -810,6 +865,40 @@ BEGIN
                 CONTINUE;
             END IF;
 
+            v_incoming_updated_ms := COALESCE(NULLIF((v_payload->>'updated_at_ms')::bigint, 0), v_client_created_ms);
+            v_incoming_updated_ts := LEAST(to_timestamp(v_incoming_updated_ms / 1000.0), now() + interval '1 day');
+
+            -- Server-enforced worker seat quota for INDIVIDUAL vs ENTERPRISE accounts
+            IF v_entity_type = 'WORKER' AND v_operation = 'UPSERT' THEN
+                v_worker_key := COALESCE(NULLIF(trim(v_payload->>'local_worker_key'), ''), NULLIF(trim(v_local_key), ''), 'default');
+                v_worker_archived := COALESCE((v_payload->>'is_archived')::boolean, false);
+                IF NOT v_worker_archived THEN
+                    SELECT * INTO v_existing_worker
+                    FROM public.worker_accounts w
+                    WHERE w.user_id = v_profile.id AND w.local_worker_key = v_worker_key
+                    LIMIT 1;
+
+                    IF v_existing_worker.id IS NULL OR COALESCE(v_existing_worker.is_deleted, false) OR COALESCE(v_existing_worker.is_archived, false) THEN
+                        SELECT COUNT(*)::integer INTO v_active_workers_count
+                        FROM public.worker_accounts w
+                        WHERE w.user_id = v_profile.id
+                          AND w.local_worker_key <> v_worker_key
+                          AND COALESCE(w.is_deleted, false) = false
+                          AND COALESCE(w.is_archived, false) = false;
+
+                        v_allowed_workers := CASE
+                            WHEN upper(COALESCE(v_profile.account_tier, 'INDIVIDUAL')) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(v_profile.max_workers, 1))
+                            ELSE 1
+                        END;
+
+                        IF v_active_workers_count >= v_allowed_workers THEN
+                            v_deferred := v_deferred || to_jsonb(v_event_id::text);
+                            CONTINUE;
+                        END IF;
+                    END IF;
+                END IF;
+            END IF;
+
             INSERT INTO public.sync_events (
                 event_id, user_id, device_id, entity_type, operation, local_entity_key, client_created_at
             )
@@ -835,7 +924,7 @@ BEGIN
                         INSERT INTO public.worker_accounts (
                             user_id, local_worker_key, employee_name, work_mode, monthly_salary,
                             currency, standard_spending_amount, opening_balance, start_work_date,
-                            stop_work_date, is_work_paused, is_spending_deducted_from_salary, is_deleted, updated_at
+                            stop_work_date, is_work_paused, is_spending_deducted_from_salary, is_archived, is_deleted, updated_at
                         )
                         VALUES (
                             v_profile.id,
@@ -850,8 +939,9 @@ BEGIN
                             NULLIF(v_payload->>'stop_work_date', '')::bigint,
                             COALESCE((v_payload->>'is_work_paused')::boolean, false),
                             COALESCE((v_payload->>'is_spending_deducted_from_salary')::boolean, true),
+                            COALESCE((v_payload->>'is_archived')::boolean, false),
                             (v_operation = 'DELETE'),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (user_id, local_worker_key) DO UPDATE
                         SET employee_name = EXCLUDED.employee_name,
@@ -864,8 +954,10 @@ BEGIN
                             stop_work_date = EXCLUDED.stop_work_date,
                             is_work_paused = EXCLUDED.is_work_paused,
                             is_spending_deducted_from_salary = EXCLUDED.is_spending_deducted_from_salary,
+                            is_archived = COALESCE((v_payload->>'is_archived')::boolean, public.worker_accounts.is_archived),
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_accounts.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'TRANSACTION' THEN
                         v_client_uuid := (v_payload->>'client_uuid')::uuid;
@@ -885,7 +977,7 @@ BEGIN
                             COALESCE((v_payload->>'piece_quantity')::double precision, 0),
                             COALESCE((v_payload->>'piece_unit_price')::double precision, 0),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (client_uuid) DO UPDATE
                         SET type = EXCLUDED.type,
@@ -896,7 +988,8 @@ BEGIN
                             piece_quantity = EXCLUDED.piece_quantity,
                             piece_unit_price = EXCLUDED.piece_unit_price,
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_transactions.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
                         IF v_operation = 'UPSERT' THEN
                             v_new_ops := v_new_ops + 1;
                         END IF;
@@ -916,7 +1009,7 @@ BEGIN
                             COALESCE((v_payload->>'effective_start_date')::bigint, 0),
                             COALESCE(v_payload->>'note', ''),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (client_uuid) DO UPDATE
                         SET monthly_salary = EXCLUDED.monthly_salary,
@@ -924,7 +1017,8 @@ BEGIN
                             effective_start_date = EXCLUDED.effective_start_date,
                             note = EXCLUDED.note,
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_salary_histories.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'LEAVE' THEN
                         v_client_uuid := (v_payload->>'client_uuid')::uuid;
@@ -941,14 +1035,15 @@ BEGIN
                             COALESCE(v_payload->>'reason', ''),
                             COALESCE((v_payload->>'created_at')::bigint, 0),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (client_uuid) DO UPDATE
                         SET start_date = EXCLUDED.start_date,
                             end_date = EXCLUDED.end_date,
                             reason = EXCLUDED.reason,
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_leaves.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'PIECE_TYPE' THEN
                         v_client_uuid := (v_payload->>'client_uuid')::uuid;
@@ -964,13 +1059,14 @@ BEGIN
                             COALESCE((v_payload->>'unit_price')::double precision, 0),
                             COALESCE((v_payload->>'created_at')::bigint, 0),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (client_uuid) DO UPDATE
                         SET name = EXCLUDED.name,
                             unit_price = EXCLUDED.unit_price,
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_piece_types.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'CURRENCY' THEN
                         v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
@@ -987,7 +1083,7 @@ BEGIN
                             COALESCE(NULLIF(v_payload->>'flag', ''), '💱'),
                             COALESCE((v_payload->>'is_custom')::boolean, false),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
-                            now()
+                            v_incoming_updated_ts
                         )
                         ON CONFLICT (user_id, local_currency_id) DO UPDATE
                         SET local_worker_key = COALESCE(NULLIF(trim(EXCLUDED.local_worker_key), ''), public.worker_currencies.local_worker_key),
@@ -996,7 +1092,8 @@ BEGIN
                             flag = EXCLUDED.flag,
                             is_custom = EXCLUDED.is_custom,
                             is_deleted = EXCLUDED.is_deleted,
-                            updated_at = now();
+                            updated_at = EXCLUDED.updated_at
+                        WHERE (EXTRACT(EPOCH FROM public.worker_currencies.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'PAYMENT_REQUEST' THEN
                         v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
@@ -1306,6 +1403,15 @@ BEGIN
     SET account_status = 'ACTIVE',
         access_until = v_end,
         grace_until = v_grace_until,
+        account_tier = CASE
+            WHEN v_plan.id IS NOT NULL THEN COALESCE(NULLIF(upper(trim(v_plan.account_tier)), ''), account_tier)
+            ELSE account_tier
+        END,
+        max_workers = CASE
+            WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(v_plan.max_workers, max_workers))
+            WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'INDIVIDUAL' THEN GREATEST(1, COALESCE(v_plan.max_workers, 1))
+            ELSE max_workers
+        END,
         updated_at = now()
     WHERE id = v_profile.id;
 
@@ -1408,6 +1514,18 @@ BEGIN
                     'last_sync_at', p.last_sync_at,
                     'last_login_at', p.last_login_at,
                     'created_at', p.created_at,
+                    'account_tier', COALESCE(NULLIF(upper(trim(p.account_tier)), ''), 'INDIVIDUAL'),
+                    'max_workers', GREATEST(1, COALESCE(p.max_workers, 1)),
+                    'workers_count', (
+                        SELECT COUNT(*)::integer
+                        FROM public.worker_accounts wc
+                        WHERE wc.user_id = p.id
+                          AND COALESCE(wc.is_deleted, false) = false
+                          AND COALESCE(wc.is_archived, false) = false
+                    ),
+                    'last_backup_at', p.last_backup_at,
+                    'last_backup_status', COALESCE(p.last_backup_status, ''),
+                    'last_backup_error', COALESCE(p.last_backup_error, ''),
                     'devices', COALESCE((SELECT jsonb_agg(jsonb_build_object('device_id', d.device_id, 'device_model', d.device_model, 'os_version', d.os_version, 'last_seen_at', d.last_seen_at)) FROM public.devices d WHERE d.user_id = p.id), '[]'::jsonb)
                 ) ORDER BY p.created_at DESC
             )
@@ -1449,6 +1567,7 @@ BEGIN
             ) sub
         ), '[]'::jsonb),
         'payments_total', (SELECT COUNT(*)::integer FROM public.payments),
+        'approved_payments_count', (SELECT COUNT(*)::integer FROM public.payments WHERE status IN ('PAID', 'APPROVED')),
         'revenue_by_currency', COALESCE((
             SELECT jsonb_object_agg(currency, total_amount)
             FROM (
@@ -1497,6 +1616,8 @@ BEGIN
                     'standard_spending_amount', w.standard_spending_amount,
                     'opening_balance', w.opening_balance,
                     'is_work_paused', w.is_work_paused,
+                    'is_suspended', COALESCE(w.is_suspended, false),
+                    'is_archived', COALESCE(w.is_archived, false),
                     'is_deleted', w.is_deleted,
                     'updated_at', w.updated_at,
                     'transactions_count', (
@@ -1735,6 +1856,15 @@ BEGIN
     SET account_status = 'ACTIVE',
         access_until = v_expires,
         grace_until = v_grace_until,
+        account_tier = CASE
+            WHEN v_plan.id IS NOT NULL THEN COALESCE(NULLIF(upper(trim(v_plan.account_tier)), ''), account_tier)
+            ELSE account_tier
+        END,
+        max_workers = CASE
+            WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(v_plan.max_workers, max_workers))
+            WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'INDIVIDUAL' THEN GREATEST(1, COALESCE(v_plan.max_workers, 1))
+            ELSE max_workers
+        END,
         updated_at = now()
     WHERE id = p_user_id;
 
@@ -1756,6 +1886,7 @@ END;
 $$;
 
 DROP FUNCTION IF EXISTS public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean);
+DROP FUNCTION IF EXISTS public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean, text, text);
 
 CREATE OR REPLACE FUNCTION public.admin_manage_plan(
     p_id uuid,
@@ -1769,7 +1900,11 @@ CREATE OR REPLACE FUNCTION public.admin_manage_plan(
     p_discount_percent numeric,
     p_is_active boolean,
     p_currency_name text DEFAULT NULL,
-    p_currency_symbol text DEFAULT NULL
+    p_currency_symbol text DEFAULT NULL,
+    p_account_tier text DEFAULT 'INDIVIDUAL',
+    p_max_workers integer DEFAULT 1,
+    p_operations_limit integer DEFAULT NULL,
+    p_features text DEFAULT ''
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1781,6 +1916,8 @@ DECLARE
     v_plan_id uuid;
     v_clean_currency text := COALESCE(NULLIF(upper(trim(p_currency)), ''), 'YER');
     v_clean_price numeric(12, 2) := ROUND(COALESCE(p_price, 0), 2);
+    v_clean_tier text := CASE WHEN upper(trim(COALESCE(p_account_tier, ''))) = 'ENTERPRISE' THEN 'ENTERPRISE' ELSE 'INDIVIDUAL' END;
+    v_clean_max_workers integer := CASE WHEN upper(trim(COALESCE(p_account_tier, ''))) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(p_max_workers, 1)) ELSE 1 END;
     v_meta record;
 BEGIN
     IF v_clean_currency NOT IN ('YER', 'SAR', 'USD', 'AED', 'EGP', 'OMR', 'KWD', 'QAR', 'BHD', 'JOD', 'IQD', 'EUR') THEN
@@ -1804,18 +1941,25 @@ BEGIN
             duration_days = p_duration_days,
             discount_percent = COALESCE(p_discount_percent, 0),
             is_active = p_is_active,
+            account_tier = v_clean_tier,
+            max_workers = v_clean_max_workers,
+            operations_limit = CASE WHEN p_operations_limit IS NOT NULL AND p_operations_limit > 0 THEN p_operations_limit ELSE NULL END,
+            features = trim(COALESCE(p_features, '')),
             updated_at = now()
         WHERE id = p_id
         RETURNING id INTO v_plan_id;
     ELSE
         INSERT INTO public.subscription_plans (
             code, name, description, billing_period, price, currency, currency_name, currency_symbol,
-            duration_days, discount_percent, is_active
+            duration_days, discount_percent, is_active, account_tier, max_workers, operations_limit, features
         )
         VALUES (
             trim(p_code), trim(p_name), trim(COALESCE(p_description, '')), upper(trim(p_billing_period)),
             v_clean_price, v_meta.currency_code, v_meta.currency_name, v_meta.currency_symbol,
-            p_duration_days, COALESCE(p_discount_percent, 0), p_is_active
+            p_duration_days, COALESCE(p_discount_percent, 0), p_is_active,
+            v_clean_tier, v_clean_max_workers,
+            CASE WHEN p_operations_limit IS NOT NULL AND p_operations_limit > 0 THEN p_operations_limit ELSE NULL END,
+            trim(COALESCE(p_features, ''))
         )
         ON CONFLICT (code) DO UPDATE
         SET name = EXCLUDED.name,
@@ -1828,6 +1972,10 @@ BEGIN
             duration_days = EXCLUDED.duration_days,
             discount_percent = EXCLUDED.discount_percent,
             is_active = EXCLUDED.is_active,
+            account_tier = EXCLUDED.account_tier,
+            max_workers = EXCLUDED.max_workers,
+            operations_limit = EXCLUDED.operations_limit,
+            features = EXCLUDED.features,
             updated_at = now()
         RETURNING id INTO v_plan_id;
     END IF;
@@ -1841,7 +1989,10 @@ BEGIN
             'price', v_clean_price,
             'currency', v_meta.currency_code,
             'currency_name', v_meta.currency_name,
-            'currency_symbol', v_meta.currency_symbol
+            'currency_symbol', v_meta.currency_symbol,
+            'account_tier', v_clean_tier,
+            'max_workers', v_clean_max_workers,
+            'operations_limit', p_operations_limit
         ),
         'تحديث باقات الاشتراك'
     );
@@ -1852,7 +2003,9 @@ BEGIN
         'currency', v_meta.currency_code,
         'currency_name', v_meta.currency_name,
         'currency_symbol', v_meta.currency_symbol,
-        'price', v_clean_price
+        'price', v_clean_price,
+        'account_tier', v_clean_tier,
+        'max_workers', v_clean_max_workers
     );
 END;
 $$;
@@ -2025,6 +2178,15 @@ BEGIN
         SET account_status = 'ACTIVE',
             access_until = v_expires,
             grace_until = v_grace_until,
+            account_tier = CASE
+                WHEN v_plan.id IS NOT NULL THEN COALESCE(NULLIF(upper(trim(v_plan.account_tier)), ''), account_tier)
+                ELSE account_tier
+            END,
+            max_workers = CASE
+                WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(v_plan.max_workers, max_workers))
+                WHEN v_plan.id IS NOT NULL AND upper(COALESCE(v_plan.account_tier, '')) = 'INDIVIDUAL' THEN GREATEST(1, COALESCE(v_plan.max_workers, 1))
+                ELSE max_workers
+            END,
             updated_at = now()
         WHERE id = v_profile.id;
 
@@ -2115,6 +2277,194 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.admin_set_worker_suspended(
+    p_worker_account_id uuid,
+    p_suspend boolean,
+    p_reason text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_admin_uid uuid := public.require_admin_uid();
+    v_worker public.worker_accounts%ROWTYPE;
+    v_suspend boolean := COALESCE(p_suspend, false);
+    v_reason text := COALESCE(NULLIF(trim(p_reason), ''), CASE WHEN COALESCE(p_suspend, false) THEN 'إيقاف مؤقت للعامل من لوحة الإدارة' ELSE 'إلغاء إيقاف العامل' END);
+BEGIN
+    SELECT * INTO v_worker FROM public.worker_accounts WHERE id = p_worker_account_id FOR UPDATE;
+    IF v_worker.id IS NULL THEN
+        RAISE EXCEPTION 'Worker account not found';
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+
+    UPDATE public.worker_accounts
+    SET is_suspended = v_suspend,
+        suspended_reason = CASE WHEN v_suspend THEN v_reason ELSE '' END,
+        suspended_at = CASE WHEN v_suspend THEN now() ELSE NULL END,
+        updated_at = now()
+    WHERE id = p_worker_account_id;
+
+    INSERT INTO public.admin_actions (admin_id, user_id, action_type, old_value, new_value, reason)
+    VALUES (
+        v_admin_uid,
+        v_worker.user_id,
+        CASE WHEN v_suspend THEN 'SUSPEND_WORKER' ELSE 'UNSUSPEND_WORKER' END,
+        jsonb_build_object('worker_account_id', v_worker.id, 'employee_name', v_worker.employee_name, 'is_suspended', v_worker.is_suspended),
+        jsonb_build_object('worker_account_id', v_worker.id, 'employee_name', v_worker.employee_name, 'is_suspended', v_suspend),
+        v_reason
+    );
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'worker_account_id', v_worker.id,
+        'is_suspended', v_suspend
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_update_user_tier(
+    p_user_id uuid,
+    p_account_tier text,
+    p_max_workers integer DEFAULT 1,
+    p_reason text DEFAULT 'تحديث نوع الحساب وحد العمال'
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_admin_uid uuid := public.require_admin_uid();
+    v_old public.profiles%ROWTYPE;
+    v_tier text := CASE WHEN upper(trim(COALESCE(p_account_tier, ''))) = 'ENTERPRISE' THEN 'ENTERPRISE' ELSE 'INDIVIDUAL' END;
+    v_limit integer := CASE WHEN upper(trim(COALESCE(p_account_tier, ''))) = 'ENTERPRISE' THEN GREATEST(1, COALESCE(p_max_workers, 1)) ELSE 1 END;
+    v_reason text := COALESCE(NULLIF(trim(p_reason), ''), 'تحديث نوع الحساب وحد العمال');
+BEGIN
+    SELECT * INTO v_old FROM public.profiles WHERE id = p_user_id FOR UPDATE;
+    IF v_old.id IS NULL THEN
+        RAISE EXCEPTION 'User not found';
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+
+    UPDATE public.profiles
+    SET account_tier = v_tier,
+        max_workers = v_limit,
+        updated_at = now()
+    WHERE id = p_user_id;
+
+    INSERT INTO public.admin_actions (admin_id, user_id, action_type, old_value, new_value, reason)
+    VALUES (
+        v_admin_uid,
+        p_user_id,
+        'UPDATE_USER_TIER',
+        jsonb_build_object('account_tier', v_old.account_tier, 'max_workers', v_old.max_workers),
+        jsonb_build_object('account_tier', v_tier, 'max_workers', v_limit),
+        v_reason
+    );
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'user_id', p_user_id,
+        'account_tier', v_tier,
+        'max_workers', v_limit
+    );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.record_cloud_backup_metadata(
+    p_object_path text,
+    p_status text,
+    p_error text DEFAULT '',
+    p_size_bytes bigint DEFAULT 0,
+    p_backup_at timestamptz DEFAULT now()
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_profile public.profiles%ROWTYPE;
+    v_clean_path text := COALESCE(trim(p_object_path), '');
+    v_clean_status text := upper(COALESCE(NULLIF(trim(p_status), ''), 'SUCCESS'));
+BEGIN
+    IF v_auth_uid IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    IF length(v_clean_path) > 0 AND split_part(v_clean_path, '/', 1) <> v_auth_uid::text THEN
+        RAISE EXCEPTION 'Forbidden: cloud backup path does not belong to authenticated user';
+    END IF;
+
+    SELECT * INTO v_profile FROM public.profiles WHERE auth_user_id = v_auth_uid LIMIT 1;
+    IF v_profile.id IS NULL THEN
+        RAISE EXCEPTION 'Profile not found';
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+
+    UPDATE public.profiles
+    SET last_backup_at = CASE WHEN v_clean_status = 'SUCCESS' THEN COALESCE(p_backup_at, now()) ELSE last_backup_at END,
+        last_backup_status = v_clean_status,
+        last_backup_error = left(COALESCE(p_error, ''), 300),
+        last_backup_object_path = CASE WHEN length(v_clean_path) > 0 THEN v_clean_path ELSE last_backup_object_path END,
+        last_backup_size_bytes = CASE WHEN COALESCE(p_size_bytes, 0) > 0 THEN p_size_bytes ELSE last_backup_size_bytes END,
+        updated_at = now()
+    WHERE id = v_profile.id;
+
+    RETURN jsonb_build_object('success', true);
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 9. Private Cloud Backup Storage Bucket & Owner-Only RLS (48h Backups)
+-- ----------------------------------------------------------------------------
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('worker-backups', 'worker-backups', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
+
+DROP POLICY IF EXISTS worker_backups_select_own ON storage.objects;
+CREATE POLICY worker_backups_select_own ON storage.objects
+    FOR SELECT TO authenticated
+    USING (
+        bucket_id = 'worker-backups'
+        AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+DROP POLICY IF EXISTS worker_backups_insert_own ON storage.objects;
+CREATE POLICY worker_backups_insert_own ON storage.objects
+    FOR INSERT TO authenticated
+    WITH CHECK (
+        bucket_id = 'worker-backups'
+        AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+DROP POLICY IF EXISTS worker_backups_update_own ON storage.objects;
+CREATE POLICY worker_backups_update_own ON storage.objects
+    FOR UPDATE TO authenticated
+    USING (
+        bucket_id = 'worker-backups'
+        AND (storage.foldername(name))[1] = auth.uid()::text
+    )
+    WITH CHECK (
+        bucket_id = 'worker-backups'
+        AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
+DROP POLICY IF EXISTS worker_backups_delete_own ON storage.objects;
+CREATE POLICY worker_backups_delete_own ON storage.objects
+    FOR DELETE TO authenticated
+    USING (
+        bucket_id = 'worker-backups'
+        AND (storage.foldername(name))[1] = auth.uid()::text
+    );
+
 -- Explicitly restrict apply_verified_payment strictly to service_role (never PUBLIC / anon / authenticated)
 REVOKE ALL ON FUNCTION public.apply_verified_payment(uuid, text, text, numeric, text, jsonb, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.apply_verified_payment(uuid, text, text, numeric, text, jsonb, text) TO service_role;
@@ -2127,5 +2477,8 @@ GRANT EXECUTE ON FUNCTION public.admin_review_payment(uuid, text, integer, times
 GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_user_access(uuid, text, timestamptz, integer, integer, text, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_manual_activate_subscription(uuid, uuid, integer, text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_manage_plan(uuid, text, text, text, text, numeric, text, integer, numeric, boolean, text, text, text, integer, integer, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_trial_config(text, integer, integer, text, integer, text, text, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_set_worker_suspended(uuid, boolean, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_user_tier(uuid, text, integer, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.record_cloud_backup_metadata(text, text, text, bigint, timestamptz) TO authenticated;

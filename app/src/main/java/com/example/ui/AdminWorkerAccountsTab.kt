@@ -46,7 +46,10 @@ internal fun translateWorkerTxType(type: String): String = when (type.uppercase(
 
 @Composable
 fun AdminWorkerAccountsTab(
-    workerAccounts: List<AdminWorkerAccountDto>
+    workerAccounts: List<AdminWorkerAccountDto>,
+    isBusy: Boolean = false,
+    isOnline: Boolean = true,
+    onSetWorkerSuspended: (workerAccountId: String, suspend: Boolean, reason: String) -> Unit = { _, _, _ -> }
 ) {
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     val dateTimeFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
@@ -184,11 +187,15 @@ fun AdminWorkerAccountsTab(
                 val ownerContact = worker.ownerEmail.ifBlank { worker.ownerPhone }.ifBlank { worker.ownerLocalUserId.take(14) }
                 val statusColor = when {
                     worker.isDeleted -> CrimsonRed
+                    worker.isSuspended -> CrimsonRed
+                    worker.isArchived -> AmberOrange
                     worker.isWorkPaused -> AmberOrange
                     else -> EmeraldGreen
                 }
                 val statusText = when {
                     worker.isDeleted -> "محذوف سحابياً"
+                    worker.isSuspended -> "موقوف إدارياً"
+                    worker.isArchived -> "مؤرشف"
                     worker.isWorkPaused -> "العمل متوقف مؤقتاً"
                     else -> "عامل تابع نشط"
                 }
@@ -317,6 +324,37 @@ fun AdminWorkerAccountsTab(
                                         "عرض العمليات وسجلات الرواتب والإجازات والقطع"
                                     }
                                 )
+                            }
+
+                            if (!worker.isDeleted && worker.id.isNotBlank()) {
+                                val nextSuspend = !worker.isSuspended
+                                OutlinedButton(
+                                    onClick = {
+                                        val reasonText = if (nextSuspend) {
+                                            "توقيف العامل مؤقتاً من لوحة الإدارة"
+                                        } else {
+                                            "إعادة تفعيل العامل من لوحة الإدارة"
+                                        }
+                                        onSetWorkerSuspended(worker.id, nextSuspend, reasonText)
+                                    },
+                                    enabled = !isBusy && isOnline,
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (nextSuspend) CrimsonRed else EmeraldGreen
+                                    ),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        (if (nextSuspend) CrimsonRed else EmeraldGreen).copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_worker_suspend_button_$cardKey")
+                                ) {
+                                    Text(
+                                        text = if (nextSuspend) "توقيف العامل مؤقتاً" else "إلغاء توقيف العامل",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

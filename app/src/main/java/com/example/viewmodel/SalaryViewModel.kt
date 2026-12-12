@@ -243,6 +243,62 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _isBackupRestoreBusy = MutableStateFlow(false)
     val isBackupRestoreBusy: StateFlow<Boolean> = _isBackupRestoreBusy.asStateFlow()
 
+    val cloudBackupStatus: StateFlow<CloudBackupStatus> = CloudBackupManager.observeStatus(application)
+
+    private val _archivedWorkers = MutableStateFlow<Set<String>>(
+        (sharedPrefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+    )
+    val archivedWorkers: StateFlow<Set<String>> = _archivedWorkers.asStateFlow()
+
+    fun isWorkerArchived(workerName: String): Boolean {
+        val trimmed = workerName.trim()
+        return _archivedWorkers.value.any { it.equals(trimmed, ignoreCase = true) }
+    }
+
+    fun archiveWorker(workerName: String) {
+        val trimmed = workerName.trim()
+        if (trimmed.isBlank()) return
+        val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
+        sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
+        _archivedWorkers.value = updated
+        if (activeUser.value.equals(trimmed, ignoreCase = true)) {
+            val nextActive = registeredUsers.value.firstOrNull { candidate ->
+                !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
+            }
+            if (nextActive != null) {
+                loginUser(nextActive)
+            }
+        }
+        _userNotice.tryEmit("📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته")
+    }
+
+    fun unarchiveWorker(workerName: String) {
+        val trimmed = workerName.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val acc = SyncManager.getAccountDirect(getApplication())
+            val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
+            if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("⚠️ لا يمكن استعادة العامل؛ تم بلوغ الحد الأقصى للعمال في باقتك الحالية.")
+                    _requireSubscriptionPaywall.value = true
+                }
+                return@launch
+            }
+            val updated = _archivedWorkers.value
+                .filterNot { it.equals(trimmed, ignoreCase = true) }
+                .toSet()
+            sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
+            _archivedWorkers.value = updated
+            withContext(Dispatchers.Main) {
+                _userNotice.tryEmit("✅ تم استعادة حساب العامل ($trimmed) للعمل النشط")
+            }
+        }
+    }
+
     private val _lastBackupFileInfo = MutableStateFlow<BackupFileSummary?>(null)
     val lastBackupFileInfo: StateFlow<BackupFileSummary?> = _lastBackupFileInfo.asStateFlow()
 
@@ -360,6 +416,56 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun reportCloudAuthError(message: String) {
         _cloudAuthError.value = message
         _userNotice.tryEmit("❌ $message")
+    }
+
+    fun signInWithGoogleNative(hostContext: android.content.Context) {
+        if (_cloudAuthBusy.value) return
+        viewModelScope.launch {
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val tokenRes = GoogleSignInHelper.signIn(hostContext)) {
+                    is GoogleIdTokenResult.Success -> {
+                        _isCloudRecoveryBusy.value = true
+                        val authRes = withContext(Dispatchers.IO) {
+                            SyncManager.completeGoogleIdTokenSignIn(
+                                context = getApplication(),
+                                idToken = tokenRes.idToken,
+                                rawNonce = tokenRes.rawNonce
+                            )
+                        }
+                        when (authRes) {
+                            is AuthActionResult.Success -> {
+                                val msg = if (authRes.recoveredWorkersCount > 0) {
+                                    "✅ تم تسجيل الدخول عبر Google واسترجاع ${authRes.recoveredWorkersCount} حسابات و${authRes.recoveredOperationsCount} عملية"
+                                } else {
+                                    "✅ تم تسجيل الدخول عبر Google وربط الحساب بنجاح"
+                                }
+                                reloadRegisteredUsersFromPrefs()
+                                if (authRes.account.canWrite) {
+                                    _requireSubscriptionPaywall.value = false
+                                }
+                                _userNotice.tryEmit(msg)
+                                _cloudAuthCompleted.tryEmit(Unit)
+                            }
+                            is AuthActionResult.Error -> {
+                                _cloudAuthError.value = authRes.message
+                                _userNotice.tryEmit("❌ ${authRes.message}")
+                            }
+                        }
+                    }
+                    is GoogleIdTokenResult.Error -> {
+                        if (!tokenRes.isCancelled) {
+                            _cloudAuthError.value = tokenRes.message
+                            _userNotice.tryEmit("❌ ${tokenRes.message}")
+                        }
+                    }
+                }
+            } finally {
+                _isCloudRecoveryBusy.value = false
+                _cloudAuthBusy.value = false
+            }
+        }
     }
 
     fun completeGoogleSignIn(uri: Uri) {
@@ -663,6 +769,101 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     getApplication(), trialMode, defaultTrialDays, defaultOperationsLimit, startTrigger, defaultGraceDays, supportContact, adminWhatsappNumber, transferInstructions
                 )
                 handleAdminActionResult(res, "✅ تم حفظ إعدادات التجربة والدفع بنجاح", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminManagePlanExtended(
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = "",
+        accountTier: String = AccountTier.INDIVIDUAL,
+        maxWorkers: Int = 1,
+        operationsLimit: Int? = null,
+        features: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminManagePlanExtended(
+                    getApplication(),
+                    id,
+                    code,
+                    name,
+                    description,
+                    billingPeriod,
+                    price,
+                    currency,
+                    durationDays,
+                    discountPercent,
+                    isActive,
+                    currencyName,
+                    currencySymbol,
+                    accountTier,
+                    maxWorkers,
+                    operationsLimit,
+                    features
+                )
+                handleAdminActionResult(res, "✅ تم حفظ الباقة بنجاح", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminSetWorkerSuspended(
+        workerAccountId: String,
+        suspend: Boolean,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminSetWorkerSuspended(
+                    getApplication(),
+                    workerAccountId,
+                    suspend,
+                    reason
+                )
+                val msg = if (suspend) "⛔ تم إيقاف حساب العامل مؤقتاً" else "✅ تم إعادة تفعيل حساب العامل"
+                handleAdminActionResult(res, msg, onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminUpdateUserTier(
+        userId: String,
+        accountTier: String,
+        maxWorkers: Int,
+        reason: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminUpdateUserTier(
+                    getApplication(),
+                    userId,
+                    accountTier,
+                    maxWorkers,
+                    reason
+                )
+                handleAdminActionResult(res, "✅ تم تحديث نوع الحساب وحد العمال بنجاح", onSuccess)
             } finally {
                 _isAdminLoading.value = false
             }
@@ -1026,6 +1227,78 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun triggerManualCloudBackup(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        val previousActiveUser = activeUser.value
+        viewModelScope.launch(Dispatchers.IO) {
+            var ok = false
+            var msg = ""
+            try {
+                when (val outcome = CloudBackupManager.performCloudBackup(getApplication(), force = true)) {
+                    is CloudBackupOutcome.Success -> {
+                        ok = true
+                        msg = outcome.message
+                    }
+                    is CloudBackupOutcome.RetryableError -> {
+                        ok = false
+                        msg = outcome.message
+                    }
+                    is CloudBackupOutcome.PermanentError -> {
+                        ok = false
+                        msg = outcome.message
+                    }
+                    is CloudBackupOutcome.NotAuthenticated -> {
+                        ok = false
+                        msg = outcome.message
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    if (msg.isNotBlank()) {
+                        _userNotice.tryEmit(msg)
+                    }
+                    onComplete(ok, msg)
+                }
+            }
+        }
+    }
+
+    fun restoreLatestCloudBackupFromStorage(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        val previousActiveUser = activeUser.value
+        _isBackupRestoreBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var ok = false
+            var msg = ""
+            try {
+                when (val outcome = CloudBackupManager.restoreLatestCloudBackup(getApplication())) {
+                    is RestoreOutcome.Success -> {
+                        ok = true
+                        msg = outcome.message
+                    }
+                    is RestoreOutcome.Error -> {
+                        ok = false
+                        msg = outcome.reason
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    if (ok) {
+                        reloadRegisteredUsersFromPrefs()
+                    } else {
+                        rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    }
+                    refreshSavedBackupFiles()
+                    _isBackupRestoreBusy.value = false
+                    if (msg.isNotBlank()) {
+                        _backupOperationResult.value = ok to msg
+                        _userNotice.tryEmit(msg)
+                    }
+                    onComplete(ok, msg)
+                }
+            }
+        }
+    }
+
     fun updateCloudProfileIdentity(displayName: String, contactInfo: String) {
         viewModelScope.launch(Dispatchers.IO) {
             SyncManager.updateProfileIdentity(getApplication(), displayName, contactInfo)
@@ -1112,6 +1385,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 repairSettlementBalancesIfNeeded(repository)
                 SyncManager.ensureInitializedOffline(getApplication())
                 SyncScheduler.scheduleOneTimeSync(getApplication())
+                SyncScheduler.schedulePeriodicCloudBackup(getApplication())
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error checking/initializing default settings", e)
             }
@@ -1186,24 +1460,43 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) return
 
-        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-        val isBrandNew = !usersSet.contains(trimmedName)
-        usersSet.add(trimmedName)
-        activeUser.value?.let { curr ->
-            if (curr.isNotBlank()) usersSet.add(curr.trim())
-        }
-        sharedPrefs.edit().putStringSet("registered_users", usersSet).apply()
-        sharedPrefs.edit().putString("active_user", trimmedName).apply()
-        registeredUsers.value = usersSet.toList().sorted()
-        activeUser.value = trimmedName
-
-        AppDatabase.closeDatabaseForUser(trimmedName)
-
-        val newRepo = getRepoForUser(trimmedName)
-        currentRepoFlow.value = newRepo
-
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+                activeUser.value?.let { curr ->
+                    if (curr.isNotBlank()) usersSet.add(curr.trim())
+                }
+                val isBrandNew = usersSet.none { it.equals(trimmedName, ignoreCase = true) }
+                if (isBrandNew) {
+                    val acc = SyncManager.getAccountDirect(getApplication())
+                    val activeCount = usersSet.count { !isWorkerArchived(it) }
+                    if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("⚠️ تم الوصول للحد الأقصى للعمال في باقتك الحالية. قم بالترقية إلى باقة المؤسسة لإضافة عمال جدد.")
+                            _requireSubscriptionPaywall.value = true
+                        }
+                        return@launch
+                    }
+                }
+
+                usersSet.add(trimmedName)
+                sharedPrefs.edit()
+                    .putStringSet("registered_users", usersSet)
+                    .putString("active_user", trimmedName)
+                    .apply()
+
+                withContext(Dispatchers.Main) {
+                    registeredUsers.value = usersSet.toList().sorted()
+                    activeUser.value = trimmedName
+                }
+
+                AppDatabase.closeDatabaseForUser(trimmedName)
+
+                val newRepo = getRepoForUser(trimmedName)
+                withContext(Dispatchers.Main) {
+                    currentRepoFlow.value = newRepo
+                }
+
                 if (isBrandNew) {
                     newRepo.deleteAllTransactions()
                 }
@@ -1225,7 +1518,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     employeeName = trimmedName,
                     voiceEnabled = true,
                     openingBalance = openingBalance,
-                    workMode = workMode
+                    workMode = workMode,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
                 SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
@@ -1290,8 +1585,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val trimmedName = name.trim()
         val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
         usersSet.remove(trimmedName)
+        val updatedArchived = _archivedWorkers.value.filterNot { it.equals(trimmedName, ignoreCase = true) }.toSet()
         sharedPrefs.edit().putStringSet("registered_users", usersSet)
+            .putStringSet("archived_workers", updatedArchived)
             .remove("deleted_spending_dates_$trimmedName").apply()
+        _archivedWorkers.value = updatedArchived
         
         registeredUsers.value = usersSet.toList().sorted()
         
@@ -1552,13 +1850,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         )
         if (!repair.changed) return
 
+        val now = System.currentTimeMillis()
         repair.updatedSettlements.forEach { updatedTx ->
-            repo.insertTransaction(updatedTx)
+            val syncedTx = updatedTx.copy(updatedAt = now, syncState = "PENDING")
+            repo.insertTransaction(syncedTx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
         }
         repair.updatedOpeningBalance?.let { newOpening ->
-            repo.insertOrUpdateSalarySettings(
-                currentSettings.copy(openingBalance = newOpening)
+            val updatedSettings = currentSettings.copy(
+                openingBalance = newOpening,
+                updatedAt = now,
+                syncState = "PENDING"
             )
+            repo.insertOrUpdateSalarySettings(updatedSettings)
+            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
         }
     }
 
@@ -1910,10 +2215,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, null, tx)
                 if (adjusted != currentSettings) {
-                    repository.insertOrUpdateSalarySettings(adjusted)
-                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
+                    val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+                    repository.insertOrUpdateSalarySettings(syncedAdj)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, syncedAdj)
                 }
             }
+            repairSettlementBalancesIfNeeded(repository)
 
             val cur = settings.value?.currency ?: "ريال يمني"
             val amountInWords = ArabicNumbersToWords.convert(totalAmount.toInt())
@@ -1941,10 +2248,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, null, tx)
                 if (adjusted != currentSettings) {
-                    repository.insertOrUpdateSalarySettings(adjusted)
-                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
+                    val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+                    repository.insertOrUpdateSalarySettings(syncedAdj)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, syncedAdj)
                 }
             }
+            repairSettlementBalancesIfNeeded(repository)
             
             val cur = settings.value?.currency ?: "ريال يمني"
             // Speak confirmation in clean Arabic words
@@ -2109,10 +2418,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (currentSettings != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, tx, null)
                 if (adjusted != currentSettings) {
-                    repository.insertOrUpdateSalarySettings(adjusted)
-                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
+                    val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+                    repository.insertOrUpdateSalarySettings(syncedAdj)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, syncedAdj)
                 }
             }
+            repairSettlementBalancesIfNeeded(repository)
 
             // Delete voice file if exists
             tx.voiceNotePath?.let { path ->
@@ -2139,10 +2450,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (currentSettings != null && oldTx != null) {
                 val adjusted = adjustOpeningBalanceForOldTx(currentSettings, oldTx, updatedTx)
                 if (adjusted != currentSettings) {
-                    repository.insertOrUpdateSalarySettings(adjusted)
-                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, adjusted)
+                    val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+                    repository.insertOrUpdateSalarySettings(syncedAdj)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, syncedAdj)
                 }
             }
+            repairSettlementBalancesIfNeeded(repository)
 
             _userNotice.tryEmit("✏️ تم تحديث العملية بنجاح")
             speakOutText("تم تحديث العملية بنجاح")

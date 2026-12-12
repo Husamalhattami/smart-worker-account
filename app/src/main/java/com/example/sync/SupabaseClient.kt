@@ -36,7 +36,11 @@ data class ServerPlanDto(
     val currencyName: String = "",
     val currencySymbol: String = "",
     val durationDays: Int,
-    val discountPercent: Double
+    val discountPercent: Double,
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1,
+    val operationsLimit: Int? = null,
+    val features: String = ""
 )
 
 data class ServerPaymentDto(
@@ -78,6 +82,11 @@ data class ServerAccountStatus(
     val adminWhatsappNumber: String = "967778383570",
     val transferInstructions: String = "",
     val activePlanName: String = "",
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1,
+    val lastBackupAtMs: Long? = null,
+    val lastBackupStatus: String = "",
+    val lastBackupError: String = "",
     val isAdmin: Boolean = false,
     val plans: List<ServerPlanDto> = emptyList(),
     val recentPayments: List<ServerPaymentDto> = emptyList(),
@@ -123,6 +132,12 @@ data class AdminUserDto(
     val lastSyncAtMs: Long? = null,
     val lastLoginAtMs: Long? = null,
     val createdAtMs: Long? = null,
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1,
+    val workersCount: Int = 0,
+    val lastBackupAtMs: Long? = null,
+    val lastBackupStatus: String = "",
+    val lastBackupError: String = "",
     val devices: List<AdminDeviceDto> = emptyList()
 )
 
@@ -139,7 +154,11 @@ data class AdminPlanDto(
     val isActive: Boolean = true,
     val sortOrder: Int = 0,
     val currencyName: String = "",
-    val currencySymbol: String = ""
+    val currencySymbol: String = "",
+    val accountTier: String = AccountTier.INDIVIDUAL,
+    val maxWorkers: Int = 1,
+    val operationsLimit: Int? = null,
+    val features: String = ""
 )
 
 data class AdminPaymentDto(
@@ -224,6 +243,8 @@ data class AdminWorkerAccountDto(
     val standardSpendingAmount: Double = 0.0,
     val openingBalance: Double = 0.0,
     val isWorkPaused: Boolean = false,
+    val isSuspended: Boolean = false,
+    val isArchived: Boolean = false,
     val isDeleted: Boolean = false,
     val updatedAtMs: Long? = null,
     val transactionsCount: Int = 0,
@@ -245,7 +266,8 @@ data class AdminDashboardSnapshot(
     val workerAccounts: List<AdminWorkerAccountDto> = emptyList(),
     val paymentsTotal: Int = 0,
     val actionsTotal: Int = 0,
-    val revenueByCurrency: Map<String, Double> = emptyMap()
+    val revenueByCurrency: Map<String, Double> = emptyMap(),
+    val approvedPaymentsCount: Int = payments.count { it.status == PaymentStatus.APPROVED }
 )
 
 data class CheckoutInitResult(
@@ -313,6 +335,12 @@ interface SupabaseTransport {
         accessToken: String,
         refreshToken: String,
         expiresInSeconds: Long = 3600L
+    ): TransportCallResult<ResolvedOAuthSession> = TransportCallResult.NotConfigured
+
+    suspend fun signInWithGoogleIdToken(
+        context: Context,
+        idToken: String,
+        rawNonce: String
     ): TransportCallResult<ResolvedOAuthSession> = TransportCallResult.NotConfigured
 
     suspend fun bootstrapOfflineAccount(
@@ -438,6 +466,76 @@ interface SupabaseTransport {
         customExpiresAtMs: Long?,
         rejectionReason: String
     ): TransportCallResult<Boolean>
+
+    suspend fun adminSetWorkerSuspended(
+        context: Context,
+        session: SupabaseSession,
+        workerAccountId: String,
+        suspend: Boolean,
+        reason: String = ""
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    suspend fun adminUpdateUserTier(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        accountTier: String,
+        maxWorkers: Int,
+        reason: String = ""
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    suspend fun adminManagePlanExtended(
+        context: Context,
+        session: SupabaseSession,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String = "",
+        currencySymbol: String = "",
+        accountTier: String = AccountTier.INDIVIDUAL,
+        maxWorkers: Int = 1,
+        operationsLimit: Int? = null,
+        features: String = ""
+    ): TransportCallResult<Boolean> = adminManagePlan(
+        context, session, id, code, name, description, billingPeriod,
+        price, currency, durationDays, discountPercent, isActive, currencyName, currencySymbol
+    )
+
+    suspend fun uploadCloudBackupBytes(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String,
+        bytes: ByteArray
+    ): TransportCallResult<String> = TransportCallResult.NotConfigured
+
+    suspend fun downloadCloudBackupBytes(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String
+    ): TransportCallResult<ByteArray> = TransportCallResult.NotConfigured
+
+    suspend fun listCloudBackupObjects(
+        context: Context,
+        session: SupabaseSession,
+        folderPrefix: String
+    ): TransportCallResult<List<String>> = TransportCallResult.NotConfigured
+
+    suspend fun recordCloudBackupMetadata(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String,
+        status: String,
+        errorMessage: String,
+        sizeBytes: Long,
+        backupAtMs: Long
+    ): TransportCallResult<Boolean> = TransportCallResult.Success(true)
 }
 
 object SupabaseClient : SupabaseTransport {
@@ -845,6 +943,57 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    override suspend fun signInWithGoogleIdToken(
+        context: Context,
+        idToken: String,
+        rawNonce: String
+    ): TransportCallResult<ResolvedOAuthSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanToken = idToken.trim()
+        if (cleanToken.isBlank()) {
+            return TransportCallResult.HttpError(400, "رمز الهوية من Google غير صالح", false)
+        }
+        return try {
+            val bodyJson = JSONObject()
+                .put("provider", "google")
+                .put("id_token", cleanToken)
+            if (rawNonce.isNotBlank()) {
+                bodyJson.put("nonce", rawNonce)
+            }
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/token?grant_type=id_token")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        text.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                val session = parseAuthSession(text, defaultAnon = false)
+                    ?: return TransportCallResult.HttpError(401, "تعذر إنشاء جلسة حساب Google", false)
+                saveSession(context, session)
+                val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                val meta = obj.optJSONObject("user")?.optJSONObject("user_metadata")
+                val claims = decodeJwtClaims(session.accessToken)
+                val claimMeta = claims?.optJSONObject("user_metadata")
+                val displayName = meta?.optString("full_name", "")?.trim()
+                    ?.ifBlank { meta.optString("name", "").trim() }
+                    ?.ifBlank { meta.optString("display_name", "").trim() }
+                    ?.ifBlank { claimMeta?.optString("full_name", "")?.trim().orEmpty() }
+                    .orEmpty()
+                TransportCallResult.Success(ResolvedOAuthSession(session = session, displayName = displayName))
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
     private fun rpcLogTag(fnName: String): String = when (fnName) {
         "pull_user_cloud_data" -> TAG_CLOUD_RECOVERY
         "fetch_account_status", "bootstrap_offline_account" -> TAG_PLANS_SYNC
@@ -970,7 +1119,11 @@ object SupabaseClient : SupabaseTransport {
                         currencyName = currMeta.name,
                         currencySymbol = currMeta.symbol,
                         durationDays = p.optInt("duration_days", 30),
-                        discountPercent = p.optDouble("discount_percent", 0.0)
+                        discountPercent = p.optDouble("discount_percent", 0.0),
+                        accountTier = p.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = p.optInt("max_workers", 1).coerceAtLeast(1),
+                        operationsLimit = if (p.isNull("operations_limit")) null else p.optInt("operations_limit").takeIf { it > 0 },
+                        features = p.optString("features", "")
                     )
                 )
             }
@@ -1039,6 +1192,11 @@ object SupabaseClient : SupabaseTransport {
             adminWhatsappNumber = obj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
             transferInstructions = obj.optString("transfer_instructions", ""),
             activePlanName = planName,
+            accountTier = obj.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+            maxWorkers = obj.optInt("max_workers", 1).coerceAtLeast(1),
+            lastBackupAtMs = parseIsoOrEpochMs(obj.opt("last_backup_at")),
+            lastBackupStatus = obj.optString("last_backup_status", ""),
+            lastBackupError = obj.optString("last_backup_error", ""),
             isAdmin = obj.optBoolean("is_admin", false),
             plans = plansList,
             recentPayments = paymentsList,
@@ -1164,7 +1322,7 @@ object SupabaseClient : SupabaseTransport {
         }
         return try {
             val plansReq = buildPublicGetRequest(
-                "${baseUrl()}/rest/v1/subscription_plans?select=id,code,name,description,billing_period,price,currency,currency_name,currency_symbol,duration_days,discount_percent,sort_order&is_active=eq.true&order=sort_order.asc,price.asc"
+                "${baseUrl()}/rest/v1/subscription_plans?select=id,code,name,description,billing_period,price,currency,currency_name,currency_symbol,duration_days,discount_percent,sort_order,account_tier,max_workers,operations_limit,features&is_active=eq.true&order=sort_order.asc,price.asc"
             )
             val plansText = httpClient.newCall(plansReq).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
@@ -1412,7 +1570,11 @@ object SupabaseClient : SupabaseTransport {
                         isActive = p.optBoolean("is_active", true),
                         sortOrder = p.optInt("sort_order", i),
                         currencyName = currMeta.name,
-                        currencySymbol = currMeta.symbol
+                        currencySymbol = currMeta.symbol,
+                        accountTier = p.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = p.optInt("max_workers", 1).coerceAtLeast(1),
+                        operationsLimit = if (p.isNull("operations_limit")) null else p.optInt("operations_limit").takeIf { it > 0 },
+                        features = p.optString("features", "")
                     )
                 )
             }
@@ -1458,6 +1620,12 @@ object SupabaseClient : SupabaseTransport {
                         lastSyncAtMs = parseIsoOrEpochMs(u.opt("last_sync_at")),
                         lastLoginAtMs = parseIsoOrEpochMs(u.opt("last_login_at")),
                         createdAtMs = parseIsoOrEpochMs(u.opt("created_at")),
+                        accountTier = u.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = u.optInt("max_workers", 1).coerceAtLeast(1),
+                        workersCount = u.optInt("workers_count", 0),
+                        lastBackupAtMs = parseIsoOrEpochMs(u.opt("last_backup_at")),
+                        lastBackupStatus = u.optString("last_backup_status", ""),
+                        lastBackupError = u.optString("last_backup_error", ""),
                         devices = devices
                     )
                 )
@@ -1620,6 +1788,8 @@ object SupabaseClient : SupabaseTransport {
                         standardSpendingAmount = w.optDouble("standard_spending_amount", 0.0),
                         openingBalance = w.optDouble("opening_balance", 0.0),
                         isWorkPaused = w.optBoolean("is_work_paused", false),
+                        isSuspended = w.optBoolean("is_suspended", false),
+                        isArchived = w.optBoolean("is_archived", false),
                         isDeleted = w.optBoolean("is_deleted", false),
                         updatedAtMs = parseIsoOrEpochMs(w.opt("updated_at")),
                         transactionsCount = w.optInt("transactions_count", txs.size),
@@ -1635,6 +1805,12 @@ object SupabaseClient : SupabaseTransport {
             }
         }
 
+        val approvedCount = if (obj.has("approved_payments_count") && !obj.isNull("approved_payments_count")) {
+            obj.optInt("approved_payments_count", 0)
+        } else {
+            paymentsList.count { it.status == PaymentStatus.APPROVED }
+        }
+
         return AdminDashboardSnapshot(
             trialConfig = trialCfg,
             plans = plansList,
@@ -1644,7 +1820,8 @@ object SupabaseClient : SupabaseTransport {
             workerAccounts = workerAccountsList,
             paymentsTotal = obj.optInt("payments_total", paymentsList.size),
             actionsTotal = obj.optInt("actions_total", actionsList.size),
-            revenueByCurrency = revByCurr
+            revenueByCurrency = revByCurr,
+            approvedPaymentsCount = approvedCount
         )
     }
 
@@ -1813,6 +1990,256 @@ object SupabaseClient : SupabaseTransport {
             .put("p_custom_expires_at", customExpiresAtMs?.let { isoUtc(it) } ?: JSONObject.NULL)
             .put("p_rejection_reason", rejectionReason.trim())
         return when (val res = callRpc(session, "admin_review_payment", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminSetWorkerSuspended(
+        context: Context,
+        session: SupabaseSession,
+        workerAccountId: String,
+        suspend: Boolean,
+        reason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_worker_account_id", workerAccountId)
+            .put("p_suspend", suspend)
+            .put("p_reason", reason.trim().ifBlank { if (suspend) "إيقاف مؤقت للعامل" else "إلغاء إيقاف العامل" })
+        return when (val res = callRpc(session, "admin_set_worker_suspended", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminUpdateUserTier(
+        context: Context,
+        session: SupabaseSession,
+        userId: String,
+        accountTier: String,
+        maxWorkers: Int,
+        reason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val resolvedTier = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            AccountTier.ENTERPRISE
+        } else {
+            AccountTier.INDIVIDUAL
+        }
+        val resolvedLimit = if (resolvedTier == AccountTier.INDIVIDUAL) 1 else maxWorkers.coerceAtLeast(1)
+        val params = JSONObject()
+            .put("p_user_id", userId)
+            .put("p_account_tier", resolvedTier)
+            .put("p_max_workers", resolvedLimit)
+            .put("p_reason", reason.trim().ifBlank { "تحديث نوع الحساب وحد العمال" })
+        return when (val res = callRpc(session, "admin_update_user_tier", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminManagePlanExtended(
+        context: Context,
+        session: SupabaseSession,
+        id: String?,
+        code: String,
+        name: String,
+        description: String,
+        billingPeriod: String,
+        price: Double,
+        currency: String,
+        durationDays: Int,
+        discountPercent: Double,
+        isActive: Boolean,
+        currencyName: String,
+        currencySymbol: String,
+        accountTier: String,
+        maxWorkers: Int,
+        operationsLimit: Int?,
+        features: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val validId = id?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        }
+        val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
+        val currMeta = MoneyUtils.getCurrencyMetadata(safeCurrency, currencyName, currencySymbol)
+        val resolvedTier = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            AccountTier.ENTERPRISE
+        } else {
+            AccountTier.INDIVIDUAL
+        }
+        val resolvedLimit = if (resolvedTier == AccountTier.INDIVIDUAL) 1 else maxWorkers.coerceAtLeast(1)
+        val params = JSONObject()
+            .put("p_id", validId ?: JSONObject.NULL)
+            .put("p_code", code.trim())
+            .put("p_name", name.trim())
+            .put("p_description", description.trim())
+            .put("p_billing_period", billingPeriod)
+            .put("p_price", MoneyUtils.roundMoney2(price))
+            .put("p_currency", safeCurrency)
+            .put("p_duration_days", durationDays)
+            .put("p_discount_percent", discountPercent)
+            .put("p_is_active", isActive)
+            .put("p_currency_name", currMeta.name)
+            .put("p_currency_symbol", currMeta.symbol)
+            .put("p_account_tier", resolvedTier)
+            .put("p_max_workers", resolvedLimit)
+            .put("p_operations_limit", operationsLimit ?: JSONObject.NULL)
+            .put("p_features", features.trim())
+        return when (val res = callRpc(session, "admin_manage_plan", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun uploadCloudBackupBytes(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String,
+        bytes: ByteArray
+    ): TransportCallResult<String> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPath = objectPath.trimStart('/')
+        val encodedSegments = cleanPath.split('/').joinToString("/") { android.net.Uri.encode(it) }
+        return try {
+            val zipMediaType = "application/zip".toMediaType()
+            val req = Request.Builder()
+                .url("${baseUrl()}/storage/v1/object/worker-backups/$encodedSegments")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("x-upsert", "true")
+                .addHeader("Content-Type", "application/zip")
+                .post(bytes.toRequestBody(zipMediaType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        text.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                TransportCallResult.Success(cleanPath)
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun downloadCloudBackupBytes(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String
+    ): TransportCallResult<ByteArray> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPath = objectPath.trimStart('/')
+        val encodedSegments = cleanPath.split('/').joinToString("/") { android.net.Uri.encode(it) }
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl()}/storage/v1/object/worker-backups/$encodedSegments")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = resp.body?.string().orEmpty()
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        errText.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) {
+                    return TransportCallResult.HttpError(404, "ملف النسخة الاحتياطية السحابي فارغ", false)
+                }
+                TransportCallResult.Success(bytes)
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun listCloudBackupObjects(
+        context: Context,
+        session: SupabaseSession,
+        folderPrefix: String
+    ): TransportCallResult<List<String>> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        return try {
+            val payload = JSONObject()
+                .put("prefix", folderPrefix.trim('/'))
+                .put("limit", 20)
+                .put("offset", 0)
+                .put(
+                    "sortBy",
+                    JSONObject()
+                        .put("column", "updated_at")
+                        .put("order", "desc")
+                )
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/storage/v1/object/list/worker-backups")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        text.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
+                val out = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val name = arr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                    if (name.endsWith(".zip", ignoreCase = true)) {
+                        val cleanPrefix = folderPrefix.trim('/')
+                        out.add(if (cleanPrefix.isBlank()) name else "$cleanPrefix/$name")
+                    }
+                }
+                TransportCallResult.Success(out)
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun recordCloudBackupMetadata(
+        context: Context,
+        session: SupabaseSession,
+        objectPath: String,
+        status: String,
+        errorMessage: String,
+        sizeBytes: Long,
+        backupAtMs: Long
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_object_path", objectPath)
+            .put("p_status", status)
+            .put("p_error", errorMessage.take(300))
+            .put("p_size_bytes", sizeBytes)
+            .put("p_backup_at", isoUtc(backupAtMs))
+        return when (val res = callRpc(session, "record_cloud_backup_metadata", params)) {
             is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
