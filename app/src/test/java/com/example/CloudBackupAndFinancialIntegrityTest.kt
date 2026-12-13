@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.backup.BackupManager
 import com.example.backup.CloudBackupManager
@@ -54,6 +55,7 @@ class CloudBackupAndFinancialIntegrityTest {
     val composeRule = createComposeRule()
 
     private lateinit var context: Context
+    private val createdViewModels = mutableListOf<SalaryViewModel>()
 
     @Before
     fun setup() {
@@ -69,6 +71,12 @@ class CloudBackupAndFinancialIntegrityTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.clearForTests() }
+        createdViewModels.clear()
+        try {
+            WorkManager.getInstance(context).cancelAllWork()
+        } catch (_: Exception) {
+        }
         BackupManager.testAfterCopyBeforeVerifyHook = null
         SyncManager.resetTestHooks()
         CloudBackupManager.resetStatusForTests(context)
@@ -77,9 +85,11 @@ class CloudBackupAndFinancialIntegrityTest {
     }
 
     private fun clearAllStorage() {
-        context.databaseList().forEach { name ->
-            context.deleteDatabase(name)
-        }
+        context.databaseList()
+            .filterNot { it.startsWith("androidx.work") }
+            .forEach { name ->
+                context.deleteDatabase(name)
+            }
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().commit()
@@ -170,7 +180,7 @@ class CloudBackupAndFinancialIntegrityTest {
         }
 
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = SalaryViewModel(app)
+        val vm = SalaryViewModel(app).also { createdViewModels.add(it) }
         composeRule.waitUntil(timeoutMillis = 10_000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             vm.activeUser.value == "محمود المالي" && vm.transactions.value.size == 3

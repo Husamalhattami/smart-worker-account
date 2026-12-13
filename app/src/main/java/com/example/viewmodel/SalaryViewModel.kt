@@ -11,6 +11,7 @@ import com.example.data.*
 import com.example.sync.*
 import com.example.util.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -3038,5 +3039,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         ttsHelper.shutdown()
         recorderHelper.stopPlayback()
         speechRecognizerHelper?.destroy()
+    }
+
+    internal fun clearForTests() {
+        viewModelScope.cancel()
+        onCleared()
     }
 }

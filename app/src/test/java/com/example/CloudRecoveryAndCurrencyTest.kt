@@ -18,6 +18,7 @@ import org.robolectric.Shadows
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
@@ -46,7 +47,8 @@ import com.example.sync.AuthActionResult
 import com.example.ui.SubscriptionPaywallDialog
 import com.example.ui.WorkerAccountsDialog
 import com.example.viewmodel.SalaryViewModel
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -69,6 +71,7 @@ class CloudRecoveryAndCurrencyTest {
     val composeRule = createComposeRule()
 
     private lateinit var context: Context
+    private val createdViewModels = mutableListOf<SalaryViewModel>()
 
     private fun locateRepoFile(relativePath: String): File {
         return listOf(File(relativePath), File("..", relativePath)).firstOrNull { it.exists() }
@@ -92,13 +95,20 @@ class CloudRecoveryAndCurrencyTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.clearForTests() }
+        createdViewModels.clear()
+        try {
+            WorkManager.getInstance(context).cancelAllWork()
+        } catch (_: Exception) {
+        }
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
     }
 
     @Test
-    fun fullCloudSyncAndEmailSignInRecoveryRestoresAllWorkersTransactionsSalariesLeavesPiecesAndCurrencies() = runTest {
+    fun fullCloudSyncAndEmailSignInRecoveryRestoresAllWorkersTransactionsSalariesLeavesPiecesAndCurrencies() {
+        runBlocking(Dispatchers.IO) {
         val nowMs = 1_760_500_000_000L
         val worker1 = "أحمد اليافعي"
         val worker2 = "خالد السعودي"
@@ -383,10 +393,11 @@ class CloudRecoveryAndCurrencyTest {
         assertEquals("PIECE", restoredSettings2.workMode)
         assertEquals("ريال سعودي", restoredSettings2.currency)
         assertEquals(1, restoredDb2.transactionDao().getAllTransactionsDirect().size)
+        }
     }
 
     @Test
-    fun emailSignInViaViewModelAfterFreshInstallRestoresRegisteredUsersActiveUserAndSwitcherUi() = runTest {
+    fun emailSignInViaViewModelAfterFreshInstallRestoresRegisteredUsersActiveUserAndSwitcherUi() {
         val nowMs = 1_760_600_000_000L
         val workerDefaultName = "محمود الحميري"
         val workerSecond = "ياسين التعزي"
@@ -487,7 +498,7 @@ class CloudRecoveryAndCurrencyTest {
 
         SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-        val vm = SalaryViewModel(app)
+        val vm = SalaryViewModel(app).also { createdViewModels.add(it) }
 
         var signInDone = false
         vm.signInCloudAccount("owner@example.com", "pass123456") {
@@ -513,11 +524,13 @@ class CloudRecoveryAndCurrencyTest {
         }
 
         // Verify currency using `local_currency_id` is restored across recovered workers
-        val w1Currencies = AppDatabase.getDatabaseForUser(context, workerDefaultName).currencyDao().getAllCurrenciesDirect()
-        val w2Currencies = AppDatabase.getDatabaseForUser(context, workerSecond).currencyDao().getAllCurrenciesDirect()
-        assertTrue(w1Currencies.any { it.id == "CUSTOM_CLOUD_77" && it.name == "دينار سحابي" })
-        assertTrue(w2Currencies.any { it.id == "CUSTOM_CLOUD_77" && it.name == "دينار سحابي" })
-        assertTrue(AppDatabase.getDatabaseForUser(context, workerSecond).pieceTypeDao().getAllPieceTypesDirect().any { it.name == "خياطة قميص" })
+        runBlocking(Dispatchers.IO) {
+            val w1Currencies = AppDatabase.getDatabaseForUser(context, workerDefaultName).currencyDao().getAllCurrenciesDirect()
+            val w2Currencies = AppDatabase.getDatabaseForUser(context, workerSecond).currencyDao().getAllCurrenciesDirect()
+            assertTrue(w1Currencies.any { it.id == "CUSTOM_CLOUD_77" && it.name == "دينار سحابي" })
+            assertTrue(w2Currencies.any { it.id == "CUSTOM_CLOUD_77" && it.name == "دينار سحابي" })
+            assertTrue(AppDatabase.getDatabaseForUser(context, workerSecond).pieceTypeDao().getAllPieceTypesDirect().any { it.name == "خياطة قميص" })
+        }
 
         // Verify recovered workers appear inside "تبديل الحسابات" (WorkerAccountsDialog)
         composeRule.setContent {
@@ -535,7 +548,7 @@ class CloudRecoveryAndCurrencyTest {
     }
 
     @Test
-    fun syncDatabaseMigration4To5PreservesDataAndPaywallShowsExactAdminCurrency() = runTest {
+    fun syncDatabaseMigration4To5PreservesDataAndPaywallShowsExactAdminCurrency() {
         val dbFile = context.getDatabasePath("core_sync_database")
         dbFile.parentFile?.mkdirs()
         if (dbFile.exists()) dbFile.delete()
@@ -555,23 +568,26 @@ class CloudRecoveryAndCurrencyTest {
         sqlite.version = 4
         sqlite.close()
 
-        val upgraded = Room.databaseBuilder(context, SyncDatabase::class.java, "core_sync_database")
-            .addMigrations(
-                SyncDatabase.MIGRATION_1_2,
-                SyncDatabase.MIGRATION_2_3,
-                SyncDatabase.MIGRATION_3_4,
-                SyncDatabase.MIGRATION_4_5,
-                SyncDatabase.MIGRATION_5_6
-            )
-            .allowMainThreadQueries()
-            .build()
+        val (refreshedAcc, cachedPlans) = runBlocking(Dispatchers.IO) {
+            val upgraded = Room.databaseBuilder(context, SyncDatabase::class.java, "core_sync_database")
+                .addMigrations(
+                    SyncDatabase.MIGRATION_1_2,
+                    SyncDatabase.MIGRATION_2_3,
+                    SyncDatabase.MIGRATION_3_4,
+                    SyncDatabase.MIGRATION_4_5,
+                    SyncDatabase.MIGRATION_5_6
+                )
+                .allowMainThreadQueries()
+                .build()
 
-        val preservedPlans = upgraded.syncDao().getPlansDirect()
-        assertEquals(1, preservedPlans.size)
-        assertEquals("YER", preservedPlans.first().currency)
-        assertEquals(3000.0, preservedPlans.first().price, 0.01)
-        upgraded.close()
-        SyncDatabase.resetInstanceForTests()
+            val preservedPlans = upgraded.syncDao().getPlansDirect()
+            assertEquals(1, preservedPlans.size)
+            assertEquals("YER", preservedPlans.first().currency)
+            assertEquals(3000.0, preservedPlans.first().price, 0.01)
+            upgraded.close()
+            SyncDatabase.resetInstanceForTests()
+            emptyList<CachedPlanEntity>() to emptyList<CachedPlanEntity>()
+        }
 
         // Verify server Admin-configured currency name, symbol, and price flow straight to Paywall UI without USD conversion
         val nowMs = 1_760_000_000_000L
@@ -620,15 +636,20 @@ class CloudRecoveryAndCurrencyTest {
             )
         }
         SyncManager.setTestHooks(testTransport = sarTransport, isOnline = { true }, wallClock = { nowMs })
-        SyncManager.ensureInitializedOffline(context)
-        val refreshedAcc = SyncManager.refreshStatusFromServer(context)!!
-        val cachedPlans = SyncDatabase.getInstance(context).syncDao().getPlansDirect()
-        assertEquals(2, cachedPlans.size)
+        val (refreshedAccLoaded, cachedPlansLoaded) = runBlocking(Dispatchers.IO) {
+            SyncManager.ensureInitializedOffline(context)
+            val acc = SyncManager.refreshStatusFromServer(context)!!
+            val plans = SyncDatabase.getInstance(context).syncDao().getPlansDirect()
+            acc to plans
+        }
+        assertEquals(2, cachedPlansLoaded.size)
+        val refreshedAccFinal = refreshedAccLoaded
+        val cachedPlansFinal = cachedPlansLoaded
 
         composeRule.setContent {
             SubscriptionPaywallDialog(
-                account = refreshedAcc,
-                plans = cachedPlans,
+                account = refreshedAccFinal,
+                plans = cachedPlansFinal,
                 payments = emptyList(),
                 isBusy = false,
                 onSubmitManualPayment = { _, _, _, _ -> },
@@ -678,7 +699,7 @@ class CloudRecoveryAndCurrencyTest {
     }
 
     @Test
-    fun signOutThenSignInAndRepeatedManualRecoveryDoNotDuplicateWorkersOrRecords() = runTest {
+    fun signOutThenSignInAndRepeatedManualRecoveryDoNotDuplicateWorkersOrRecords() {
         val nowMs = 1_760_700_000_000L
         val workerA = "علي اليماني"
         val workerB = "سالم العدني"
@@ -753,39 +774,41 @@ class CloudRecoveryAndCurrencyTest {
 
         SyncManager.setTestHooks(testTransport = recoveryTransport, isOnline = { true }, wallClock = { nowMs })
 
-        // First sign-in
-        val firstSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
-        assertTrue(firstSignIn is AuthActionResult.Success)
-        assertEquals(2, (firstSignIn as AuthActionResult.Success).recoveredWorkersCount)
+        runBlocking(Dispatchers.IO) {
+            // First sign-in
+            val firstSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
+            assertTrue(firstSignIn is AuthActionResult.Success)
+            assertEquals(2, (firstSignIn as AuthActionResult.Success).recoveredWorkersCount)
 
-        // Sign out and wipe local prefs to simulate sign-out -> clean login with same email
-        SyncManager.signOutCloudAccount(context)
-        context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            // Sign out and wipe local prefs to simulate sign-out -> clean login with same email
+            SyncManager.signOutCloudAccount(context)
+            context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
 
-        val secondSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
-        assertTrue(secondSignIn is AuthActionResult.Success)
+            val secondSignIn = SyncManager.signInCloudCredentials(context, "idem@example.com", "pass123456")
+            assertTrue(secondSignIn is AuthActionResult.Success)
 
-        // Also run manual recovery repeatedly
-        val manual1 = SyncManager.recoverCloudDataNow(context)
-        val manual2 = SyncManager.recoverCloudDataNow(context)
-        assertTrue(manual1 is CloudRecoveryOutcome.Success)
-        assertTrue(manual2 is CloudRecoveryOutcome.Success)
+            // Also run manual recovery repeatedly
+            val manual1 = SyncManager.recoverCloudDataNow(context)
+            val manual2 = SyncManager.recoverCloudDataNow(context)
+            assertTrue(manual1 is CloudRecoveryOutcome.Success)
+            assertTrue(manual2 is CloudRecoveryOutcome.Success)
 
-        val regUsers = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
-            .getStringSet("registered_users", emptySet()) ?: emptySet()
-        assertEquals(2, regUsers.size)
-        assertTrue(regUsers.contains(workerA))
-        assertTrue(regUsers.contains(workerB))
+            val regUsers = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+                .getStringSet("registered_users", emptySet()) ?: emptySet()
+            assertEquals(2, regUsers.size)
+            assertTrue(regUsers.contains(workerA))
+            assertTrue(regUsers.contains(workerB))
 
-        // Verify zero transaction duplication in either worker DB
-        assertEquals(1, AppDatabase.getDatabaseForUser(context, workerA).transactionDao().getAllTransactionsDirect().size)
-        assertEquals(1, AppDatabase.getDatabaseForUser(context, workerB).transactionDao().getAllTransactionsDirect().size)
+            // Verify zero transaction duplication in either worker DB
+            assertEquals(1, AppDatabase.getDatabaseForUser(context, workerA).transactionDao().getAllTransactionsDirect().size)
+            assertEquals(1, AppDatabase.getDatabaseForUser(context, workerB).transactionDao().getAllTransactionsDirect().size)
 
-        // Verify RPC failure is NOT treated as success
-        shouldFailPull = true
-        val failedRecovery = SyncManager.recoverCloudDataNow(context)
-        assertTrue("Failed pull_user_cloud_data must return Error", failedRecovery is CloudRecoveryOutcome.Error)
-        assertTrue((failedRecovery as CloudRecoveryOutcome.Error).message.isNotBlank())
+            // Verify RPC failure is NOT treated as success
+            shouldFailPull = true
+            val failedRecovery = SyncManager.recoverCloudDataNow(context)
+            assertTrue("Failed pull_user_cloud_data must return Error", failedRecovery is CloudRecoveryOutcome.Error)
+            assertTrue((failedRecovery as CloudRecoveryOutcome.Error).message.isNotBlank())
+        }
 
         // Verify WorkerAccountsDialog shows busy progress & disables recover button while recovering
         composeRule.setContent {
@@ -805,7 +828,7 @@ class CloudRecoveryAndCurrencyTest {
     }
 
     @Test
-    fun availablePlansParsingCachesPlansOfflineAndFailedRefreshPreservesCacheAndShowsBanner() = runTest {
+    fun availablePlansParsingCachesPlansOfflineAndFailedRefreshPreservesCacheAndShowsBanner() {
         val nowMs = 1_760_800_000_000L
 
         // 1. Verify SupabaseClient.parseAccountStatus reads `available_plans` accurately
@@ -858,28 +881,31 @@ class CloudRecoveryAndCurrencyTest {
             }
         }
         SyncManager.setTestHooks(testTransport = plansTransport, isOnline = { true }, wallClock = { nowMs })
-        SyncManager.ensureInitializedOffline(context)
+        val (errMsg, cachedAfterFailure, cachedAccount) = runBlocking(Dispatchers.IO) {
+            SyncManager.ensureInitializedOffline(context)
 
-        val okOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
-        assertTrue(okOutcome is PlansRefreshOutcome.Success)
-        val dao = SyncDatabase.getInstance(context).syncDao()
-        val cachedAfterSuccess = dao.getPlansDirect()
-        assertEquals(1, cachedAfterSuccess.size)
-        assertEquals("الباقة الشهرية الذكية", cachedAfterSuccess.first().name)
+            val okOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
+            assertTrue(okOutcome is PlansRefreshOutcome.Success)
+            val dao = SyncDatabase.getInstance(context).syncDao()
+            val cachedAfterSuccess = dao.getPlansDirect()
+            assertEquals(1, cachedAfterSuccess.size)
+            assertEquals("الباقة الشهرية الذكية", cachedAfterSuccess.first().name)
 
-        // 3. Failed refresh MUST preserve existing cached plans and return clear Arabic error
-        failNetwork = true
-        val errOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
-        assertTrue(errOutcome is PlansRefreshOutcome.Error)
-        val errMsg = (errOutcome as PlansRefreshOutcome.Error).message
-        assertTrue(errMsg.contains("تعذر الاتصال") || errMsg.contains("فشل"))
+            // 3. Failed refresh MUST preserve existing cached plans and return clear Arabic error
+            failNetwork = true
+            val errOutcome = SyncManager.refreshStatusFromServerWithOutcome(context)
+            assertTrue(errOutcome is PlansRefreshOutcome.Error)
+            val err = (errOutcome as PlansRefreshOutcome.Error).message
+            assertTrue(err.contains("تعذر الاتصال") || err.contains("فشل"))
 
-        val cachedAfterFailure = dao.getPlansDirect()
-        assertEquals("Cached plans must NOT be cleared on failed refresh", 1, cachedAfterFailure.size)
-        assertEquals(3500.0, cachedAfterFailure.first().price, 0.01)
+            val afterFail = dao.getPlansDirect()
+            assertEquals("Cached plans must NOT be cleared on failed refresh", 1, afterFail.size)
+            assertEquals(3500.0, afterFail.first().price, 0.01)
+
+            Triple(err, afterFail, dao.getAccountDirect()!!)
+        }
 
         // 4. Paywall displays cached plans offline alongside error banner AND always-visible refresh button
-        val cachedAccount = dao.getAccountDirect()!!
         composeRule.setContent {
             SubscriptionPaywallDialog(
                 account = cachedAccount,

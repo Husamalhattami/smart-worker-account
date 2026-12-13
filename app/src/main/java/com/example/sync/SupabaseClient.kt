@@ -1322,7 +1322,7 @@ object SupabaseClient : SupabaseTransport {
         }
         return try {
             val plansReq = buildPublicGetRequest(
-                "${baseUrl()}/rest/v1/subscription_plans?select=id,code,name,description,billing_period,price,currency,currency_name,currency_symbol,duration_days,discount_percent,sort_order,account_tier,max_workers,operations_limit,features&is_active=eq.true&order=sort_order.asc,price.asc"
+                "${baseUrl()}/rest/v1/subscription_plans?select=*&is_active=eq.true&order=sort_order.asc,price.asc"
             )
             val plansText = httpClient.newCall(plansReq).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
@@ -1333,7 +1333,7 @@ object SupabaseClient : SupabaseTransport {
             }
 
             val cfgReq = buildPublicGetRequest(
-                "${baseUrl()}/rest/v1/trial_config?select=support_contact,admin_whatsapp_number,transfer_instructions&limit=1"
+                "${baseUrl()}/rest/v1/trial_config?select=*&limit=1"
             )
             val cfgText = try {
                 httpClient.newCall(cfgReq).execute().use { resp ->

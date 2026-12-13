@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
+import androidx.work.WorkManager
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.backup.BackupManager
@@ -15,14 +16,18 @@ import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.sync.AccountTier
 import com.example.sync.CloudBackupWorker
+import com.example.sync.SupabaseClient
 import com.example.sync.SupabaseSession
 import com.example.sync.SyncDatabase
 import com.example.sync.SyncManager
 import com.example.sync.TransportCallResult
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -53,6 +58,10 @@ class CloudBackupWorkerAndRestoreTest {
 
     @After
     fun tearDown() {
+        try {
+            WorkManager.getInstance(context).cancelAllWork()
+        } catch (_: Exception) {
+        }
         BackupManager.testAfterCopyBeforeVerifyHook = null
         SyncManager.resetTestHooks()
         CloudBackupManager.resetStatusForTests(context)
@@ -61,9 +70,11 @@ class CloudBackupWorkerAndRestoreTest {
     }
 
     private fun clearAllStorage() {
-        context.databaseList().forEach { name ->
-            context.deleteDatabase(name)
-        }
+        context.databaseList()
+            .filterNot { it.startsWith("androidx.work") }
+            .forEach { name ->
+                context.deleteDatabase(name)
+            }
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().commit()
@@ -113,7 +124,8 @@ class CloudBackupWorkerAndRestoreTest {
     }
 
     @Test
-    fun cloudBackupWorkerUploadsVerifiedZipRecordsMetadataAndRetriesOnServerFailure() = runTest {
+    fun cloudBackupWorkerUploadsVerifiedZipRecordsMetadataAndRetriesOnServerFailure() {
+        runBlocking(Dispatchers.IO) {
         val nowMs = 1_762_700_000_000L
         SyncManager.ensureInitializedOffline(context)
         seedWorker(
@@ -232,10 +244,12 @@ class CloudBackupWorkerAndRestoreTest {
 
         val retryWorker = TestListenableWorkerBuilder<CloudBackupWorker>(context).build()
         assertEquals(ListenableWorker.Result.retry(), retryWorker.doWork())
+        }
     }
 
     @Test
-    fun mergeRestorePreservesNewerLiveEditsAndTombstonesOverOlderBackup() = runTest {
+    fun mergeRestorePreservesNewerLiveEditsAndTombstonesOverOlderBackup() {
+        runBlocking(Dispatchers.IO) {
         val tOld = 1_760_000_000_000L
         val tNew = System.currentTimeMillis() + 60_000L
 
@@ -310,6 +324,7 @@ class CloudBackupWorkerAndRestoreTest {
         assertNotNull(afterDelete)
         assertTrue("Newer deletion tombstone must not be resurrected by older backup", afterDelete!!.isDeleted)
         oldBackupZip.delete()
+        }
     }
 
     @Test
@@ -332,5 +347,43 @@ class CloudBackupWorkerAndRestoreTest {
         assertTrue(sql.contains("record_cloud_backup_metadata"))
         assertTrue(sql.contains("updated_at_ms"))
         assertTrue(sql.contains("max_workers"))
+    }
+
+    @Test
+    fun fetchPublicPlansUsesSelectWildcardAndParsesLegacyPlansSafely() {
+        val clientCandidates = listOf(
+            File("app/src/main/java/com/example/sync/SupabaseClient.kt"),
+            File("src/main/java/com/example/sync/SupabaseClient.kt"),
+            File("/app/app/src/main/java/com/example/sync/SupabaseClient.kt")
+        )
+        val clientFile = clientCandidates.firstOrNull { it.exists() }
+        assertNotNull("Expected SupabaseClient.kt to exist", clientFile)
+        val source = clientFile!!.readText()
+        assertTrue(source.contains("/rest/v1/subscription_plans?select=*&is_active=eq.true"))
+        assertFalse(source.contains("/rest/v1/subscription_plans?select=id,code,name,description,billing_period,price,currency,currency_name,currency_symbol,duration_days,discount_percent,sort_order,account_tier"))
+
+        val legacyPlansJson = """
+            [
+              {
+                "id": "plan-legacy-1",
+                "code": "monthly_pro",
+                "name": "الباقة الشهرية",
+                "description": "خطة قديمة بدون أعمدة المرحلة الثانية",
+                "billing_period": "MONTHLY",
+                "price": 3000.0,
+                "currency": "YER",
+                "duration_days": 30,
+                "discount_percent": 0.0
+              }
+            ]
+        """.trimIndent()
+        val parsed = SupabaseClient.parsePublicPlansAndConfigJson(legacyPlansJson, "[]")
+        assertEquals(1, parsed.plans.size)
+        val plan = parsed.plans.first()
+        assertEquals("monthly_pro", plan.code)
+        assertEquals(AccountTier.INDIVIDUAL, plan.accountTier)
+        assertEquals(1, plan.maxWorkers)
+        assertNull(plan.operationsLimit)
+        assertEquals("", plan.features)
     }
 }

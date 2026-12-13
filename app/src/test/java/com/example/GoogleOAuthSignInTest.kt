@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
+import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.AppDatabase
 import com.example.sync.AccountStatus
@@ -52,6 +53,7 @@ class GoogleOAuthSignInTest {
     val composeRule = createComposeRule()
 
     private lateinit var context: Context
+    private val createdViewModels = mutableListOf<SalaryViewModel>()
 
     @Before
     fun setup() {
@@ -70,6 +72,12 @@ class GoogleOAuthSignInTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.clearForTests() }
+        createdViewModels.clear()
+        try {
+            WorkManager.getInstance(context).cancelAllWork()
+        } catch (_: Exception) {
+        }
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -331,7 +339,7 @@ class GoogleOAuthSignInTest {
         SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
 
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = SalaryViewModel(app)
+        val vm = SalaryViewModel(app).also { createdViewModels.add(it) }
         vm.completeGoogleSignIn(
             Uri.parse("smartworker://auth/callback#access_token=$jwt&refresh_token=vm-refresh-1&expires_in=3600")
         )
