@@ -16,6 +16,7 @@ import com.example.data.LeaveRecord
 import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.sync.MoneyUtils
 import com.example.viewmodel.SalaryMetrics
 import java.text.SimpleDateFormat
 import java.util.*
@@ -35,20 +36,52 @@ object PdfPrintHelper {
                c1.get(Calendar.DAY_OF_YEAR) == c2.get(Calendar.DAY_OF_YEAR)
     }
 
-    private fun fmtInt(amount: Double): String = String.format(Locale.US, "%,d", amount.toInt())
+    private fun escapeHtml(text: String?): String {
+        if (text.isNullOrEmpty()) return ""
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&#39;")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
 
-    private fun fmtAbsInt(amount: Double): String = String.format(Locale.US, "%,d", Math.abs(amount.toInt()))
+    private fun fmtInt(amount: Double): String {
+        val rounded = MoneyUtils.roundMoney2(amount)
+        val nearestWhole = kotlin.math.round(rounded)
+        return if (kotlin.math.abs(rounded - nearestWhole) < 0.005) {
+            String.format(Locale.US, "%,d", nearestWhole.toLong())
+        } else {
+            String.format(Locale.US, "%,.2f", rounded)
+        }
+    }
 
-    private fun fmtQty(qty: Double): String =
-        if (qty % 1.0 == 0.0) qty.toInt().toString() else String.format(Locale.US, "%.1f", qty)
+    private fun fmtAbsInt(amount: Double): String = fmtInt(kotlin.math.abs(amount))
+
+    private fun fmtQty(qty: Double): String {
+        val rounded = MoneyUtils.roundMoney2(qty)
+        val nearestWhole = kotlin.math.round(rounded)
+        return if (kotlin.math.abs(rounded - nearestWhole) < 0.005) {
+            nearestWhole.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.1f", rounded)
+        }
+    }
 
     private fun formatBalanceHtml(balance: Double, currency: String, balanceDisplayMode: String): String {
         if (balanceDisplayMode == "END_OF_REPORT") return "-"
-        val bInt = balance.toInt()
+        val rounded = MoneyUtils.roundMoney2(balance)
+        val safeCurr = escapeHtml(currency)
         return when {
-            balance > 0.001 -> """<span style="color: #047857; font-weight: bold; white-space: nowrap;">له: ${String.format(Locale.US, "%,d", bInt)} $currency</span>"""
-            balance < -0.001 -> """<span style="color: #b91c1c; font-weight: bold; white-space: nowrap;">عليه: ${String.format(Locale.US, "%,d", Math.abs(bInt))} $currency</span>"""
-            else -> """<span style="color: #64748b; font-weight: bold; white-space: nowrap;">0 $currency</span>"""
+            rounded > 0.001 -> """<span style="color: #047857; font-weight: bold; white-space: nowrap;">له: ${fmtInt(rounded)} $safeCurr</span>"""
+            rounded < -0.001 -> """<span style="color: #b91c1c; font-weight: bold; white-space: nowrap;">عليه: ${fmtAbsInt(rounded)} $safeCurr</span>"""
+            else -> """<span style="color: #64748b; font-weight: bold; white-space: nowrap;">0 $safeCurr</span>"""
         }
     }
 
@@ -66,7 +99,7 @@ object PdfPrintHelper {
         leaves: List<LeaveRecord> = emptyList(),
         onSuccess: (() -> Unit)? = null
     ) {
-        val empName = if (settings.employeeName.isBlank()) "حسام الحطامي" else settings.employeeName
+        val empName = if (settings.employeeName.isBlank()) "العامل" else settings.employeeName.trim()
         val htmlContent = buildSalaryReportHtml(
             settings = settings,
             transactions = transactions,
@@ -103,7 +136,7 @@ object PdfPrintHelper {
             val webView = WebView(activity)
             webView.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    val employeeCleanName = empName.replace(" ", "_")
+                    val employeeCleanName = empName.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").trim('_').ifBlank { "العامل" }
                     val jobName = "كشف_حساب_$employeeCleanName"
 
                     val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -148,6 +181,7 @@ object PdfPrintHelper {
         val startWorkDateStr = startSdf.format(Date(settings.startWorkDate))
 
         val currency = if (settings.currency.isBlank()) "ريال" else settings.currency
+        val currencyHtml = escapeHtml(currency)
 
         val activeAllTransactions = transactions.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
@@ -177,13 +211,16 @@ object PdfPrintHelper {
         val lastDayMidnightMs = SalaryCalculationEngine.startOfDayMs(effectiveEndMs)
 
         val isPieceMode = settings.workMode == "PIECE"
-        val dailyWage = if (!isPieceMode && settings.monthlySalary > 0) settings.monthlySalary / 30.0 else if (!isPieceMode) 5000.0 else 0.0
+        val dailyWage = if (!isPieceMode) SalaryCalculationEngine.resolveDailyRateForDay(lastDayMidnightMs, settings, activeHistories) else 0.0
 
-        // Filter active transactions based on clamped date range & type filter
-        val rawFilteredTransactions = activeAllTransactions.filter { tx ->
-            val matchStart = tx.timestamp >= startCal.timeInMillis
-            val matchEnd = tx.timestamp <= endCal.timeInMillis
-            val matchType = when (transactionTypeFilter) {
+        // All active transactions inside the clamped date range (used for authoritative financial totals)
+        val periodTransactions = activeAllTransactions.filter { tx ->
+            tx.timestamp in startCal.timeInMillis..endCal.timeInMillis
+        }.sortedWith(compareBy({ it.timestamp }, { if (it.type == "SETTLEMENT") 1 else 0 }))
+
+        // Display-filtered transactions (for filtered table views only)
+        val filteredTransactions = periodTransactions.filter { tx ->
+            when (transactionTypeFilter) {
                 "SPENDING" -> tx.type == "SPENDING"
                 "DRAW" -> tx.type == "DRAW"
                 "ABSENCE" -> tx.type == "ABSENCE"
@@ -192,10 +229,7 @@ object PdfPrintHelper {
                 "SETTLEMENT" -> tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT"
                 else -> true
             }
-            matchStart && matchEnd && matchType
-        }.sortedWith(compareBy({ it.timestamp }, { if (it.type == "SETTLEMENT") 1 else 0 }))
-
-        val filteredTransactions = rawFilteredTransactions
+        }
 
         // Type filter label
         val typeFilterTitle = when (transactionTypeFilter) {
@@ -278,15 +312,19 @@ object PdfPrintHelper {
                 }
 
                 if (priorSettlement == null && settings.priorAbsenceCount > 0) {
-                    priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (dailyWage / 12.0)
+                    val baseDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(startCal.timeInMillis, settings, activeHistories)
+                    priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (baseDailyWage / 12.0)
                 }
             }
 
-            val computedOpening = if (settings.isSpendingDeductedFromSalary) {
-                baseOpening + priorEarnedSalary + priorDeposits - priorSpendings - priorDraws - priorAbsenceDeduction
-            } else {
-                baseOpening + priorEarnedSalary + priorDeposits - priorDraws - priorAbsenceDeduction
-            }
+            val cappedPriorAbsence = if (isPieceMode) 0.0 else minOf(MoneyUtils.roundMoney2(priorAbsenceDeduction), MoneyUtils.roundMoney2(priorEarnedSalary))
+            val computedOpening = MoneyUtils.roundMoney2(
+                if (settings.isSpendingDeductedFromSalary) {
+                    baseOpening + priorEarnedSalary + priorDeposits - priorSpendings - priorDraws - cappedPriorAbsence
+                } else {
+                    baseOpening + priorEarnedSalary + priorDeposits - priorDraws - cappedPriorAbsence
+                }
+            )
             Pair(computedOpening, startSdf.format(Date(startCal.timeInMillis)))
         }
 
@@ -316,7 +354,7 @@ object PdfPrintHelper {
         var absenceDeduction = 0.0
 
         val preCalcCal = Calendar.getInstance().apply {
-            timeInMillis = maxOf(startCal.timeInMillis, effectiveWorkStart)
+            timeInMillis = startCal.timeInMillis
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
@@ -338,7 +376,7 @@ object PdfPrintHelper {
                 totalEarnedSalaryInPeriod += dayDailyWage
             }
 
-            val dayTxs = filteredTransactions.filter { tx ->
+            val dayTxs = periodTransactions.filter { tx ->
                 SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
             }
 
@@ -367,22 +405,31 @@ object PdfPrintHelper {
         if (isPieceMode) {
             workedDaysInPeriod = pieceWorkDaysSet.size
         }
-        val totalPiecesDisplay = if (totalPiecesInPeriod % 1.0 == 0.0) totalPiecesInPeriod.toInt().toString() else String.format(Locale.US, "%.1f", totalPiecesInPeriod)
+        totalEarnedSalaryInPeriod = MoneyUtils.roundMoney2(totalEarnedSalaryInPeriod)
+        periodSpendings = MoneyUtils.roundMoney2(periodSpendings)
+        periodDraws = MoneyUtils.roundMoney2(periodDraws)
+        periodDeposits = MoneyUtils.roundMoney2(periodDeposits)
+        absenceDeduction = if (isPieceMode) 0.0 else minOf(MoneyUtils.roundMoney2(absenceDeduction), totalEarnedSalaryInPeriod)
+
+        val totalPiecesDisplay = fmtQty(totalPiecesInPeriod)
 
         val absenceDaysCount = absenceHoursTotal / 12.0
-        val hasOpeningOrSettlementTx = filteredTransactions.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
-        val openingCreditToAdd = if (reportOpeningBalance > 0.0 && !hasOpeningOrSettlementTx) reportOpeningBalance else 0.0
-        val openingDebtToAdd = if (reportOpeningBalance < -0.001 && !hasOpeningOrSettlementTx) Math.abs(reportOpeningBalance) else 0.0
-        val totalPeriodEntitlements = totalEarnedSalaryInPeriod + periodDeposits + openingCreditToAdd
-        val totalPeriodDrawsWithOpening = periodDraws + openingDebtToAdd
-        val finalNetBalance = if (settings.isSpendingDeductedFromSalary) {
-            reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodSpendings - periodDraws - absenceDeduction
-        } else {
-            reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodDraws - absenceDeduction
-        }
+        val hasOpeningOrSettlementTxPeriod = periodTransactions.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
+        val openingCreditToAdd = if (reportOpeningBalance > 0.0 && !hasOpeningOrSettlementTxPeriod) reportOpeningBalance else 0.0
+        val openingDebtToAdd = if (reportOpeningBalance < -0.001 && !hasOpeningOrSettlementTxPeriod) kotlin.math.abs(reportOpeningBalance) else 0.0
+        val totalPeriodEntitlements = MoneyUtils.roundMoney2(totalEarnedSalaryInPeriod + periodDeposits + openingCreditToAdd)
+        val totalPeriodDrawsWithOpening = MoneyUtils.roundMoney2(periodDraws + openingDebtToAdd)
+        val finalNetBalance = MoneyUtils.roundMoney2(
+            if (settings.isSpendingDeductedFromSalary) {
+                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodSpendings - periodDraws - absenceDeduction
+            } else {
+                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodDraws - absenceDeduction
+            }
+        )
         val isSummaryOnly = balanceDisplayMode == "SUMMARY_ONLY"
 
-        val empName = if (settings.employeeName.isBlank()) "حسام الحطامي" else settings.employeeName
+        val empName = if (settings.employeeName.isBlank()) "العامل" else settings.employeeName.trim()
+        val empNameHtml = escapeHtml(empName)
 
         // Build Paper-Optimized HTML Content
         val htmlContent = buildString {
@@ -391,7 +438,7 @@ object PdfPrintHelper {
                 <html dir="rtl" lang="ar">
                 <head>
                     <meta charset="UTF-8">
-                    <title>$typeFilterTitle - $empName</title>
+                    <title>$typeFilterTitle - $empNameHtml</title>
                     <style>
                         @page {
                             size: A4;
@@ -570,7 +617,7 @@ object PdfPrintHelper {
                     </div>
 
                     <div class="employee-card">
-                        <div class="employee-name">الموظف / العامل: $empName</div>
+                        <div class="employee-name">الموظف / العامل: $empNameHtml</div>
                         <div class="meta-grid">
                             <div class="meta-item">
                                 <span class="meta-label">تاريخ بدء العمل</span>
@@ -588,11 +635,11 @@ object PdfPrintHelper {
                             """ else """
                             <div class="meta-item">
                                 <span class="meta-label">الراتب الشهري المحدد</span>
-                                <span class="meta-value" style="color: #059669;">${fmtInt(settings.monthlySalary)} $currency</span>
+                                <span class="meta-value" style="color: #059669;">${fmtInt(settings.monthlySalary)} $currencyHtml</span>
                             </div>
                             <div class="meta-item">
                                 <span class="meta-label">الأجر اليومي المستحق</span>
-                                <span class="meta-value">${fmtInt(dailyWage)} $currency / يوم</span>
+                                <span class="meta-value">${fmtInt(dailyWage)} $currencyHtml / يوم</span>
                             </div>
                             """}
                             <div class="meta-item">
@@ -603,7 +650,7 @@ object PdfPrintHelper {
                     </div>
             """.trimIndent())
 
-            val pieceTxsForSummary = filteredTransactions.filter { it.type == "PIECE_WORK" }
+            val pieceTxsForSummary = periodTransactions.filter { it.type == "PIECE_WORK" }
 
             // Header Accounting Calculation Summary Box
             if (showTotalSummary || isSummaryOnly) {
@@ -613,14 +660,14 @@ object PdfPrintHelper {
                         """
                         <div class="step-item" style="border-color: #a7f3d0; background-color: #f0fdf4; flex: 1; min-width: 75px;">
                             <span style="color: #047857; display: block; font-size: 8.5px; font-weight: bold;">رصيد سابق له (+)</span>
-                            <span style="font-weight: bold; color: #047857;">+${fmtInt(reportOpeningBalance)} $currency</span>
+                            <span style="font-weight: bold; color: #047857;">+${fmtInt(reportOpeningBalance)} $currencyHtml</span>
                         </div>
                         """.trimIndent()
                     } else {
                         """
                         <div class="step-item" style="border-color: #fecaca; background-color: #fef2f2; flex: 1; min-width: 75px;">
                             <span style="color: #b91c1c; display: block; font-size: 8.5px; font-weight: bold;">سلف وسحب سابق عليه (-)</span>
-                            <span style="font-weight: bold; color: #b91c1c;">-${fmtAbsInt(reportOpeningBalance)} $currency</span>
+                            <span style="font-weight: bold; color: #b91c1c;">-${fmtAbsInt(reportOpeningBalance)} $currencyHtml</span>
                         </div>
                         """.trimIndent()
                     }
@@ -637,9 +684,9 @@ object PdfPrintHelper {
                     else -> "⚖️ إجمالي الصافي النهائي (الحساب مصفر ومتطابق تماماً)"
                 }
                 val finalRowAmount = when {
-                    finalNetBalance > 0.001 -> "له: ${fmtInt(finalNetBalance)} $currency"
-                    finalNetBalance < -0.001 -> "عليه: ${fmtAbsInt(finalNetBalance)} $currency"
-                    else -> "0 $currency"
+                    finalNetBalance > 0.001 -> "له: ${fmtInt(finalNetBalance)} $currencyHtml"
+                    finalNetBalance < -0.001 -> "عليه: ${fmtAbsInt(finalNetBalance)} $currencyHtml"
+                    else -> "0 $currencyHtml"
                 }
 
                 val summaryTitleStr = if (isPieceMode) {
@@ -652,14 +699,14 @@ object PdfPrintHelper {
                 val absenceSummaryBlock = if (!isPieceMode) """
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">خصم الغياب ($absDaysStr يوم) (-)</span>
-                                <span style="font-weight: bold; color: #b91c1c;">-${fmtInt(absenceDeduction)} $currency</span>
+                                <span style="font-weight: bold; color: #b91c1c;">-${fmtInt(absenceDeduction)} $currencyHtml</span>
                             </div>
                 """ else ""
 
                 val depositSummaryBlock = if (periodDeposits > 0.001) """
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي الإيداعات (+)</span>
-                                <span style="font-weight: bold; color: #0284c7;">+${fmtInt(periodDeposits)} $currency</span>
+                                <span style="font-weight: bold; color: #0284c7;">+${fmtInt(periodDeposits)} $currencyHtml</span>
                             </div>
                 """ else ""
 
@@ -678,13 +725,13 @@ object PdfPrintHelper {
                             val sumAmt = items.sumOf { it.amount }
                             val unitPriceVal = items.lastOrNull()?.pieceUnitPrice ?: 0.0
                             val qtyDisp = fmtQty(sumQty)
-                            val unitDisp = if (unitPriceVal > 0.0) "${fmtInt(unitPriceVal)} $currency" else "-"
+                            val unitDisp = if (unitPriceVal > 0.0) "${fmtInt(unitPriceVal)} $currencyHtml" else "-"
                             append("""
                                 <tr>
-                                    <td style="text-align: right; padding: 3px 6px; font-weight: bold; color: #0f172a;">$pName</td>
+                                    <td style="text-align: right; padding: 3px 6px; font-weight: bold; color: #0f172a;">${escapeHtml(pName)}</td>
                                     <td style="font-weight: bold; color: #059669; padding: 3px;">$qtyDisp قطعة</td>
                                     <td style="padding: 3px;">$unitDisp</td>
-                                    <td style="font-weight: bold; color: #047857; padding: 3px;">+${fmtInt(sumAmt)} $currency</td>
+                                    <td style="font-weight: bold; color: #047857; padding: 3px;">+${fmtInt(sumAmt)} $currencyHtml</td>
                                 </tr>
                             """.trimIndent())
                         }
@@ -710,13 +757,20 @@ object PdfPrintHelper {
                                         <td style="text-align: right; padding: 3px 6px; color: #065f46;">📌 الإجمالي الكلي للقطع:</td>
                                         <td style="color: #059669; padding: 3px;">$totalPiecesDisplay قطعة</td>
                                         <td style="padding: 3px;">-</td>
-                                        <td style="color: #047857; padding: 3px;">+${fmtInt(totalPieceEarnedSum)} $currency</td>
+                                        <td style="color: #047857; padding: 3px;">+${fmtInt(totalPieceEarnedSum)} $currencyHtml</td>
                                     </tr>
                                 </tbody>
                             </table>
                         </div>
                     """.trimIndent()
                 } else ""
+
+                val spendingLabel = if (settings.isSpendingDeductedFromSalary) {
+                    "إجمالي الصرفيات (-)"
+                } else {
+                    "إجمالي الصرفيات (غير مخصومة)"
+                }
+                val spendingDisplayPrefix = if (settings.isSpendingDeductedFromSalary) "-" else ""
 
                 // Notice: Earnings & Prior Credit FIRST (on the RIGHT in RTL), then Deductions;
                 // Net Balance badge FIRST (on the RIGHT in RTL) inside .step-final-row!
@@ -726,17 +780,17 @@ object PdfPrintHelper {
                         <div class="summary-grid" style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;">
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">$earnedSummaryLabel</span>
-                                <span style="font-weight: bold; color: #047857;">+${fmtInt(totalEarnedSalaryInPeriod)} $currency</span>
+                                <span style="font-weight: bold; color: #047857;">+${fmtInt(totalEarnedSalaryInPeriod)} $currencyHtml</span>
                             </div>
                             $priorBalanceGridItem
                             $depositSummaryBlock
                             <div class="step-item" style="flex: 1; min-width: 75px;">
-                                <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي الصرفيات (-)</span>
-                                <span style="font-weight: bold; color: #1d4ed8;">-${fmtInt(periodSpendings)} $currency</span>
+                                <span style="color: #64748b; display: block; font-size: 8.5px;">$spendingLabel</span>
+                                <span style="font-weight: bold; color: #1d4ed8;">$spendingDisplayPrefix${fmtInt(periodSpendings)} $currencyHtml</span>
                             </div>
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي السحبيات (-)</span>
-                                <span style="font-weight: bold; color: #b45309;">-${fmtInt(periodDraws)} $currency</span>
+                                <span style="font-weight: bold; color: #b45309;">-${fmtInt(periodDraws)} $currencyHtml</span>
                             </div>
                             $absenceSummaryBlock
                         </div>
@@ -829,8 +883,8 @@ object PdfPrintHelper {
             if (reportOpeningBalance != 0.0 && !hasOpeningOrSettlementTx) {
                 val isCredit = reportOpeningBalance > 0
                 val note = if (isCredit) "رصيد سابق مترحل دائن (مستحق له)" else "رصيد سابق مترحل مدين (سلف ومسحوبات سابقة عليه)"
-                val earnedCell = if (isCredit) "<span style='color: #047857; font-weight: bold;'>+${fmtInt(reportOpeningBalance)} $currency</span>" else "-"
-                val drawCell = if (!isCredit) "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(reportOpeningBalance)} $currency</span>" else "-"
+                val earnedCell = if (isCredit) "<span style='color: #047857; font-weight: bold;'>+${fmtInt(reportOpeningBalance)} $currencyHtml</span>" else "-"
+                val drawCell = if (!isCredit) "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(reportOpeningBalance)} $currencyHtml</span>" else "-"
                 val absenceOpeningCell = if (!isPieceMode) "<td>-</td>" else ""
                 append("""
                     <tr style="background-color: #f1f5f9; font-weight: bold;">
@@ -849,7 +903,7 @@ object PdfPrintHelper {
             val monthKeySdf = SimpleDateFormat("yyyy/MM", Locale.US)
 
             if (isSummaryOnly) {
-                val sumLoopStartMs = maxOf(startCal.timeInMillis, effectiveWorkStart)
+                val sumLoopStartMs = startCal.timeInMillis
                 val sumLoopCal = Calendar.getInstance().apply {
                     timeInMillis = sumLoopStartMs
                     set(Calendar.HOUR_OF_DAY, 0)
@@ -872,12 +926,12 @@ object PdfPrintHelper {
                     if (sMonthKey.isNotBlank() && (sMonthWorkDays > 0 || sMonthSpendings > 0 || sMonthDraws > 0 || sMonthAbsences > 0 || sMonthEarned > 0 || sMonthPieces > 0)) {
                         val effectiveDays = if (isPieceMode) sMonthPieceDays.size else sMonthWorkDays
                         val absSummaryCell = if (!isPieceMode) {
-                            """<td style="color: #b91c1c;">-${fmtInt(sMonthAbsences)} $currency</td>"""
+                            """<td style="color: #b91c1c;">-${fmtInt(sMonthAbsences)} $currencyHtml</td>"""
                         } else ""
                         val noteDesc = if (isPieceMode) {
                             val pDisp = fmtQty(sMonthPieces)
                             val typeDetails = if (sMonthPieceByType.isNotEmpty()) {
-                                val joined = sMonthPieceByType.entries.joinToString(" • ") { (name, q) -> "$name: ${fmtQty(q)} قطعة" }
+                                val joined = sMonthPieceByType.entries.joinToString(" • ") { (name, q) -> "${escapeHtml(name)}: ${fmtQty(q)} قطعة" }
                                 """<div style="font-size: 8.5px; color: #047857; font-weight: normal; margin-top: 2px;">الأصناف: $joined</div>"""
                             } else ""
                             """<div>🧵 إنتاج شهر $sMonthKey ($effectiveDays يوم • إجمالي $pDisp قطعة)</div>$typeDetails"""
@@ -887,10 +941,10 @@ object PdfPrintHelper {
                         append("""
                             <tr>
                                 <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
-                                <td style="color: #047857; font-weight: bold;">+${fmtInt(sMonthEarned)} $currency</td>
+                                <td style="color: #047857; font-weight: bold;">+${fmtInt(sMonthEarned)} $currencyHtml</td>
                                 $absSummaryCell
-                                <td style="color: #b45309;">-${fmtInt(sMonthDraws)} $currency</td>
-                                <td style="color: #1d4ed8;">-${fmtInt(sMonthSpendings)} $currency</td>
+                                <td style="color: #b45309;">-${fmtInt(sMonthDraws)} $currencyHtml</td>
+                                <td style="color: #1d4ed8;">-${fmtInt(sMonthSpendings)} $currencyHtml</td>
                                 <td style="text-align: right; padding-right: 6px; font-weight: bold;">$noteDesc</td>
                                 <td style="font-weight: bold;">$sMonthKey</td>
                             </tr>
@@ -920,41 +974,54 @@ object PdfPrintHelper {
                     val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
                             dayMidnight <= todayMidnight &&
                             (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
-                    if (isWorkDay && transactionTypeFilter == "ALL") {
-                        sMonthWorkDays++
-                        sMonthEarned += dayDailyWage
+                    if (isWorkDay) {
+                        if (transactionTypeFilter == "ALL") {
+                            sMonthWorkDays++
+                            sMonthEarned += dayDailyWage
+                        }
                         runningBalance += dayDailyWage
                     }
 
-                    val dayTxs = filteredTransactions.filter { tx ->
+                    val dayPeriodTxs = periodTransactions.filter { tx ->
                         SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
                     }
-                    for (tx in dayTxs) {
+                    for (tx in dayPeriodTxs) {
+                        val matchesFilter = transactionTypeFilter == "ALL" || when (transactionTypeFilter) {
+                            "SPENDING" -> tx.type == "SPENDING"
+                            "DRAW" -> tx.type == "DRAW"
+                            "ABSENCE" -> tx.type == "ABSENCE"
+                            "DEPOSIT" -> tx.type == "DEPOSIT"
+                            "PIECE_WORK" -> tx.type == "PIECE_WORK"
+                            "SETTLEMENT" -> tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT"
+                            else -> true
+                        }
                         when (tx.type) {
                             "SPENDING" -> {
-                                sMonthSpendings += tx.amount
+                                if (matchesFilter) sMonthSpendings += tx.amount
                                 if (settings.isSpendingDeductedFromSalary) runningBalance -= tx.amount
                             }
                             "DRAW" -> {
-                                sMonthDraws += tx.amount
+                                if (matchesFilter) sMonthDraws += tx.amount
                                 runningBalance -= tx.amount
                             }
                             "DEPOSIT" -> {
-                                sMonthEarned += tx.amount
+                                if (matchesFilter) sMonthEarned += tx.amount
                                 runningBalance += tx.amount
                             }
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                 val absDed = absHours * (dayDailyWage / 12.0)
-                                sMonthAbsences += absDed
+                                if (matchesFilter) sMonthAbsences += absDed
                                 runningBalance -= absDed
                             }
                             "PIECE_WORK" -> {
-                                sMonthEarned += tx.amount
-                                sMonthPieces += tx.pieceQuantity
-                                val pNameKey = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
-                                sMonthPieceByType[pNameKey] = (sMonthPieceByType[pNameKey] ?: 0.0) + tx.pieceQuantity
-                                sMonthPieceDays.add(dayMidnight)
+                                if (matchesFilter) {
+                                    sMonthEarned += tx.amount
+                                    sMonthPieces += tx.pieceQuantity
+                                    val pNameKey = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
+                                    sMonthPieceByType[pNameKey] = (sMonthPieceByType[pNameKey] ?: 0.0) + tx.pieceQuantity
+                                    sMonthPieceDays.add(dayMidnight)
+                                }
                                 runningBalance += tx.amount
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
@@ -1017,7 +1084,7 @@ object PdfPrintHelper {
                             val lStartStr = LeaveUtils.formatLeaveDate(currentLeave.startDate)
                             val lEndStr = if (currentLeave.endDate != null) LeaveUtils.formatLeaveDate(currentLeave.endDate) else "مستمرة حتى الآن"
                             val daysCount = LeaveUtils.calculateLeaveDays(currentLeave)
-                            val reasonText = if (currentLeave.reason.isNotBlank()) "(${currentLeave.reason})" else ""
+                            val reasonText = if (currentLeave.reason.isNotBlank()) "(${escapeHtml(currentLeave.reason)})" else ""
                             val leaveNoTxColspan = if (isPieceMode) 4 else 5
                             append("""
                                 <tr style="background-color: #f1f5f9; border-top: 1.5px solid #cbd5e1; border-bottom: 1.5px solid #cbd5e1; font-weight: bold;">
@@ -1041,7 +1108,7 @@ object PdfPrintHelper {
                             // Case 2: Leave WITH transactions -> Header banner for leave start
                             val lStartStr = LeaveUtils.formatLeaveDate(currentLeave.startDate)
                             val lEndStr = if (currentLeave.endDate != null) LeaveUtils.formatLeaveDate(currentLeave.endDate) else "حتى الآن"
-                            val reasonText = if (currentLeave.reason.isNotBlank()) "(${currentLeave.reason})" else ""
+                            val reasonText = if (currentLeave.reason.isNotBlank()) "(${escapeHtml(currentLeave.reason)})" else ""
                             val leaveStartColspan = if (isPieceMode) 5 else 6
                             append("""
                                 <tr style="background-color: #f8fafc; border-top: 1.5px dashed #94a3b8; font-weight: bold;">
@@ -1058,16 +1125,16 @@ object PdfPrintHelper {
                     val activeHist = activeHistories.filter { hist ->
                         SalaryCalculationEngine.startOfDayMs(hist.effectiveStartDate) <= dayMidnight
                     }.maxByOrNull { it.effectiveStartDate }
-                    
-                    val dayDailyWage = activeHist?.dailyRate ?: (if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0)
+
+                    val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
 
                     // Display salary rate change notification row if this day marks a rate effective start
                     if (!isPieceMode && activeHist != null && isSameDay(dayMidnight, activeHist.effectiveStartDate)) {
-                        val rateNote = if (activeHist.note.isNotBlank()) " - ${activeHist.note}" else ""
+                        val rateNote = if (activeHist.note.isNotBlank()) " - ${escapeHtml(activeHist.note)}" else ""
                         append("""
                             <tr style="background-color: #f0fdf4; border-top: 2px dashed #16a34a; border-bottom: 2px dashed #16a34a; font-weight: bold;">
                                 <td colspan="7" style="text-align: center; color: #15803d; padding: 7px; font-size: 13px;">
-                                    📢 تم اعتماد/تحديث الراتب الشهري: ${fmtInt(activeHist.monthlySalary)} $currency (الأجر اليومي: ${fmtInt(activeHist.dailyRate)} $currency)$rateNote - ابتداءً من $formattedDate
+                                    📢 تم اعتماد/تحديث الراتب الشهري: ${fmtInt(activeHist.monthlySalary)} $currencyHtml (الأجر اليومي: ${fmtInt(activeHist.dailyRate)} $currencyHtml)$rateNote - ابتداءً من $formattedDate
                                 </td>
                             </tr>
                         """.trimIndent())
@@ -1076,12 +1143,12 @@ object PdfPrintHelper {
                     if (mKey != currentMonthKey) {
                         if (currentMonthKey.isNotBlank() && (monthSpendings > 0 || monthDraws > 0 || monthAbsences > 0 || monthEarned > 0 || monthPieces > 0)) {
                             val monthFifthCell = if (!isPieceMode) {
-                                """<td style="color: #b91c1c;">-${fmtInt(monthAbsences)} $currency</td>"""
+                                """<td style="color: #b91c1c;">-${fmtInt(monthAbsences)} $currencyHtml</td>"""
                             } else ""
                             val monthTitleHtml = if (isPieceMode) {
                                 val mpDisp = fmtQty(monthPieces)
                                 val typeDetails = if (monthPieceByType.isNotEmpty()) {
-                                    val joined = monthPieceByType.entries.joinToString(" • ") { (name, q) -> "$name: ${fmtQty(q)} قطعة" }
+                                    val joined = monthPieceByType.entries.joinToString(" • ") { (name, q) -> "${escapeHtml(name)}: ${fmtQty(q)} قطعة" }
                                     """<div style="font-size: 8.5px; color: #047857; font-weight: normal;">إجمالي $mpDisp قطعة ($joined)</div>"""
                                 } else ""
                                 """<div>📌 ملخص نهاية شهر ($currentMonthKey):</div>$typeDetails"""
@@ -1092,10 +1159,10 @@ object PdfPrintHelper {
                             append("""
                                 <tr style="background-color: #f0fdf4; border-top: 1.5px solid #059669; border-bottom: 1.5px solid #059669; font-weight: bold;">
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
-                                    <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
+                                    <td style="color: #047857;">+${fmtInt(monthEarned)} $currencyHtml</td>
                                     $monthFifthCell
-                                    <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
-                                    <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
+                                    <td style="color: #b45309;">-${fmtInt(monthDraws)} $currencyHtml</td>
+                                    <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currencyHtml</td>
                                     <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$monthTitleHtml</td>
                                 </tr>
                             """.trimIndent())
@@ -1127,7 +1194,7 @@ object PdfPrintHelper {
                             append("""
                                 <tr>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
-                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currency</span></td>
+                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
                                     <td>-</td>
                                     <td>-</td>
                                     <td>-</td>
@@ -1139,7 +1206,8 @@ object PdfPrintHelper {
                     } else {
                         var dailyWageCredited = false
                         for (tx in dayTxList) {
-                            val noteText = tx.voiceText?.takeIf { it.isNotBlank() } ?: ""
+                            val rawNoteText = tx.voiceText?.takeIf { it.isNotBlank() } ?: ""
+                            val noteText = escapeHtml(rawNoteText)
 
                             var spendingCell = "-"
                             var drawCell = "-"
@@ -1152,9 +1220,9 @@ object PdfPrintHelper {
                                     val isCredit = tx.amount >= 0
                                     noteLabel = if (noteText.isNotBlank()) noteText else if (isCredit) "رصيد افتتاحي سابق دائن (له)" else "رصيد افتتاحي سابق مدين (سلف ومسحوبات عليه)"
                                     if (isCredit) {
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
                                     } else {
-                                        drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(tx.amount)} $currency</span>"
+                                        drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(tx.amount)} $currencyHtml</span>"
                                     }
                                     runningBalance = tx.amount
                                 }
@@ -1162,9 +1230,9 @@ object PdfPrintHelper {
                                     val isCredit = tx.amount >= 0
                                     noteLabel = if (noteText.isNotBlank()) noteText else if (isCredit) "🔒 تصفية وإقفال حساب وتدوير رصيد دائن (له)" else "🔒 تصفية وإقفال حساب وتدوير رصيد مدين (عليه)"
                                     if (isCredit) {
-                                        earnedCell = "<span style='color: #6b21a8; font-weight: bold;'>تدوير له: +${fmtInt(tx.amount)} $currency</span>"
+                                        earnedCell = "<span style='color: #6b21a8; font-weight: bold;'>تدوير له: +${fmtInt(tx.amount)} $currencyHtml</span>"
                                     } else {
-                                        drawCell = "<span style='color: #b45309; font-weight: bold;'>تدوير عليه: ${fmtAbsInt(tx.amount)} $currency</span>"
+                                        drawCell = "<span style='color: #b45309; font-weight: bold;'>تدوير عليه: ${fmtAbsInt(tx.amount)} $currencyHtml</span>"
                                     }
                                     runningBalance = tx.amount
                                     dailyWageCredited = true
@@ -1175,7 +1243,7 @@ object PdfPrintHelper {
                                     } else {
                                         if (noteText.isNotBlank()) noteText else "إيداع / دفعة للحساب"
                                     }
-                                    earnedCell = "<span style='color: #0284c7; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
+                                    earnedCell = "<span style='color: #0284c7; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
                                     monthEarned += tx.amount
                                     runningBalance += tx.amount
                                 }
@@ -1185,14 +1253,14 @@ object PdfPrintHelper {
                                     } else {
                                         if (noteText.isNotBlank()) noteText else "صرفة يومية"
                                     }
-                                    spendingCell = "<span style='color: #1d4ed8; font-weight: bold;'>${fmtInt(tx.amount)} $currency</span>"
+                                    spendingCell = "<span style='color: #1d4ed8; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
                                     monthSpendings += tx.amount
                                     val spendingImpact = if (settings.isSpendingDeductedFromSalary) tx.amount else 0.0
 
                                     if (!dailyWageCredited && isWorkDay) {
                                         runningBalance += (dayDailyWage - spendingImpact)
                                         monthEarned += dayDailyWage
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currency</span>"
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
                                         dailyWageCredited = true
                                     } else {
                                         runningBalance -= spendingImpact
@@ -1204,13 +1272,13 @@ object PdfPrintHelper {
                                     } else {
                                         if (noteText.isNotBlank()) noteText else "سحبية / سلفة"
                                     }
-                                    drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currency</span>"
+                                    drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
                                     monthDraws += tx.amount
 
                                     if (!dailyWageCredited && isWorkDay) {
                                         runningBalance += (dayDailyWage - tx.amount)
                                         monthEarned += dayDailyWage
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currency</span>"
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
                                         dailyWageCredited = true
                                     } else {
                                         runningBalance -= tx.amount
@@ -1219,15 +1287,15 @@ object PdfPrintHelper {
                                 "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                     val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                     val absDed = absHours * (dayDailyWage / 12.0)
-                                    val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${AbsenceUtils.formatAbsenceHoursDescription(absHours)})"
+                                    val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
                                     noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
-                                    absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currency</span>"
+                                    absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
                                     monthAbsences += absDed
 
                                     if (!dailyWageCredited && isWorkDay) {
                                         runningBalance += (dayDailyWage - absDed)
                                         monthEarned += dayDailyWage
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currency</span>"
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
                                         dailyWageCredited = true
                                     } else {
                                         runningBalance -= absDed
@@ -1235,17 +1303,18 @@ object PdfPrintHelper {
                                 }
                                 "PIECE_WORK" -> {
                                     val qtyDisplay = fmtQty(tx.pieceQuantity)
-                                    val pNameDisplay = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
-                                    val extraNote = if (noteText.isNotBlank() && !noteText.contains(pNameDisplay)) "<div style='font-size: 8px; color: #64748b;'>ملاحظة: $noteText</div>" else ""
+                                    val rawPName = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
+                                    val pNameDisplay = escapeHtml(rawPName)
+                                    val extraNote = if (rawNoteText.isNotBlank() && !rawNoteText.contains(rawPName)) "<div style='font-size: 8px; color: #64748b;'>ملاحظة: $noteText</div>" else ""
                                     noteLabel = """
                                         <div style="font-weight: bold; color: #0f172a;">✂️ إنتاج: $pNameDisplay</div>
-                                        <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currency</b></div>
+                                        <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currencyHtml</b></div>
                                         $extraNote
                                     """.trimIndent()
-                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
+                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
                                     monthEarned += tx.amount
                                     monthPieces += tx.pieceQuantity
-                                    monthPieceByType[pNameDisplay] = (monthPieceByType[pNameDisplay] ?: 0.0) + tx.pieceQuantity
+                                    monthPieceByType[rawPName] = (monthPieceByType[rawPName] ?: 0.0) + tx.pieceQuantity
                                     runningBalance += tx.amount
                                 }
                             }
@@ -1275,7 +1344,7 @@ object PdfPrintHelper {
                             append("""
                                 <tr>
                                     <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
-                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currency</span></td>
+                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
                                     $absDailyCell
                                     <td>-</td>
                                     <td>-</td>
@@ -1304,12 +1373,12 @@ object PdfPrintHelper {
 
                 if (currentMonthKey.isNotBlank() && (monthSpendings > 0 || monthDraws > 0 || monthAbsences > 0 || monthEarned > 0 || monthPieces > 0)) {
                     val finalMonthFifthCell = if (!isPieceMode) {
-                        """<td style="color: #b91c1c;">-${fmtInt(monthAbsences)} $currency</td>"""
+                        """<td style="color: #b91c1c;">-${fmtInt(monthAbsences)} $currencyHtml</td>"""
                     } else ""
                     val finalMonthTitleHtml = if (isPieceMode) {
                         val mpDisp = fmtQty(monthPieces)
                         val typeDetails = if (monthPieceByType.isNotEmpty()) {
-                            val joined = monthPieceByType.entries.joinToString(" • ") { (name, q) -> "$name: ${fmtQty(q)} قطعة" }
+                            val joined = monthPieceByType.entries.joinToString(" • ") { (name, q) -> "${escapeHtml(name)}: ${fmtQty(q)} قطعة" }
                             """<div style="font-size: 8.5px; color: #047857; font-weight: normal;">إجمالي $mpDisp قطعة ($joined)</div>"""
                         } else ""
                         """<div>📌 ملخص نهاية شهر ($currentMonthKey):</div>$typeDetails"""
@@ -1320,91 +1389,144 @@ object PdfPrintHelper {
                     append("""
                         <tr style="background-color: #f0fdf4; border-top: 1.5px solid #059669; border-bottom: 1.5px solid #059669; font-weight: bold;">
                             <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, "AFTER_EACH_TX")}</td>
-                            <td style="color: #047857;">+${fmtInt(monthEarned)} $currency</td>
+                            <td style="color: #047857;">+${fmtInt(monthEarned)} $currencyHtml</td>
                             $finalMonthFifthCell
-                            <td style="color: #b45309;">-${fmtInt(monthDraws)} $currency</td>
-                            <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currency</td>
+                            <td style="color: #b45309;">-${fmtInt(monthDraws)} $currencyHtml</td>
+                            <td style="color: #1d4ed8;">-${fmtInt(monthSpendings)} $currencyHtml</td>
                             <td colspan="2" style="text-align: right; color: #166534; padding: 5px;">$finalMonthTitleHtml</td>
                         </tr>
                     """.trimIndent())
                 }
             } else {
-                // Type-filtered list (e.g. SPENDING only, DRAW only, etc.)
-                for (tx in filteredTransactions) {
-                    val formattedDate = itemSdf.format(Date(tx.timestamp))
-                    val noteText = tx.voiceText?.takeIf { it.isNotBlank() } ?: ""
+                // Type-filtered list (e.g. SPENDING only, DRAW only, etc.):
+                // Compute true chronological running balance across work days and all periodTransactions,
+                // and emit rows only for matching filteredTransactions.
+                val filteredLoopCal = Calendar.getInstance().apply {
+                    timeInMillis = startCal.timeInMillis
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                while (filteredLoopCal.timeInMillis <= lastDayMidnightMs) {
+                    val dayMidnight = filteredLoopCal.timeInMillis
+                    val formattedDate = itemSdf.format(Date(dayMidnight))
+                    val inLeave = LeaveUtils.isDayInLeave(dayMidnight, activeLeaves)
+                    val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
+                    val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
+                            dayMidnight <= todayMidnight &&
+                            (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
 
-                    var spendingCell = "-"
-                    var drawCell = "-"
-                    var absenceCell = "-"
-                    var earnedCell = "-"
-                    var noteLabel = ""
+                    val dayPeriodTxs = periodTransactions.filter { tx ->
+                        SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
+                    }
+                    var dailyWageApplied = false
 
-                    when (tx.type) {
-                        "SPENDING" -> {
-                            noteLabel = if (noteText.isNotBlank()) noteText else "صرفة يومية"
-                            spendingCell = "<span style='color: #1d4ed8; font-weight: bold;'>${fmtInt(tx.amount)} $currency</span>"
-                            runningBalance -= tx.amount
+                    for (tx in dayPeriodTxs) {
+                        if (!dailyWageApplied && isWorkDay && tx.type != "SETTLEMENT" && tx.type != "OPENING_BALANCE") {
+                            runningBalance += dayDailyWage
+                            dailyWageApplied = true
                         }
-                        "DRAW" -> {
-                            noteLabel = if (noteText.isNotBlank()) noteText else "سحبية / سلفة"
-                            drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currency</span>"
-                            runningBalance -= tx.amount
-                        }
-                        "ABSENCE" -> {
-                            val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                            val absDed = absHours * (dailyWage / 12.0)
-                            val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${AbsenceUtils.formatAbsenceHoursDescription(absHours)})"
-                            noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
-                            absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currency</span>"
-                            runningBalance -= absDed
-                        }
-                        "DEPOSIT" -> {
-                            noteLabel = if (noteText.isNotBlank()) noteText else "إيداع / دفعة للحساب"
-                            earnedCell = "<span style='color: #0284c7; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
-                            runningBalance += tx.amount
-                        }
-                        "PIECE_WORK" -> {
-                            val qtyDisplay = fmtQty(tx.pieceQuantity)
-                            val pNameDisplay = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
-                            val extraNote = if (noteText.isNotBlank() && !noteText.contains(pNameDisplay)) "<div style='font-size: 8px; color: #64748b;'>ملاحظة: $noteText</div>" else ""
-                            noteLabel = """
-                                <div style="font-weight: bold; color: #0f172a;">✂️ إنتاج: $pNameDisplay</div>
-                                <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currency</b></div>
-                                $extraNote
-                            """.trimIndent()
-                            earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
-                            runningBalance += tx.amount
-                        }
-                        else -> {
-                            val isCredit = tx.amount >= 0
-                            val defaultLabel = when (tx.type) {
-                                "OPENING_BALANCE" -> if (isCredit) "رصيد افتتاحي سابق دائن (له)" else "رصيد افتتاحي سابق مدين (عليه)"
-                                "SETTLEMENT" -> if (isCredit) "تصفية وتدوير رصيد دائن (له)" else "تصفية وتدوير رصيد مدين (عليه)"
-                                else -> "تصفية / رصيد"
+                        when (tx.type) {
+                            "SPENDING" -> if (settings.isSpendingDeductedFromSalary) runningBalance -= tx.amount
+                            "DRAW" -> runningBalance -= tx.amount
+                            "DEPOSIT", "PIECE_WORK" -> runningBalance += tx.amount
+                            "ABSENCE" -> if (!isPieceMode && !inLeave) {
+                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                runningBalance -= absHours * (dayDailyWage / 12.0)
                             }
-                            noteLabel = if (noteText.isNotBlank()) noteText else defaultLabel
-                            if (isCredit) {
-                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currency</span>"
-                            } else {
-                                drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(tx.amount)} $currency</span>"
+                            "OPENING_BALANCE", "SETTLEMENT" -> {
+                                runningBalance = tx.amount
+                                if (tx.type == "SETTLEMENT") dailyWageApplied = true
                             }
-                            runningBalance = tx.amount
                         }
+
+                        val isMatch = when (transactionTypeFilter) {
+                            "SPENDING" -> tx.type == "SPENDING"
+                            "DRAW" -> tx.type == "DRAW"
+                            "ABSENCE" -> tx.type == "ABSENCE"
+                            "DEPOSIT" -> tx.type == "DEPOSIT"
+                            "PIECE_WORK" -> tx.type == "PIECE_WORK"
+                            "SETTLEMENT" -> tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT"
+                            else -> true
+                        }
+                        if (!isMatch) continue
+
+                        val rawNoteText = tx.voiceText?.takeIf { it.isNotBlank() } ?: ""
+                        val noteText = escapeHtml(rawNoteText)
+
+                        var spendingCell = "-"
+                        var drawCell = "-"
+                        var absenceCell = "-"
+                        var earnedCell = "-"
+                        var noteLabel = ""
+
+                        when (tx.type) {
+                            "SPENDING" -> {
+                                noteLabel = if (noteText.isNotBlank()) noteText else "صرفة يومية"
+                                spendingCell = "<span style='color: #1d4ed8; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            "DRAW" -> {
+                                noteLabel = if (noteText.isNotBlank()) noteText else "سحبية / سلفة"
+                                drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            "ABSENCE" -> {
+                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absDed = absHours * (dayDailyWage / 12.0)
+                                val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
+                                noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
+                                absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
+                            }
+                            "DEPOSIT" -> {
+                                noteLabel = if (noteText.isNotBlank()) noteText else "إيداع / دفعة للحساب"
+                                earnedCell = "<span style='color: #0284c7; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            "PIECE_WORK" -> {
+                                val qtyDisplay = fmtQty(tx.pieceQuantity)
+                                val rawPName = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
+                                val pNameDisplay = escapeHtml(rawPName)
+                                val extraNote = if (rawNoteText.isNotBlank() && !rawNoteText.contains(rawPName)) "<div style='font-size: 8px; color: #64748b;'>ملاحظة: $noteText</div>" else ""
+                                noteLabel = """
+                                    <div style="font-weight: bold; color: #0f172a;">✂️ إنتاج: $pNameDisplay</div>
+                                    <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currencyHtml</b></div>
+                                    $extraNote
+                                """.trimIndent()
+                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            else -> {
+                                val isCredit = tx.amount >= 0
+                                val defaultLabel = when (tx.type) {
+                                    "OPENING_BALANCE" -> if (isCredit) "رصيد افتتاحي سابق دائن (له)" else "رصيد افتتاحي سابق مدين (عليه)"
+                                    "SETTLEMENT" -> if (isCredit) "تصفية وتدوير رصيد دائن (له)" else "تصفية وتدوير رصيد مدين (عليه)"
+                                    else -> "تصفية / رصيد"
+                                }
+                                noteLabel = if (noteText.isNotBlank()) noteText else defaultLabel
+                                if (isCredit) {
+                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                                } else {
+                                    drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtAbsInt(tx.amount)} $currencyHtml</span>"
+                                }
+                            }
+                        }
+
+                        val absFilteredCell = if (!isPieceMode) "<td>$absenceCell</td>" else ""
+                        append("""
+                            <tr>
+                                <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                <td>$earnedCell</td>
+                                $absFilteredCell
+                                <td>$drawCell</td>
+                                <td>$spendingCell</td>
+                                <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
+                                <td>$formattedDate</td>
+                            </tr>
+                        """.trimIndent())
                     }
 
-                    val absFilteredCell = if (!isPieceMode) "<td>$absenceCell</td>" else ""
-                    append("""
-                        <tr>
-                            <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
-                            <td>$earnedCell</td>
-                            $absFilteredCell
-                            <td>$drawCell</td>
-                            <td>$spendingCell</td>
-                            <td style="text-align: right; padding-right: 6px;">$noteLabel</td>
-                            <td>$formattedDate</td>
-                        </tr>
-                    """.trimIndent())
+                    if (!dailyWageApplied && isWorkDay) {
+                        runningBalance += dayDailyWage
+                    }
+                    filteredLoopCal.add(Calendar.DAY_OF_YEAR, 1)
                 }
             }
 
@@ -1428,24 +1550,25 @@ object PdfPrintHelper {
             val finalRowTitleColor = if (finalNetBalance > 0.001) "#065f46" else if (finalNetBalance < -0.001) "#991b1b" else "#334155"
 
             val finalBalanceCell = if (finalNetBalance > 0.001) {
-                """<td style="color: #047857; font-size: 11px; font-weight: bold; background-color: #d1fae5; white-space: nowrap;">له: ${fmtInt(finalNetBalance)} $currency</td>"""
+                """<td style="color: #047857; font-size: 11px; font-weight: bold; background-color: #d1fae5; white-space: nowrap;">له: ${fmtInt(finalNetBalance)} $currencyHtml</td>"""
             } else if (finalNetBalance < -0.001) {
-                """<td style="color: #b91c1c; font-size: 11px; font-weight: bold; background-color: #fee2e2; white-space: nowrap;">عليه: ${fmtAbsInt(finalNetBalance)} $currency</td>"""
+                """<td style="color: #b91c1c; font-size: 11px; font-weight: bold; background-color: #fee2e2; white-space: nowrap;">عليه: ${fmtAbsInt(finalNetBalance)} $currencyHtml</td>"""
             } else {
-                """<td style="color: #475569; font-size: 11px; font-weight: bold; background-color: #f1f5f9; white-space: nowrap;">0 $currency</td>"""
+                """<td style="color: #475569; font-size: 11px; font-weight: bold; background-color: #f1f5f9; white-space: nowrap;">0 $currencyHtml</td>"""
             }
 
             val footerFifthCell = if (!isPieceMode) {
-                """<td style="color: #b91c1c;">-${fmtInt(absenceDeduction)} $currency</td>"""
+                """<td style="color: #b91c1c;">-${fmtInt(absenceDeduction)} $currencyHtml</td>"""
             } else ""
+            val footerSpendingPrefix = if (settings.isSpendingDeductedFromSalary) "-" else ""
 
             append("""
                 <tr style="$finalRowClass font-size: 10.5px; font-weight: bold;">
                     $finalBalanceCell
-                    <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currency</td>
+                    <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currencyHtml</td>
                     $footerFifthCell
-                    <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currency</td>
-                    <td style="color: #1d4ed8;">-${fmtInt(periodSpendings)} $currency</td>
+                    <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currencyHtml</td>
+                    <td style="color: #1d4ed8;">$footerSpendingPrefix${fmtInt(periodSpendings)} $currencyHtml</td>
                     <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 6px;">$finalRowTitle</td>
                 </tr>
             """.trimIndent())
@@ -1473,8 +1596,63 @@ object PdfPrintHelper {
         cutoffDateMs: Long? = null,
         onSuccess: (() -> Unit)? = null
     ) {
+        val dateSdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+        val cutoffDateStr = cutoffDateMs?.let { dateSdf.format(Date(it)) }
+        val htmlContent = buildWorkerBalancesHtml(workerBalances, cutoffDateMs)
+
+        val activity = findActivity(context)
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            Log.w("PdfPrintHelper", "Cannot launch worker balances PDF print: no active Activity found.")
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext ?: context,
+                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        activity.runOnUiThread {
+            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+                return@runOnUiThread
+            }
+            val webView = WebView(activity)
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    val jobName = if (cutoffDateStr != null) "كشف_أرصدة_العمال_حتى_${cutoffDateStr.replace("/", "-")}" else "كشف_أرصدة_العمال"
+
+                    val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        webView.createPrintDocumentAdapter(jobName)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        webView.createPrintDocumentAdapter()
+                    }
+
+                    printManager.print(
+                        jobName,
+                        printAdapter,
+                        PrintAttributes.Builder().build()
+                    )
+                    Log.d("PdfPrintHelper", "PDF_SUCCESS")
+                    Toast.makeText(activity, "جاري فتح كشف أرصدة العمال ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
+                    onSuccess?.invoke()
+                }
+            }
+
+            webView.loadDataWithBaseURL(null, htmlContent, "text/html", "utf-8", null)
+        }
+    }
+
+    internal fun buildWorkerBalancesHtml(
+        workerBalances: List<com.example.viewmodel.WorkerBalanceItem>,
+        cutoffDateMs: Long? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
         val sdf = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
-        val dateString = sdf.format(Date())
+        val dateString = sdf.format(Date(nowMs))
         val dateSdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         val cutoffDateStr = cutoffDateMs?.let { dateSdf.format(Date(it)) }
 
@@ -1614,21 +1792,22 @@ object PdfPrintHelper {
             if (workerBalances.isNotEmpty()) {
                 append("""<div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">""")
                 byCurrency.forEach { (curr, groupWorkers) ->
+                    val currHtml = escapeHtml(curr)
                     val sumPositive = groupWorkers.filter { it.netBalance > 0.001 }.sumOf { it.netBalance }
                     val sumNegative = groupWorkers.filter { it.netBalance < -0.001 }.sumOf { Math.abs(it.netBalance) }
                     val grandNet = groupWorkers.sumOf { it.netBalance }
                     val netBg = if (grandNet > 0.001) "#ecfdf5" else if (grandNet < -0.001) "#fef2f2" else "#f8fafc"
                     val netBorder = if (grandNet > 0.001) "#059669" else if (grandNet < -0.001) "#dc2626" else "#64748b"
                     val netText = when {
-                        grandNet > 0.001 -> "له: ${fmtInt(grandNet)} $curr"
-                        grandNet < -0.001 -> "عليه: ${fmtAbsInt(grandNet)} $curr"
-                        else -> "0 $curr"
+                        grandNet > 0.001 -> "له: ${fmtInt(grandNet)} $currHtml"
+                        grandNet < -0.001 -> "عليه: ${fmtAbsInt(grandNet)} $currHtml"
+                        else -> "0 $currHtml"
                     }
                     // Put Grand Net Total FIRST (on the RIGHT in RTL)
                     append("""
                         <div style="flex: 1; min-width: 240px; background-color: $netBg; border: 1.5px solid $netBorder; border-radius: 8px; padding: 8px 12px;">
                             <div style="font-weight: bold; font-size: 11px; color: #0f172a; margin-bottom: 6px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; text-align: right;">
-                                📊 ملخص الإجمالي العام (${groupWorkers.size} عمال - $curr):
+                                📊 ملخص الإجمالي العام (${groupWorkers.size} عمال - $currHtml):
                             </div>
                             <div style="display: flex; justify-content: space-between; gap: 6px; font-size: 10px;">
                                 <div style="background: $netBorder; padding: 4px 8px; border-radius: 5px; flex: 1.1; text-align: center; color: #fff;">
@@ -1637,11 +1816,11 @@ object PdfPrintHelper {
                                 </div>
                                 <div style="background: #fff; padding: 4px 8px; border-radius: 5px; border: 1px solid #a7f3d0; flex: 1; text-align: center;">
                                     <span style="color: #64748b; display: block; font-size: 9px;">إجمالي المستحق للعمال (له)</span>
-                                    <span style="color: #047857; font-weight: bold;">+${fmtInt(sumPositive)} $curr</span>
+                                    <span style="color: #047857; font-weight: bold;">+${fmtInt(sumPositive)} $currHtml</span>
                                 </div>
                                 <div style="background: #fff; padding: 4px 8px; border-radius: 5px; border: 1px solid #fecaca; flex: 1; text-align: center;">
                                     <span style="color: #64748b; display: block; font-size: 9px;">إجمالي السلف على العمال (عليه)</span>
-                                    <span style="color: #b91c1c; font-weight: bold;">-${fmtInt(sumNegative)} $curr</span>
+                                    <span style="color: #b91c1c; font-weight: bold;">-${fmtInt(sumNegative)} $currHtml</span>
                                 </div>
                             </div>
                         </div>
@@ -1675,6 +1854,8 @@ object PdfPrintHelper {
             } else {
                 workerBalances.forEachIndexed { index, worker ->
                     val startDateStr = dateSdf.format(Date(worker.startWorkDate))
+                    val wCurrHtml = escapeHtml(worker.currency)
+                    val wNameHtml = escapeHtml(worker.workerName)
                     val salaryStr = if (worker.workMode == "PIECE") {
                         if (worker.totalPieces > 0) {
                             val pDisp = fmtQty(worker.totalPieces)
@@ -1683,18 +1864,18 @@ object PdfPrintHelper {
                             "نظام القطعة 🧵"
                         }
                     } else if (worker.monthlySalary > 0) {
-                        "${fmtInt(worker.monthlySalary)} ${worker.currency}"
+                        "${fmtInt(worker.monthlySalary)} $wCurrHtml"
                     } else {
                         "غير محدد"
                     }
                     val balanceHtml = when {
                         worker.netBalance > 0.001 -> {
                             val amt = fmtInt(worker.netBalance)
-                            """<span class="badge-positive">له: $amt ${worker.currency}</span>"""
+                            """<span class="badge-positive">له: $amt $wCurrHtml</span>"""
                         }
                         worker.netBalance < -0.001 -> {
                             val amt = fmtAbsInt(worker.netBalance)
-                            """<span class="badge-negative">عليه: $amt ${worker.currency}</span>"""
+                            """<span class="badge-negative">عليه: $amt $wCurrHtml</span>"""
                         }
                         else -> {
                             """<span class="badge-zero">لا يوجد رصيد</span>"""
@@ -1704,11 +1885,11 @@ object PdfPrintHelper {
                     append("""
                         <tr>
                             <td>${index + 1}</td>
-                            <td style="font-weight: bold; text-align: right; padding-right: 10px; color: #0f172a;">${worker.workerName}</td>
+                            <td style="font-weight: bold; text-align: right; padding-right: 10px; color: #0f172a;">$wNameHtml</td>
                             <td>$salaryStr</td>
                             <td>$startDateStr</td>
-                            <td style="color: #047857; font-weight: bold;">+${fmtInt(worker.totalEarned)} ${worker.currency}</td>
-                            <td style="color: #b91c1c; font-weight: bold;">-${fmtInt(worker.totalDeductions)} ${worker.currency}</td>
+                            <td style="color: #047857; font-weight: bold;">+${fmtInt(worker.totalEarned)} $wCurrHtml</td>
+                            <td style="color: #b91c1c; font-weight: bold;">-${fmtInt(worker.totalDeductions)} $wCurrHtml</td>
                             <td>$balanceHtml</td>
                         </tr>
                     """.trimIndent())
@@ -1716,22 +1897,23 @@ object PdfPrintHelper {
 
                 // Grand Total Footer Row(s) grouped by currency
                 byCurrency.forEach { (curr, groupWorkers) ->
+                    val currHtml = escapeHtml(curr)
                     val sumEarned = groupWorkers.sumOf { it.totalEarned }
                     val sumDed = groupWorkers.sumOf { it.totalDeductions }
                     val grandNet = groupWorkers.sumOf { it.netBalance }
                     val grandRowBg = if (grandNet > 0.001) "#ecfdf5" else if (grandNet < -0.001) "#fef2f2" else "#f1f5f9"
                     val grandBorder = if (grandNet > 0.001) "#059669" else if (grandNet < -0.001) "#dc2626" else "#64748b"
                     val grandBadge = when {
-                        grandNet > 0.001 -> """<span class="badge-positive" style="font-size: 11px;">له: ${fmtInt(grandNet)} $curr</span>"""
-                        grandNet < -0.001 -> """<span class="badge-negative" style="font-size: 11px;">عليه: ${fmtAbsInt(grandNet)} $curr</span>"""
-                        else -> """<span class="badge-zero">0 $curr</span>"""
+                        grandNet > 0.001 -> """<span class="badge-positive" style="font-size: 11px;">له: ${fmtInt(grandNet)} $currHtml</span>"""
+                        grandNet < -0.001 -> """<span class="badge-negative" style="font-size: 11px;">عليه: ${fmtAbsInt(grandNet)} $currHtml</span>"""
+                        else -> """<span class="badge-zero">0 $currHtml</span>"""
                     }
-                    val totalTitle = if (byCurrency.size > 1) "📌 الإجمالي العام ($curr):" else "📌 الإجمالي العام لجميع العمال (${groupWorkers.size}):"
+                    val totalTitle = if (byCurrency.size > 1) "📌 الإجمالي العام ($currHtml):" else "📌 الإجمالي العام لجميع العمال (${groupWorkers.size}):"
                     append("""
                         <tr style="background-color: $grandRowBg; border-top: 2px solid $grandBorder; border-bottom: 2px solid $grandBorder; font-weight: bold; font-size: 11px;">
                             <td colspan="4" style="text-align: right; padding-right: 10px; color: #0f172a;">$totalTitle</td>
-                            <td style="color: #047857;">+${fmtInt(sumEarned)} $curr</td>
-                            <td style="color: #b91c1c;">-${fmtInt(sumDed)} $curr</td>
+                            <td style="color: #047857;">+${fmtInt(sumEarned)} $currHtml</td>
+                            <td style="color: #b91c1c;">-${fmtInt(sumDed)} $currHtml</td>
                             <td>$grandBadge</td>
                         </tr>
                     """.trimIndent())
@@ -1750,50 +1932,6 @@ object PdfPrintHelper {
                 </html>
             """.trimIndent())
         }
-
-        val activity = findActivity(context)
-        if (activity == null || activity.isFinishing || activity.isDestroyed) {
-            Log.w("PdfPrintHelper", "Cannot launch worker balances PDF print: no active Activity found.")
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(
-                    context.applicationContext ?: context,
-                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            return
-        }
-
-        activity.runOnUiThread {
-            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-            if (printManager == null) {
-                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
-                return@runOnUiThread
-            }
-            val webView = WebView(activity)
-            webView.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    val jobName = if (cutoffDateStr != null) "كشف_أرصدة_العمال_حتى_${cutoffDateStr.replace("/", "-")}" else "كشف_أرصدة_العمال"
-
-                    val printAdapter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        webView.createPrintDocumentAdapter(jobName)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        webView.createPrintDocumentAdapter()
-                    }
-
-                    printManager.print(
-                        jobName,
-                        printAdapter,
-                        PrintAttributes.Builder().build()
-                    )
-                    Log.d("PdfPrintHelper", "PDF_SUCCESS")
-                    Toast.makeText(activity, "جاري فتح كشف أرصدة العمال ونظام الطباعة / PDF...", Toast.LENGTH_SHORT).show()
-                    onSuccess?.invoke()
-                }
-            }
-
-            webView.loadDataWithBaseURL(null, htmlContent, "text/html", "utf-8", null)
-        }
+        return htmlContent
     }
 }

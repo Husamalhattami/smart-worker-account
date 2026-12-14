@@ -70,7 +70,7 @@ object SalaryCalculationEngine {
         val activeHist = salaryHistories.asSequence()
             .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
             .maxByOrNull { it.effectiveStartDate }
-        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0
+        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
     }
 
     fun resolveDailyRateAtTimestamp(
@@ -81,7 +81,7 @@ object SalaryCalculationEngine {
         val activeHist = salaryHistories.asSequence()
             .filter { !it.isDeleted && it.effectiveStartDate <= timestampMs }
             .maxByOrNull { it.effectiveStartDate }
-        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0
+        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
     }
 
     fun calculateSalaryMetrics(
@@ -139,7 +139,7 @@ object SalaryCalculationEngine {
                 dayCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            currentDailyRate = resolveDailyRateAtTimestamp(minOf(nowMs, effectiveEndMs), settings, activeHistories)
+            currentDailyRate = resolveDailyRateForDay(startOfDayMs(minOf(nowMs, effectiveEndMs)), settings, activeHistories)
             val currentHourlyRate = currentDailyRate / 12.0
 
             // Skip ABSENCE deductions on any day covered by an official LeaveRecord
@@ -153,7 +153,7 @@ object SalaryCalculationEngine {
 
             absenceDeduction = validAbsenceTxs.sumOf { tx ->
                 val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                val txRate = resolveDailyRateAtTimestamp(tx.timestamp, settings, activeHistories)
+                val txRate = resolveDailyRateForDay(startOfDayMs(tx.timestamp), settings, activeHistories)
                 txHours * (txRate / 12.0)
             } + (settings.priorAbsenceCount * 12.0 * currentHourlyRate)
 
@@ -189,7 +189,7 @@ object SalaryCalculationEngine {
                         pieceName = name,
                         totalQuantity = items.sumOf { it.pieceQuantity },
                         unitPrice = items.lastOrNull()?.pieceUnitPrice ?: 0.0,
-                        totalEarned = items.sumOf { it.amount }
+                        totalEarned = MoneyUtils.roundMoney2(items.sumOf { it.amount })
                     )
                 }
         } else {
@@ -305,7 +305,7 @@ object SalaryCalculationEngine {
             }
 
             if (priorSettlement == null && settings.priorAbsenceCount > 0) {
-                val currentDailyRate = if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 5000.0
+                val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
                 absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
             }
         }
@@ -391,7 +391,7 @@ object SalaryCalculationEngine {
             }
 
             if (settings.priorAbsenceCount > 0) {
-                val currentDailyRate = resolveDailyRateAtTimestamp(effectiveCutoffMs, settings, activeHistories)
+                val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
                 absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
             }
         }
@@ -506,7 +506,7 @@ object SalaryCalculationEngine {
                 }
 
                 if (isFirstPeriod && settings.priorAbsenceCount > 0) {
-                    val rate = resolveDailyRateAtTimestamp(sCutoffMs, settings, activeHistories)
+                    val rate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
                     periodAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (rate / 12.0)
                 }
             }

@@ -140,6 +140,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
     val cloudAuthBusy by viewModel.cloudAuthBusy.collectAsStateWithLifecycle()
     val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
+    val offerGoogleBrowserFallback by viewModel.offerGoogleBrowserFallback.collectAsStateWithLifecycle()
     val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
     val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
     val plansSyncError by viewModel.plansSyncError.collectAsStateWithLifecycle()
@@ -361,7 +362,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     ) {
     if (appSecurityState.isEnabled && !isAppUnlocked) {
         AppLockScreen(
-            correctPin = appSecurityState.pin,
+            onVerifyPin = { entered -> viewModel.verifyAppPin(entered) },
             biometricEnabled = appSecurityState.isBiometricEnabled,
             onUnlockSuccess = { isAppUnlocked = true }
         )
@@ -378,6 +379,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         WelcomeLoginScreen(
             registeredUsers = registeredUsers,
             alwaysOpenDefaultAccount = alwaysOpenDefaultAccount,
+            cloudAccount = localAccountState,
             onToggleAlwaysOpen = { enabled, targetUser ->
                 viewModel.setAlwaysOpenDefaultAccount(enabled, targetUser)
             },
@@ -423,6 +425,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 viewModel.clearCloudAuthError()
                 showCloudAuthDialog = true
             },
+            onOpenAccountSync = {
+                showAccountSyncDialog = true
+            },
+            onOpenAdminDashboard = if (localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true) {
+                {
+                    viewModel.clearAdminError()
+                    showAdminDashboardDialog = true
+                    viewModel.loadAdminDashboard()
+                }
+            } else null,
             onOpenLocalBackupRestore = {
                 viewModel.refreshSavedBackupFiles()
                 showBackupDialog = true
@@ -834,7 +846,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             ReportActionSection(
                 onShareClick = {
                     val rText = viewModel.getReportText()
-                    val empName = settingsState?.employeeName ?: "حسام الحطامي"
+                    val empName = settingsState?.employeeName?.takeIf { it.isNotBlank() } ?: "العامل"
                     shareReport(context, rText, empName)
                 },
                 onPrintClick = {
@@ -1369,9 +1381,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         employeeName = employeeName,
                         voiceEnabled = curr.voiceEnabled,
                         openingBalance = openingBalance,
-                        securityEnabled = curr.securityEnabled,
-                        securityPin = curr.securityPin,
-                        biometricEnabled = curr.biometricEnabled,
+                        securityEnabled = appSecurityState.isEnabled,
+                        securityPin = "",
+                        biometricEnabled = appSecurityState.isBiometricEnabled,
                         autoAddDailySpending = autoAddDailySpending,
                         isSpendingDeductedFromSalary = isSpendingDeductedFromSalary,
                         isWorkPaused = isWorkPaused,
@@ -1426,7 +1438,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         voiceEnabled = voiceEnabled,
                         openingBalance = curr.openingBalance,
                         securityEnabled = securityEnabled,
-                        securityPin = securityPin,
+                        securityPin = "",
                         biometricEnabled = biometricEnabled,
                         autoAddDailySpending = curr.autoAddDailySpending,
                         isSpendingDeductedFromSalary = curr.isSpendingDeductedFromSalary,
@@ -1605,6 +1617,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onGoogleSignIn = {
                 viewModel.signInWithGoogleNative(activity ?: context)
+            },
+            showGoogleBrowserFallback = offerGoogleBrowserFallback,
+            onGoogleBrowserSignIn = {
+                try {
+                    val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl()
+                    val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl))
+                    context.startActivity(browserIntent)
+                } catch (_: Exception) {
+                    viewModel.reportCloudAuthError("تعذر فتح المتصفح لإتمام الدخول عبر صفحة Google.")
+                }
             },
             onDismiss = { showCloudAuthDialog = false }
         )
@@ -3491,7 +3513,8 @@ fun SettingsDialog(
 
     // Security States (Global App-Level Security)
     var securityEnabled by remember { mutableStateOf(currentAppSecurity.isEnabled) }
-    var securityPinInput by remember { mutableStateOf(currentAppSecurity.pin) }
+    var securityPinInput by remember { mutableStateOf("") }
+    var securityPinError by remember { mutableStateOf<String?>(null) }
     var biometricEnabled by remember { mutableStateOf(currentAppSecurity.isBiometricEnabled) }
 
     // Theme & Language Modes State
@@ -3752,10 +3775,17 @@ fun SettingsDialog(
                         onValueChange = { input ->
                             if (input.length <= 4 && input.all { char -> char.isDigit() }) {
                                 securityPinInput = input
+                                securityPinError = null
                             }
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        placeholder = { Text("مثلاً: 1234", color = Color.Gray) },
+                        placeholder = {
+                            Text(
+                                if (currentAppSecurity.hasPinSet) "اتركه فارغاً للإبقاء على الرمز الحالي أو أدخل 4 أرقام"
+                                else "أدخل رمز PIN جديداً (4 أرقام)",
+                                color = Color.Gray
+                            )
+                        },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -3766,6 +3796,13 @@ fun SettingsDialog(
                             unfocusedTextColor = LocalAppColors.current.text
                         )
                     )
+                    if (securityPinError != null) {
+                        Text(
+                            text = securityPinError.orEmpty(),
+                            color = CrimsonRed,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     val biometricManager = BiometricManager.from(context)
                     val isBiometricAvailable = biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
                     if (isBiometricAvailable) {
@@ -3807,17 +3844,23 @@ fun SettingsDialog(
 
                     Button(
                         onClick = {
-                            onSave(
-                                voiceEnabled,
-                                dailyReminderEnabled,
-                                dailyReminderHour,
-                                dailyReminderMinute,
-                                securityEnabled,
-                                securityPinInput,
-                                biometricEnabled,
-                                themeMode,
-                                selectedAppLanguage
-                            )
+                            val needsNewPin = securityEnabled && !currentAppSecurity.hasPinSet && securityPinInput.length < 4
+                            val partialNewPin = securityEnabled && securityPinInput.isNotEmpty() && securityPinInput.length < 4
+                            if (needsNewPin || partialNewPin) {
+                                securityPinError = "يرجى إدخال رمز PIN مكون من 4 أرقام"
+                            } else {
+                                onSave(
+                                    voiceEnabled,
+                                    dailyReminderEnabled,
+                                    dailyReminderHour,
+                                    dailyReminderMinute,
+                                    securityEnabled,
+                                    securityPinInput,
+                                    biometricEnabled,
+                                    themeMode,
+                                    selectedAppLanguage
+                                )
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                         modifier = Modifier.weight(1f)
@@ -4832,7 +4875,7 @@ fun UserSettingsDialog(
                             val priorSpendings = priorSpendingsInput.toDoubleOrNull() ?: 0.0
                             val priorDraws = priorDrawsInput.toDoubleOrNull() ?: 0.0
                             val currencyVal = if (currencyInput.isBlank()) "ريال يمني" else currencyInput.trim()
-                            val employeeNameVal = if (employeeNameInput.isBlank()) "حسام الحطامي" else employeeNameInput.trim()
+                            val employeeNameVal = if (employeeNameInput.isBlank()) "العامل" else employeeNameInput.trim()
                             val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                             val openingBalance = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
@@ -5632,7 +5675,7 @@ fun showBiometricPrompt(
 
 @Composable
 fun AppLockScreen(
-    correctPin: String,
+    onVerifyPin: (String) -> Boolean,
     biometricEnabled: Boolean,
     onUnlockSuccess: () -> Unit
 ) {
@@ -5791,7 +5834,7 @@ fun AppLockScreen(
                                             statusMessage = "الرجاء إدخال الرمز السري للدخول"
                                             
                                             if (pinEntered.length == 4) {
-                                                if (pinEntered == correctPin) {
+                                                if (onVerifyPin(pinEntered)) {
                                                     onUnlockSuccess()
                                                 } else {
                                                     pinEntered = ""
@@ -7248,7 +7291,10 @@ fun WelcomeLoginScreen(
     onDeleteUser: (String) -> Unit,
     onPrintBalancesReport: (() -> Unit)? = null,
     onOpenCloudAuth: (() -> Unit)? = null,
-    onOpenLocalBackupRestore: (() -> Unit)? = null
+    onOpenLocalBackupRestore: (() -> Unit)? = null,
+    cloudAccount: com.example.sync.LocalAccountEntity? = null,
+    onOpenAccountSync: (() -> Unit)? = null,
+    onOpenAdminDashboard: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var rememberChoice by remember(alwaysOpenDefaultAccount) { mutableStateOf(alwaysOpenDefaultAccount) }
@@ -7326,7 +7372,64 @@ fun WelcomeLoginScreen(
                 textAlign = TextAlign.Center
             )
 
-            if (onOpenCloudAuth != null) {
+            if (cloudAccount?.isAuthenticatedUser == true) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EmeraldGreen.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("welcome_signed_in_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "متصل بالسحابة: ${cloudAccount.email.ifBlank { cloudAccount.displayName.ifBlank { cloudAccount.contactInfo } }}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = LocalAppColors.current.text
+                            )
+                        }
+                        if (cloudAccount.isAdmin && onOpenAdminDashboard != null) {
+                            Button(
+                                onClick = onOpenAdminDashboard,
+                                colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("welcome_admin_dashboard_button")
+                            ) {
+                                Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("فتح لوحة إدارة النظام", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (onOpenAccountSync != null) {
+                            OutlinedButton(
+                                onClick = onOpenAccountSync,
+                                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("welcome_account_sync_button")
+                            ) {
+                                Icon(Icons.Default.CloudSync, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("حساب السحابة والمزامنة", color = EmeraldGreen, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            } else if (onOpenCloudAuth != null) {
                 OutlinedButton(
                     onClick = onOpenCloudAuth,
                     border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),

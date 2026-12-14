@@ -1146,6 +1146,10 @@ object BackupManager {
                                 throw IllegalStateException("تعذر تجهيز ملف قاعدة البيانات المؤقت للاستعادة.")
                             }
                             AppDatabase.normalizeTempSqliteJournalMode(stagedCopy)
+                            val (stagedValid, stagedErr) = AppDatabase.verifySqliteFileIntegrity(stagedCopy)
+                            if (!stagedValid) {
+                                throw IllegalStateException("فشل التحقق من سلامة ملف قاعدة البيانات: ${stagedErr.orEmpty()}")
+                            }
 
                             val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
                             targetDbsTouched.add(dbName)
@@ -1234,6 +1238,10 @@ object BackupManager {
                                 val tempExtract = extractedMap[normalizedKey]
                                     ?: throw IllegalStateException("بيانات العامل (${worker.workerName}) غير موجودة في الأرشيف.")
                                 AppDatabase.normalizeTempSqliteJournalMode(tempExtract)
+                                val (entryValid, entryErr) = AppDatabase.verifySqliteFileIntegrity(tempExtract)
+                                if (!entryValid) {
+                                    throw IllegalStateException("قاعدة بيانات العامل (${worker.workerName}) غير سليمة: ${entryErr.orEmpty()}")
+                                }
 
                                 val dbName = AppDatabase.getDatabaseNameForUser(worker.workerName)
                                 targetDbsTouched.add(dbName)

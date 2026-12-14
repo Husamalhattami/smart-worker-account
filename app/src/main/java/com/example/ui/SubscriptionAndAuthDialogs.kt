@@ -49,9 +49,12 @@ fun CloudAuthDialog(
     onRegister: (name: String, emailOrPhone: String, password: String) -> Unit,
     onSignIn: (emailOrPhone: String, password: String) -> Unit,
     onGoogleSignIn: () -> Unit = {},
+    showGoogleBrowserFallback: Boolean = false,
+    onGoogleBrowserSignIn: () -> Unit = {},
+    initialSignInMode: Boolean = true,
     onDismiss: () -> Unit
 ) {
-    var isSignInMode by remember { mutableStateOf(false) }
+    var isSignInMode by remember(initialSignInMode) { mutableStateOf(initialSignInMode) }
     var name by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
     var emailOrPhone by remember(account?.email, account?.phone) {
         mutableStateOf(account?.email?.ifBlank { account.phone }.orEmpty())
@@ -59,6 +62,10 @@ fun CloudAuthDialog(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var activeAuthAction by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isBusy) {
+        if (!isBusy) activeAuthAction = null
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -131,7 +138,7 @@ fun CloudAuthDialog(
                 if (!isSignInMode) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = { name = it; validationError = null },
                         label = { Text("الاسم الكامل") },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                         singleLine = true,
@@ -141,7 +148,7 @@ fun CloudAuthDialog(
 
                 OutlinedTextField(
                     value = emailOrPhone,
-                    onValueChange = { emailOrPhone = it },
+                    onValueChange = { emailOrPhone = it; validationError = null },
                     label = { Text("البريد الإلكتروني أو رقم الهاتف") },
                     leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null) },
                     singleLine = true,
@@ -150,7 +157,7 @@ fun CloudAuthDialog(
 
                 OutlinedTextField(
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { password = it; validationError = null },
                     label = { Text("كلمة المرور (6 أحرف فأكثر)") },
                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                     trailingIcon = {
@@ -198,6 +205,7 @@ fun CloudAuthDialog(
                             return@Button
                         }
                         validationError = null
+                        activeAuthAction = "SUBMIT"
                         if (isSignInMode) {
                             onSignIn(contactTrim, password)
                         } else {
@@ -212,7 +220,7 @@ fun CloudAuthDialog(
                         .heightIn(min = 50.dp)
                         .testTag("auth_submit_button")
                 ) {
-                    if (isBusy) {
+                    if (isBusy && activeAuthAction != "GOOGLE") {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
                     } else {
                         Text(
@@ -246,6 +254,7 @@ fun CloudAuthDialog(
                 OutlinedButton(
                     onClick = {
                         validationError = null
+                        activeAuthAction = "GOOGLE"
                         onGoogleSignIn()
                     },
                     enabled = !isBusy,
@@ -256,17 +265,56 @@ fun CloudAuthDialog(
                         .heightIn(min = 50.dp)
                         .testTag("auth_google_signin_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AccountCircle,
-                        contentDescription = "تسجيل الدخول عبر Google",
-                        tint = EarnedBlue
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "المتابعة بحساب Google",
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.text
-                    )
+                    if (isBusy && activeAuthAction == "GOOGLE") {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = EarnedBlue)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "جاري المصادقة عبر Google...",
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.AccountCircle,
+                            contentDescription = "تسجيل الدخول عبر Google",
+                            tint = EarnedBlue
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "المتابعة بحساب Google",
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                    }
+                }
+
+                if (showGoogleBrowserFallback) {
+                    OutlinedButton(
+                        onClick = {
+                            validationError = null
+                            activeAuthAction = "GOOGLE"
+                            onGoogleBrowserSignIn()
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_google_browser_fallback_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = "الدخول الآمن عبر صفحة Google",
+                            tint = EarnedBlue
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "الدخول الآمن عبر صفحة Google (بديل)",
+                            fontWeight = FontWeight.Bold,
+                            color = EarnedBlue
+                        )
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.*
+import com.example.util.GoogleSignInHelper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,7 +28,8 @@ sealed interface AuthActionResult {
         val account: LocalAccountEntity,
         val recoveredWorkersCount: Int = 0,
         val recoveredOperationsCount: Int = 0,
-        val recoveredWorkers: List<String> = emptyList()
+        val recoveredWorkers: List<String> = emptyList(),
+        val cloudSyncWarning: String? = null
     ) : AuthActionResult
     data class Error(val message: String) : AuthActionResult
 }
@@ -71,6 +73,7 @@ data class ManualPaymentSubmission(
 
 object SyncManager {
     private const val TAG = "SyncManager"
+    private const val TAG_AUTH = "SyncAuth"
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
@@ -288,7 +291,7 @@ object SyncManager {
                         eventId = UUID.nameUUIDFromBytes("backfill_worker:$normalizedKey".toByteArray()).toString()
                     )
                 }
-                workerDb.transactionDao().getAllTransactionsDirect().forEach { tx ->
+                workerDb.transactionDao().getAllTransactionsIncludingDeletedDirect().forEach { tx ->
                     enqueueInternal(
                         dao = dao,
                         entityType = "TRANSACTION",
@@ -298,7 +301,7 @@ object SyncManager {
                         eventId = UUID.nameUUIDFromBytes("backfill_tx:${tx.clientUuid}".toByteArray()).toString()
                     )
                 }
-                workerDb.salaryHistoryDao().getAllSalaryHistoriesDirect().forEach { h ->
+                workerDb.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().forEach { h ->
                     enqueueInternal(
                         dao = dao,
                         entityType = "SALARY_HISTORY",
@@ -308,7 +311,7 @@ object SyncManager {
                         eventId = UUID.nameUUIDFromBytes("backfill_sh:${h.clientUuid}".toByteArray()).toString()
                     )
                 }
-                workerDb.leaveDao().getAllLeavesDirect().forEach { l ->
+                workerDb.leaveDao().getAllLeavesIncludingDeletedDirect().forEach { l ->
                     enqueueInternal(
                         dao = dao,
                         entityType = "LEAVE",
@@ -318,7 +321,7 @@ object SyncManager {
                         eventId = UUID.nameUUIDFromBytes("backfill_leave:${l.clientUuid}".toByteArray()).toString()
                     )
                 }
-                workerDb.pieceTypeDao().getAllPieceTypesDirect().forEach { pt ->
+                workerDb.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().forEach { pt ->
                     enqueueInternal(
                         dao = dao,
                         entityType = "PIECE_TYPE",
@@ -448,8 +451,12 @@ object SyncManager {
             }
         }
 
+        if (account.isAuthenticatedUser && !session.isAnonymous) {
+            account = verifyAndPersistAdminFlag(context, dao, account, session)
+        }
+
         val remaining = dao.getPendingCountDirect()
-        return SyncRunResult.Success(syncedEventsCount = totalSynced, pendingEventsCount = remaining)
+        return@withLock SyncRunResult.Success(syncedEventsCount = totalSynced, pendingEventsCount = remaining)
     }
 
     suspend fun refreshStatusFromServer(context: Context): LocalAccountEntity? {
@@ -597,12 +604,16 @@ object SyncManager {
         if (!transport.isConfigured()) {
             return AuthActionResult.Error("يرجى إعداد مفتاح Supabase في الإعدادات السحابية أولاً")
         }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return AuthActionResult.Error("لا يوجد اتصال بالإنترنت. يرجى الاتصال بالشبكة لإنشاء الحساب.")
+        }
         val (_, phoneExtracted) = SupabaseClient.normalizeAuthEmail(emailOrPhone)
         val emailField = if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else ""
         val phoneField = if (emailOrPhone.contains("@")) account0.phone else emailOrPhone.trim()
 
         return when (val authRes = transport.signUpWithCredentials(context, emailOrPhone, password, displayName, phoneField)) {
             is TransportCallResult.Success -> {
+                Log.d(TAG_AUTH, "registerCloudCredentials succeeded: userId=${authRes.data.userId}")
                 val dao = db(context).syncDao()
                 val updatedLocal = account0.copy(
                     displayName = displayName.trim().ifBlank { account0.displayName },
@@ -617,13 +628,27 @@ object SyncManager {
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
-                var finalAcc = if (bootRes is TransportCallResult.Success) {
-                    applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
-                } else updatedLocal
+                var syncWarning: String? = null
+                var finalAcc = when (bootRes) {
+                    is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
+                    is TransportCallResult.HttpError -> {
+                        Log.w(TAG_AUTH, "registerCloudCredentials bootstrap HttpError: code=${bootRes.code}, msg=${bootRes.message}")
+                        syncWarning = "تم إنشاء الحساب لكن تعذر مزامنة الباقات بالكامل (HTTP ${bootRes.code})."
+                        val fallback = transport.fetchOwnProfileFallback(context, authRes.data)
+                        if (fallback is TransportCallResult.Success && fallback.data.found) {
+                            applyServerStatus(context, dao, updatedLocal, fallback.data, authRes.data)
+                        } else updatedLocal
+                    }
+                    is TransportCallResult.NetworkError -> {
+                        Log.w(TAG_AUTH, "registerCloudCredentials bootstrap NetworkError: ${bootRes.message}")
+                        updatedLocal
+                    }
+                    TransportCallResult.NotConfigured -> updatedLocal
+                }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
                 syncNow(context)
-                AuthActionResult.Success(finalAcc)
+                AuthActionResult.Success(finalAcc, cloudSyncWarning = syncWarning)
             }
             is TransportCallResult.HttpError -> AuthActionResult.Error(friendlyAuthError(authRes.message))
             is TransportCallResult.NetworkError -> AuthActionResult.Error("لا يوجد اتصال بالإنترنت: ${authRes.message}")
@@ -635,14 +660,18 @@ object SyncManager {
         context: Context,
         emailOrPhone: String,
         password: String
-    ): AuthActionResult {
+    ): AuthActionResult = syncMutex.withLock {
         val account0 = ensureInitializedOffline(context)
         if (!transport.isConfigured()) {
-            return AuthActionResult.Error("يرجى إعداد مفتاح Supabase أولاً")
+            return@withLock AuthActionResult.Error("يرجى إعداد مفتاح Supabase أولاً")
         }
-        Log.d(TAG_CLOUD_RECOVERY, "signInCloudCredentials start: identifier=${emailOrPhone.trim()}")
-        return when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return@withLock AuthActionResult.Error("لا يوجد اتصال بالإنترنت. يرجى الاتصال بالشبكة لتسجيل الدخول.")
+        }
+        Log.d(TAG_AUTH, "signInCloudCredentials start: identifierType=${if (emailOrPhone.contains("@")) "email" else "phone"}")
+        when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
             is TransportCallResult.Success -> {
+                Log.d(TAG_AUTH, "signInCloudCredentials auth succeeded: userId=${authRes.data.userId}, isAnon=${authRes.data.isAnonymous}")
                 val dao = db(context).syncDao()
                 val sessionEmail = authRes.data.email.trim().lowercase()
                     .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
@@ -662,19 +691,54 @@ object SyncManager {
                 dao.upsertAccount(updatedLocal)
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+                var syncWarning: String? = null
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, updatedLocal, meta, dao.getFirstInstallEvent())
                 var finalAcc = when (bootRes) {
                     is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                     is TransportCallResult.HttpError -> {
-                        Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during sign-in: code=${bootRes.code}, msg=${bootRes.message}")
-                        return AuthActionResult.Error("تم التحقق من كلمة المرور لكن تعذر مزامنة حالة الحساب (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}")
+                        Log.e(TAG_AUTH, "bootstrapOfflineAccount HttpError during sign-in: code=${bootRes.code}, msg=${bootRes.message}")
+                        if (bootRes.code == 401 || bootRes.code == 403) {
+                            return@withLock AuthActionResult.Error("تم رفض الجلسة من الخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}")
+                        }
+                        // Fallback when bootstrap_offline_account fails due to server schema mismatch (e.g. missing Phase 2 column)
+                        val statusFallback = transport.fetchAccountStatus(context, authRes.data, updatedLocal)
+                        if (statusFallback is TransportCallResult.Success && statusFallback.data.found) {
+                            syncWarning = "تم تسجيل الدخول لكن تعذر تحديث التهيئة الكاملة على الخادم (HTTP ${bootRes.code})."
+                            applyServerStatus(context, dao, updatedLocal, statusFallback.data, authRes.data)
+                        } else {
+                            when (val profileFallback = transport.fetchOwnProfileFallback(context, authRes.data)) {
+                                is TransportCallResult.Success -> {
+                                    if (!profileFallback.data.found) {
+                                        Log.e(TAG_AUTH, "fetchOwnProfileFallback found=false for userId=${authRes.data.userId}")
+                                        return@withLock AuthActionResult.Error(
+                                            "تم التحقق من كلمة المرور لكن لم يُعثر على ملف الحساب في جدول profiles لهذا المستخدم (auth_user_id غير مرتبط)."
+                                        )
+                                    }
+                                    syncWarning = "تم تسجيل الدخول عبر قراءة الملف الشخصي مباشرة (دوال الترقية السحابية غير مكتملة: HTTP ${bootRes.code})."
+                                    applyServerStatus(context, dao, updatedLocal, profileFallback.data, authRes.data)
+                                }
+                                is TransportCallResult.HttpError -> {
+                                    return@withLock AuthActionResult.Error(
+                                        "تم التحقق من كلمة المرور لكن تعذر قراءة بيانات الحساب من profiles (HTTP ${profileFallback.code}): ${friendlyAuthError(profileFallback.message)}"
+                                    )
+                                }
+                                is TransportCallResult.NetworkError -> {
+                                    return@withLock AuthActionResult.Error("تعذر الاتصال بالخادم أثناء قراءة بيانات الحساب: ${profileFallback.message}")
+                                }
+                                TransportCallResult.NotConfigured -> {
+                                    return@withLock AuthActionResult.Error(
+                                        "تم التحقق من كلمة المرور لكن تعذر مزامنة حالة الحساب (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
+                                    )
+                                }
+                            }
+                        }
                     }
                     is TransportCallResult.NetworkError -> {
-                        Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during sign-in: ${bootRes.message}")
-                        return AuthActionResult.Error("تعذر مزامنة حالة الحساب مع الخادم: ${bootRes.message}")
+                        Log.e(TAG_AUTH, "bootstrapOfflineAccount NetworkError during sign-in: ${bootRes.message}")
+                        return@withLock AuthActionResult.Error("تعذر مزامنة حالة الحساب مع الخادم: ${bootRes.message}")
                     }
                     TransportCallResult.NotConfigured -> {
-                        return AuthActionResult.Error("الخدمة السحابية غير مهيأة")
+                        return@withLock AuthActionResult.Error("الخدمة السحابية غير مهيأة")
                     }
                 }
 
@@ -683,10 +747,13 @@ object SyncManager {
                     val statusRes = transport.fetchAccountStatus(context, authRes.data, finalAcc)
                     if (statusRes is TransportCallResult.Success && statusRes.data.found) {
                         finalAcc = applyServerStatus(context, dao, finalAcc, statusRes.data, authRes.data)
+                    } else if (statusRes is TransportCallResult.HttpError) {
+                        Log.w(TAG_AUTH, "fetchAccountStatus plans refresh HttpError: code=${statusRes.code}")
                     }
                 }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
+                Log.d(TAG_AUTH, "signInCloudCredentials profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
                 when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, authRes.data, allowEmptyFoundSuccess = true)) {
                     is CloudRecoveryOutcome.Success -> {
@@ -698,21 +765,31 @@ object SyncManager {
                             account = finalAcc,
                             recoveredWorkersCount = recovery.summary.workersCount,
                             recoveredOperationsCount = recovery.summary.operationsCount,
-                            recoveredWorkers = recovery.summary.recoveredWorkers
+                            recoveredWorkers = recovery.summary.recoveredWorkers,
+                            cloudSyncWarning = syncWarning
                         )
                     }
                     is CloudRecoveryOutcome.Error -> {
-                        Log.e(TAG_CLOUD_RECOVERY, "signInCloudCredentials recovery failed: ${recovery.message}")
-                        AuthActionResult.Error(recovery.message)
+                        // Do NOT block sign-in if authentication and profile check already succeeded,
+                        // e.g., when cloud recovery RPC fails due to partial DB schema mismatch.
+                        val combinedWarning = listOfNotNull(syncWarning, recovery.message).joinToString(" | ")
+                        Log.w(TAG_CLOUD_RECOVERY, "signInCloudCredentials recovery warning (login preserved): ${recovery.message}")
+                        AuthActionResult.Success(
+                            account = finalAcc,
+                            recoveredWorkersCount = 0,
+                            recoveredOperationsCount = 0,
+                            recoveredWorkers = emptyList(),
+                            cloudSyncWarning = combinedWarning.ifBlank { recovery.message }
+                        )
                     }
                 }
             }
             is TransportCallResult.HttpError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "signInWithCredentials HttpError: code=${authRes.code}, msg=${authRes.message}")
+                Log.e(TAG_AUTH, "signInWithCredentials HttpError: code=${authRes.code}")
                 AuthActionResult.Error(friendlyAuthError(authRes.message))
             }
             is TransportCallResult.NetworkError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "signInWithCredentials NetworkError: ${authRes.message}")
+                Log.e(TAG_AUTH, "signInWithCredentials NetworkError: ${authRes.message}")
                 AuthActionResult.Error("تعذر الاتصال بالخادم: ${authRes.message}")
             }
             TransportCallResult.NotConfigured -> AuthActionResult.Error("الخدمة السحابية غير مهيأة")
@@ -740,13 +817,13 @@ object SyncManager {
         return params
     }
 
-    suspend fun completeGoogleSignIn(context: Context, uri: Uri): AuthActionResult {
+    suspend fun completeGoogleSignIn(context: Context, uri: Uri): AuthActionResult = syncMutex.withLock {
         val account0 = ensureInitializedOffline(context)
         if (!transport.isConfigured()) {
-            return AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
+            return@withLock AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
         }
         if (transport === SupabaseClient && !isInternetAvailable(context)) {
-            return AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
+            return@withLock AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
         }
 
         val params = parseOAuthCallbackParams(uri)
@@ -762,7 +839,7 @@ object SyncManager {
                     "فشل تسجيل الدخول عبر Google: $oauthError"
             }
             Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn OAuth callback error: error=$oauthError, desc=$oauthErrorDesc")
-            return AuthActionResult.Error(message)
+            return@withLock AuthActionResult.Error(message)
         }
 
         val accessToken = params["access_token"].orEmpty().trim()
@@ -777,7 +854,7 @@ object SyncManager {
                 "تعذر قراءة بيانات الجلسة (access_token) من رابط تسجيل الدخول."
             }
             Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn missing access_token: keys=${params.keys}")
-            return AuthActionResult.Error(errMsg)
+            return@withLock AuthActionResult.Error(errMsg)
         }
 
         val resolved = when (
@@ -791,36 +868,36 @@ object SyncManager {
             is TransportCallResult.Success -> tokenRes.data
             is TransportCallResult.HttpError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup HttpError ${tokenRes.code}: ${tokenRes.message}")
-                return AuthActionResult.Error(
+                return@withLock AuthActionResult.Error(
                     "تعذر التحقق من جلسة Google مع الخادم (HTTP ${tokenRes.code}): ${friendlyAuthError(tokenRes.message)}"
                 )
             }
             is TransportCallResult.NetworkError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup NetworkError: ${tokenRes.message}")
-                return AuthActionResult.Error("تعذر الاتصال بالخادم أثناء التحقق من حساب Google: ${tokenRes.message}")
+                return@withLock AuthActionResult.Error("تعذر الاتصال بالخادم أثناء التحقق من حساب Google: ${tokenRes.message}")
             }
             TransportCallResult.NotConfigured -> {
-                return AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
+                return@withLock AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
             }
         }
 
-        return completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleSignIn")
+        completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleSignIn")
     }
 
     suspend fun completeGoogleIdTokenSignIn(
         context: Context,
         idToken: String,
         rawNonce: String
-    ): AuthActionResult {
+    ): AuthActionResult = syncMutex.withLock {
         val account0 = ensureInitializedOffline(context)
         if (!transport.isConfigured()) {
-            return AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
+            return@withLock AuthActionResult.Error("يرجى إعداد مفاتيح Supabase أولاً قبل تسجيل الدخول عبر Google.")
         }
         if (transport === SupabaseClient && !isInternetAvailable(context)) {
-            return AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
+            return@withLock AuthActionResult.Error("لا يوجد اتصال بالإنترنت لإتمام تسجيل الدخول عبر Google.")
         }
         if (idToken.isBlank()) {
-            return AuthActionResult.Error("تعذر الحصول على رمز التحقق من Google.")
+            return@withLock AuthActionResult.Error("تعذر الحصول على رمز التحقق من Google.")
         }
 
         val resolved = when (
@@ -833,20 +910,20 @@ object SyncManager {
             is TransportCallResult.Success -> tokenRes.data
             is TransportCallResult.HttpError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "completeGoogleIdTokenSignIn HttpError ${tokenRes.code}: ${tokenRes.message}")
-                return AuthActionResult.Error(
+                return@withLock AuthActionResult.Error(
                     "تعذر تسجيل الدخول عبر Google (HTTP ${tokenRes.code}): ${friendlyAuthError(tokenRes.message)}"
                 )
             }
             is TransportCallResult.NetworkError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "completeGoogleIdTokenSignIn NetworkError: ${tokenRes.message}")
-                return AuthActionResult.Error("تعذر الاتصال بالخادم أثناء تسجيل الدخول عبر Google: ${tokenRes.message}")
+                return@withLock AuthActionResult.Error("تعذر الاتصال بالخادم أثناء تسجيل الدخول عبر Google: ${tokenRes.message}")
             }
             TransportCallResult.NotConfigured -> {
-                return AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
+                return@withLock AuthActionResult.Error("الخدمة السحابية غير مهيأة.")
             }
         }
 
-        return completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleIdTokenSignIn")
+        completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleIdTokenSignIn")
     }
 
     private suspend fun completeResolvedGoogleSignIn(
@@ -874,6 +951,7 @@ object SyncManager {
         dao.upsertAccount(updatedLocal)
 
         val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+        var syncWarning: String? = null
         val bootRes = transport.bootstrapOfflineAccount(
             context = context,
             session = session,
@@ -885,9 +963,41 @@ object SyncManager {
             is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, session)
             is TransportCallResult.HttpError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount HttpError during $sourceTag: code=${bootRes.code}, msg=${bootRes.message}")
-                return AuthActionResult.Error(
-                    "تم تسجيل الدخول عبر Google لكن تعذر ربط الحساب بالخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
-                )
+                if (bootRes.code == 401 || bootRes.code == 403) {
+                    return AuthActionResult.Error(
+                        "تم رفض جلسة Google من الخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
+                    )
+                }
+                val statusFallback = transport.fetchAccountStatus(context, session, updatedLocal)
+                if (statusFallback is TransportCallResult.Success && statusFallback.data.found) {
+                    syncWarning = "تم تسجيل الدخول عبر Google لكن تعذر تحديث التهيئة الكاملة على الخادم (HTTP ${bootRes.code})."
+                    applyServerStatus(context, dao, updatedLocal, statusFallback.data, session)
+                } else {
+                    when (val profileFallback = transport.fetchOwnProfileFallback(context, session)) {
+                        is TransportCallResult.Success -> {
+                            if (!profileFallback.data.found) {
+                                return AuthActionResult.Error(
+                                    "تم التحقق من حساب Google لكن لم يُعثر على ملف الحساب في جدول profiles لهذا المستخدم (auth_user_id غير مرتبط)."
+                                )
+                            }
+                            syncWarning = "تم تسجيل الدخول عبر Google (قراءة الملف الشخصي مباشرة؛ دوال الخادم غير مكتملة: HTTP ${bootRes.code})."
+                            applyServerStatus(context, dao, updatedLocal, profileFallback.data, session)
+                        }
+                        is TransportCallResult.HttpError -> {
+                            return AuthActionResult.Error(
+                                "تم التحقق من حساب Google لكن تعذر قراءة بيانات الحساب من profiles (HTTP ${profileFallback.code}): ${friendlyAuthError(profileFallback.message)}"
+                            )
+                        }
+                        is TransportCallResult.NetworkError -> {
+                            return AuthActionResult.Error("تعذر الاتصال بالخادم أثناء قراءة بيانات حساب Google: ${profileFallback.message}")
+                        }
+                        TransportCallResult.NotConfigured -> {
+                            return AuthActionResult.Error(
+                                "تم تسجيل الدخول عبر Google لكن تعذر ربط الحساب بالخادم (HTTP ${bootRes.code}): ${friendlyAuthError(bootRes.message)}"
+                            )
+                        }
+                    }
+                }
             }
             is TransportCallResult.NetworkError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "bootstrapOfflineAccount NetworkError during $sourceTag: ${bootRes.message}")
@@ -906,6 +1016,7 @@ object SyncManager {
         }
 
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+        Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
         return when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, session, allowEmptyFoundSuccess = true)) {
             is CloudRecoveryOutcome.Success -> {
@@ -917,12 +1028,20 @@ object SyncManager {
                     account = finalAcc,
                     recoveredWorkersCount = recovery.summary.workersCount,
                     recoveredOperationsCount = recovery.summary.operationsCount,
-                    recoveredWorkers = recovery.summary.recoveredWorkers
+                    recoveredWorkers = recovery.summary.recoveredWorkers,
+                    cloudSyncWarning = syncWarning
                 )
             }
             is CloudRecoveryOutcome.Error -> {
-                Log.e(TAG_CLOUD_RECOVERY, "$sourceTag recovery failed: ${recovery.message}")
-                AuthActionResult.Error(recovery.message)
+                val combinedWarning = listOfNotNull(syncWarning, recovery.message).joinToString(" | ")
+                Log.w(TAG_CLOUD_RECOVERY, "$sourceTag recovery warning (login preserved): ${recovery.message}")
+                AuthActionResult.Success(
+                    account = finalAcc,
+                    recoveredWorkersCount = 0,
+                    recoveredOperationsCount = 0,
+                    recoveredWorkers = emptyList(),
+                    cloudSyncWarning = combinedWarning.ifBlank { recovery.message }
+                )
             }
         }
     }
@@ -973,6 +1092,9 @@ object SyncManager {
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
         transport.clearSession(context)
+        if (transport === SupabaseClient) {
+            GoogleSignInHelper.clearCredentialState(context)
+        }
         val current = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         val updated = current.copy(
@@ -1000,13 +1122,26 @@ object SyncManager {
         return when (val check = transport.checkProfileIsAdmin(context, session)) {
             is TransportCallResult.Success -> {
                 val resolvedAdmin = check.data
+                Log.d(TAG_AUTH, "verifyAndPersistAdminFlag: userId=${session.userId}, isAdmin=$resolvedAdmin")
                 if (resolvedAdmin != account.isAdmin) {
                     account.copy(isAdmin = resolvedAdmin).also { dao.upsertAccount(it) }
                 } else {
                     account
                 }
             }
-            else -> account
+            is TransportCallResult.HttpError -> {
+                Log.w(TAG_AUTH, "verifyAndPersistAdminFlag HttpError: code=${check.code}, detail=${check.message}")
+                if ((check.code == 401 || check.code == 403) && account.isAdmin) {
+                    account.copy(isAdmin = false).also { dao.upsertAccount(it) }
+                } else {
+                    account
+                }
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.w(TAG_AUTH, "verifyAndPersistAdminFlag NetworkError: ${check.message}")
+                account
+            }
+            TransportCallResult.NotConfigured -> account
         }
     }
 
@@ -1402,16 +1537,30 @@ object SyncManager {
                 }
                 val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
                 val isWorkerDeleted = w.optBoolean("is_deleted", false)
+                val isWorkerArchived = w.optBoolean("is_archived", false)
+                val archivedSet = prefs.getStringSet("archived_workers", emptySet())?.toMutableSet() ?: mutableSetOf()
                 if (isWorkerDeleted) {
                     removeRegisteredCanonical(key)
+                    archivedSet.removeAll { it.equals(key, ignoreCase = true) }
+                    prefs.edit().putStringSet("archived_workers", archivedSet).apply()
                     deletedKeysLower.add(key.lowercase())
                     return@forEach
                 }
+                if (isWorkerArchived) {
+                    archivedSet.add(key)
+                } else {
+                    archivedSet.removeAll { it.equals(key, ignoreCase = true) }
+                }
+                prefs.edit().putStringSet("archived_workers", archivedSet).apply()
                 val workerDb = AppDatabase.getDatabaseForUser(context, key)
                 val existingSettings = workerDb.salaryDao().getSalarySettingsDirect()
                 val workerCurrency = w.optString("currency", existingSettings?.currency ?: "ريال يمني")
                     .ifBlank { "ريال يمني" }
-                if (existingSettings == null || existingSettings.employeeName.isBlank() || serverUpdatedMs >= existingSettings.updatedAt) {
+                val shouldApplyWorker = existingSettings == null ||
+                    existingSettings.employeeName.isBlank() ||
+                    serverUpdatedMs > existingSettings.updatedAt ||
+                    (serverUpdatedMs == existingSettings.updatedAt && existingSettings.syncState != "PENDING")
+                if (shouldApplyWorker) {
                     workerDb.salaryDao().insertOrUpdateSalarySettings(
                         SalarySettings(
                             id = 1,
@@ -1516,7 +1665,7 @@ object SyncManager {
                     val serverUpdatedMs = resolveServerUpdatedMs(t, txTime)
                     val serverDeleted = t.optBoolean("is_deleted", false)
                     val existing = txDao.getTransactionByClientUuid(cuuid)
-                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
                         txDao.insertTransaction(
                             Transaction(
                                 id = existing?.id ?: 0,
@@ -1549,7 +1698,7 @@ object SyncManager {
                     val serverUpdatedMs = resolveServerUpdatedMs(pt, pt.optLong("created_at", System.currentTimeMillis()))
                     val serverDeleted = pt.optBoolean("is_deleted", false)
                     val existing = ptDao.getPieceTypeByClientUuid(cuuid)
-                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
                         ptDao.insertPieceType(
                             PieceType(
                                 id = existing?.id ?: 0,
@@ -1577,7 +1726,7 @@ object SyncManager {
                     val serverUpdatedMs = resolveServerUpdatedMs(lv, lv.optLong("created_at", System.currentTimeMillis()))
                     val serverDeleted = lv.optBoolean("is_deleted", false)
                     val existing = lvDao.getLeaveByClientUuid(cuuid)
-                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
                         lvDao.insertLeave(
                             LeaveRecord(
                                 id = existing?.id ?: 0,
@@ -1606,7 +1755,7 @@ object SyncManager {
                     val serverUpdatedMs = resolveServerUpdatedMs(sh, sh.optLong("effective_start_date", System.currentTimeMillis()))
                     val serverDeleted = sh.optBoolean("is_deleted", false)
                     val existing = shDao.getSalaryHistoryByClientUuid(cuuid)
-                    if (existing == null || serverUpdatedMs >= existing.updatedAt) {
+                    if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
                         shDao.insertSalaryHistory(
                             SalaryHistory(
                                 id = existing?.id ?: 0,
@@ -2056,12 +2205,57 @@ object SyncManager {
         return updated
     }
 
-    private fun friendlyAuthError(raw: String): String {
+    internal fun friendlyAuthError(raw: String): String {
+        val trimmed = raw.trim()
+        val parsed = if (trimmed.startsWith("{")) {
+            try {
+                val obj = JSONObject(trimmed)
+                val code = obj.optString("error_code", obj.optString("code", "")).trim()
+                val msg = listOf(
+                    obj.optString("msg", ""),
+                    obj.optString("error_description", ""),
+                    obj.optString("message", ""),
+                    obj.optString("error", "")
+                ).firstOrNull { it.isNotBlank() }.orEmpty().trim()
+                listOf(code, msg).filter { it.isNotBlank() }.joinToString(": ")
+            } catch (_: Exception) {
+                trimmed
+            }
+        } else {
+            trimmed
+        }
+        val combined = parsed.ifBlank { trimmed }
         return when {
-            raw.contains("already registered", ignoreCase = true) -> "هذا الحساب مسجل مسبقاً، يمكنك تسجيل الدخول لاستعادة بياناتك."
-            raw.contains("Invalid login", ignoreCase = true) -> "البريد/الهاتف أو كلمة المرور غير صحيحة."
-            raw.contains("Password should be", ignoreCase = true) -> "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
-            else -> "تعذر إتمام الطلب: $raw"
+            combined.contains("EMAIL_CONFIRMATION_REQUIRED", ignoreCase = true) ->
+                "تم إنشاء الحساب بنجاح، يرجى تأكيد البريد الإلكتروني من رسالة التفعيل ثم تسجيل الدخول."
+            combined.contains("email_not_confirmed", ignoreCase = true) ||
+                combined.contains("Email not confirmed", ignoreCase = true) ->
+                "لم يتم تأكيد البريد الإلكتروني لهذا الحساب بعد. يرجى تأكيد البريد أو تفعيله من Supabase Auth."
+            combined.contains("invalid_credentials", ignoreCase = true) ||
+                combined.contains("Invalid login", ignoreCase = true) ||
+                combined.contains("invalid_grant", ignoreCase = true) ->
+                "البريد الإلكتروني/الهاتف أو كلمة المرور غير صحيحة."
+            combined.contains("already registered", ignoreCase = true) ||
+                combined.contains("user_already_exists", ignoreCase = true) ->
+                "هذا الحساب مسجل مسبقاً، يرجى التبديل إلى (لدي حساب مسبق) لتسجيل الدخول."
+            combined.contains("Password should be", ignoreCase = true) ||
+                combined.contains("weak_password", ignoreCase = true) ->
+                "كلمة المرور يجب أن تكون 6 أحرف على الأقل."
+            combined.contains("user_banned", ignoreCase = true) ||
+                combined.contains("banned", ignoreCase = true) ->
+                "تم حظر هذا الحساب في نظام المصادقة."
+            combined.contains("over_request_rate_limit", ignoreCase = true) ||
+                combined.contains("too_many_requests", ignoreCase = true) ||
+                combined.contains("rate limit", ignoreCase = true) ->
+                "تم تجاوز عدد المحاولات المسموح بها، يرجى الانتظار دقيقة ثم المحاولة مجدداً."
+            combined.contains("signup_disabled", ignoreCase = true) ->
+                "التسجيل الجديد مغلق حالياً على الخادم."
+            combined.contains("42703", ignoreCase = true) ||
+                combined.contains("PGRST202", ignoreCase = true) ||
+                combined.contains("does not exist", ignoreCase = true) ->
+                "عدم تطابق في حقول قاعدة البيانات السحابية ($combined)."
+            combined.isBlank() -> "تعذر إتمام طلب المصادقة، يرجى المحاولة مجدداً."
+            else -> "تعذر إتمام الطلب: ${combined.take(180)}"
         }
     }
 
@@ -2148,7 +2342,12 @@ object SyncManager {
             "WORKER",
             key,
             "DELETE",
-            JSONObject().put("local_worker_key", key).put("employee_name", key).toString()
+            JSONObject()
+                .put("local_worker_key", key)
+                .put("employee_name", key)
+                .put("is_deleted", true)
+                .put("updated_at_ms", wallClockProvider())
+                .toString()
         )
     }
 
@@ -2305,7 +2504,8 @@ object SyncManager {
             .put("stop_work_date", s.stopWorkDate ?: JSONObject.NULL)
             .put("is_work_paused", s.isWorkPaused)
             .put("is_spending_deducted_from_salary", s.isSpendingDeductedFromSalary)
-            .put("updated_at_ms", s.updatedAt)
+            .put("is_deleted", false)
+            .put("updated_at_ms", s.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 

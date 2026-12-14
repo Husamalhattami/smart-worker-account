@@ -3,6 +3,7 @@ package com.example.sync
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.example.util.SecurePrefsHelper
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -397,6 +398,11 @@ interface SupabaseTransport {
         session: SupabaseSession
     ): TransportCallResult<Boolean>
 
+    suspend fun fetchOwnProfileFallback(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+
     suspend fun adminGetDashboardSnapshot(
         context: Context,
         session: SupabaseSession,
@@ -539,6 +545,7 @@ interface SupabaseTransport {
 }
 
 object SupabaseClient : SupabaseTransport {
+    private const val TAG_AUTH = "SupabaseAuth"
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val AUTH_PREFS = "supabase_auth_prefs"
@@ -609,35 +616,56 @@ object SupabaseClient : SupabaseTransport {
 
     override fun getSavedSession(context: Context): SupabaseSession? {
         val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
-        val token = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
-        val refresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+        val rawToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
+        val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+        val token = SecurePrefsHelper.decryptSecret(rawToken).trim()
+        val refresh = SecurePrefsHelper.decryptSecret(rawRefresh).trim()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim()
         val email = prefs.getString(KEY_USER_EMAIL, null)?.trim().orEmpty()
         val exp = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val isAnon = prefs.getBoolean(KEY_IS_ANON, true)
-        if (token.isNullOrBlank() || userId.isNullOrBlank()) return null
-        if (refresh.isNullOrBlank() && isAnon) return null
-        return SupabaseSession(
+        if (!rawToken.isNullOrBlank() && token.isBlank()) {
+            Log.e(TAG_AUTH, "getSavedSession: access_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawToken)}) but failed to decrypt")
+        }
+        if (!rawRefresh.isNullOrBlank() && refresh.isBlank()) {
+            Log.w(TAG_AUTH, "getSavedSession: refresh_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawRefresh)}) but failed to decrypt")
+        }
+        if (token.isBlank() || userId.isNullOrBlank()) return null
+        if (refresh.isBlank() && isAnon) return null
+        val session = SupabaseSession(
             accessToken = token,
-            refreshToken = refresh.orEmpty(),
+            refreshToken = refresh,
             userId = userId,
             expiresAtMs = exp,
             isAnonymous = isAnon,
             email = email
         )
+        val needsTokenMigration = !rawToken.isNullOrBlank() && !SecurePrefsHelper.isEncryptedSecret(rawToken)
+        val needsRefreshMigration = !rawRefresh.isNullOrBlank() && !SecurePrefsHelper.isEncryptedSecret(rawRefresh)
+        if (needsTokenMigration || needsRefreshMigration) {
+            saveSession(context, session)
+        }
+        return session
     }
 
     internal fun saveSession(context: Context, session: SupabaseSession) {
         val resolvedEmail = session.email.trim()
             .ifBlank { decodeJwtClaims(session.accessToken)?.optString("email", "")?.trim().orEmpty() }
-        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_ACCESS_TOKEN, session.accessToken)
-            .putString(KEY_REFRESH_TOKEN, session.refreshToken)
+        val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
+        val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
+        val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_ACCESS_TOKEN, encAccess)
+            .putString(KEY_REFRESH_TOKEN, encRefresh)
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USER_EMAIL, resolvedEmail)
             .putLong(KEY_EXPIRES_AT, session.expiresAtMs)
             .putBoolean(KEY_IS_ANON, session.isAnonymous)
-            .apply()
+            .commit()
+        val roundTripOk = SecurePrefsHelper.decryptSecret(encAccess).isNotBlank()
+        Log.d(
+            TAG_AUTH,
+            "saveSession: userId=${session.userId}, isAnon=${session.isAnonymous}, hasEmail=${resolvedEmail.isNotBlank()}, encrypted=${SecurePrefsHelper.isEncryptedSecret(encAccess)}, committed=$committed, roundTripOk=$roundTripOk"
+        )
     }
 
     override fun clearSession(context: Context) {
@@ -757,6 +785,25 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    private fun sanitizeAuthBodyForLog(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return "<empty>"
+        return try {
+            val obj = JSONObject(trimmed)
+            val parts = listOfNotNull(
+                obj.optString("code", "").takeIf { it.isNotBlank() }?.let { "code=$it" },
+                obj.optString("error_code", "").takeIf { it.isNotBlank() }?.let { "error_code=$it" },
+                obj.optString("error", "").takeIf { it.isNotBlank() }?.let { "error=$it" },
+                obj.optString("msg", "").takeIf { it.isNotBlank() }?.let { "msg=$it" },
+                obj.optString("error_description", "").takeIf { it.isNotBlank() }?.let { "desc=$it" },
+                obj.optString("message", "").takeIf { it.isNotBlank() }?.let { "message=$it" }
+            )
+            if (parts.isNotEmpty()) parts.joinToString(", ") else "json_keys=${obj.keys().asSequence().toList()}"
+        } catch (_: Exception) {
+            trimmed.take(180)
+        }
+    }
+
     private fun refreshSession(context: Context, refreshToken: String): TransportCallResult<SupabaseSession> {
         return try {
             val body = JSONObject().put("refresh_token", refreshToken).toString().toRequestBody(jsonMediaType)
@@ -769,14 +816,19 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "refreshSession HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
                 val session = parseAuthSession(text, defaultAnon = false)
-                    ?: return TransportCallResult.HttpError(500, "Invalid refresh payload", true)
+                    ?: run {
+                        Log.e(TAG_AUTH, "refreshSession failed: missing session fields in HTTP ${resp.code} response")
+                        return TransportCallResult.HttpError(500, "Invalid refresh payload", true)
+                    }
                 saveSession(context, session)
                 TransportCallResult.Success(session)
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "refreshSession NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -813,12 +865,15 @@ object SupabaseClient : SupabaseTransport {
                     .put(upgradePayload)
                     .build()
                 httpClient.newCall(upgradeReq).execute().use { resp ->
+                    val upgradeBody = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
                         val signed = signInWithCredentials(context, resolvedEmail, password)
                         if (signed is TransportCallResult.Success) return signed
                         val updated = existing.copy(isAnonymous = false, email = resolvedEmail)
                         saveSession(context, updated)
                         return TransportCallResult.Success(updated)
+                    } else {
+                        Log.w(TAG_AUTH, "Anonymous upgrade PUT /auth/v1/user failed: status=${resp.code}, detail=${sanitizeAuthBodyForLog(upgradeBody)}")
                     }
                 }
             }
@@ -838,14 +893,30 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "signUpWithCredentials HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500)
                 }
                 val session = parseAuthSession(text, defaultAnon = false)
-                    ?: return TransportCallResult.HttpError(400, "تحقق من البريد أو كلمة المرور", false)
+                if (session == null) {
+                    val obj = try { JSONObject(text) } catch (_: Exception) { null }
+                    val pendingConfirmation = obj != null &&
+                        (obj.has("confirmation_sent_at") || obj.has("id") || obj.optJSONObject("user") != null)
+                    Log.w(TAG_AUTH, "signUpWithCredentials HTTP ${resp.code} without session (pendingEmailConfirmation=$pendingConfirmation)")
+                    return if (pendingConfirmation) {
+                        TransportCallResult.HttpError(
+                            200,
+                            "EMAIL_CONFIRMATION_REQUIRED: يرجى تأكيد البريد الإلكتروني أولاً ثم تسجيل الدخول",
+                            false
+                        )
+                    } else {
+                        TransportCallResult.HttpError(400, "تحقق من البريد أو كلمة المرور", false)
+                    }
+                }
                 saveSession(context, session)
                 TransportCallResult.Success(session)
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "signUpWithCredentials NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -855,8 +926,12 @@ object SupabaseClient : SupabaseTransport {
         emailOrPhone: String,
         password: String
     ): TransportCallResult<SupabaseSession> {
-        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (!isConfigured()) {
+            Log.e(TAG_AUTH, "signInWithCredentials aborted: Supabase not configured")
+            return TransportCallResult.NotConfigured
+        }
         val (resolvedEmail, _) = normalizeAuthEmail(emailOrPhone)
+        Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneAlias=${resolvedEmail.endsWith("@smartworker.local")}")
         return try {
             val payload = JSONObject()
                 .put("email", resolvedEmail)
@@ -872,14 +947,20 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500)
+                    Log.e(TAG_AUTH, "signInWithCredentials HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
                 val session = parseAuthSession(text, defaultAnon = false)
-                    ?: return TransportCallResult.HttpError(401, "بيانات الدخول غير صحيحة", false)
+                if (session == null) {
+                    Log.e(TAG_AUTH, "signInWithCredentials HTTP ${resp.code} missing required session fields")
+                    return TransportCallResult.HttpError(401, "بيانات الدخول غير صحيحة", false)
+                }
                 saveSession(context, session)
+                Log.d(TAG_AUTH, "signInWithCredentials success: userId=${session.userId}, isAnon=${session.isAnonymous}")
                 TransportCallResult.Success(session)
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "signInWithCredentials NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -906,6 +987,7 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "resolveOAuthSessionFromTokens HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(
                         resp.code,
                         text.ifBlank { "HTTP ${resp.code}" },
@@ -917,6 +999,7 @@ object SupabaseClient : SupabaseTransport {
                 val userId = userObj.optString("id", "").trim()
                     .ifBlank { claims?.optString("sub", "")?.trim().orEmpty() }
                 if (userId.isBlank()) {
+                    Log.e(TAG_AUTH, "resolveOAuthSessionFromTokens failed: blank userId")
                     return TransportCallResult.HttpError(401, "تعذر التحقق من معرف المستخدم من الخادم", false)
                 }
                 val email = userObj.optString("email", "").trim().lowercase()
@@ -936,9 +1019,11 @@ object SupabaseClient : SupabaseTransport {
                     email = email
                 )
                 saveSession(context, session)
+                Log.d(TAG_AUTH, "resolveOAuthSessionFromTokens succeeded: userId=$userId")
                 TransportCallResult.Success(ResolvedOAuthSession(session = session, displayName = displayName))
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "resolveOAuthSessionFromTokens NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -954,6 +1039,7 @@ object SupabaseClient : SupabaseTransport {
             return TransportCallResult.HttpError(400, "رمز الهوية من Google غير صالح", false)
         }
         return try {
+            Log.d(TAG_AUTH, "signInWithGoogleIdToken start (hasNonce=${rawNonce.isNotBlank()})")
             val bodyJson = JSONObject()
                 .put("provider", "google")
                 .put("id_token", cleanToken)
@@ -969,6 +1055,7 @@ object SupabaseClient : SupabaseTransport {
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "signInWithGoogleIdToken HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(
                         resp.code,
                         text.ifBlank { "HTTP ${resp.code}" },
@@ -976,8 +1063,12 @@ object SupabaseClient : SupabaseTransport {
                     )
                 }
                 val session = parseAuthSession(text, defaultAnon = false)
-                    ?: return TransportCallResult.HttpError(401, "تعذر إنشاء جلسة حساب Google", false)
+                if (session == null) {
+                    Log.e(TAG_AUTH, "signInWithGoogleIdToken parseAuthSession returned null")
+                    return TransportCallResult.HttpError(401, "تعذر إنشاء جلسة حساب Google", false)
+                }
                 saveSession(context, session)
+                Log.d(TAG_AUTH, "signInWithGoogleIdToken succeeded: userId=${session.userId}")
                 val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
                 val meta = obj.optJSONObject("user")?.optJSONObject("user_metadata")
                 val claims = decodeJwtClaims(session.accessToken)
@@ -990,6 +1081,7 @@ object SupabaseClient : SupabaseTransport {
                 TransportCallResult.Success(ResolvedOAuthSession(session = session, displayName = displayName))
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "signInWithGoogleIdToken NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -1490,6 +1582,85 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    override suspend fun fetchOwnProfileFallback(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<ServerAccountStatus> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (session.userId.isBlank()) {
+            return TransportCallResult.HttpError(401, "Missing session userId", false)
+        }
+        return try {
+            val req = Request.Builder()
+                .url("${baseUrl()}/rest/v1/profiles?select=*&auth_user_id=eq.${android.net.Uri.encode(session.userId)}&limit=1")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "fetchOwnProfileFallback HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
+                if (arr.length() == 0) {
+                    Log.w(TAG_AUTH, "fetchOwnProfileFallback: no profiles row returned for auth_user_id=${session.userId}")
+                    return TransportCallResult.Success(ServerAccountStatus(found = false))
+                }
+                val row = arr.optJSONObject(0) ?: JSONObject()
+                val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
+                val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L
+                val accessUntil = parseIsoOrEpochMs(row.opt("access_until")) ?: 0L
+                val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
+                val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
+                val graceDays = row.optInt("grace_days", 3)
+                val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
+                val opsUsed = row.optInt("trial_operations_used", 0)
+                val now = System.currentTimeMillis()
+                val canWrite = when (rawStatus) {
+                    AccountStatus.BLOCKED, AccountStatus.SUSPENDED, AccountStatus.PENDING_PAYMENT, AccountStatus.EXPIRED -> false
+                    AccountStatus.ACTIVE -> accessUntil <= 0L || accessUntil >= now || (graceUntil != null && graceUntil >= now)
+                    AccountStatus.GRACE_PERIOD -> graceUntil == null || graceUntil >= now
+                    AccountStatus.TRIAL -> (trialEnds <= 0L || trialEnds >= now) && (opsLimit <= 0 || opsUsed < opsLimit)
+                    else -> false
+                }
+                val isAdmin = row.optBoolean("is_admin", false)
+                Log.d(TAG_AUTH, "fetchOwnProfileFallback success: profileId=${row.optString("id")}, status=$rawStatus, isAdmin=$isAdmin")
+                TransportCallResult.Success(
+                    ServerAccountStatus(
+                        found = true,
+                        profileId = row.optString("id", ""),
+                        localUserId = row.optString("local_user_id", ""),
+                        displayName = row.optString("display_name", ""),
+                        phone = row.optString("phone", ""),
+                        email = row.optString("email", ""),
+                        accountStatus = rawStatus,
+                        canWrite = canWrite,
+                        trialStartedAt = trialStarted,
+                        trialEndsAt = trialEnds,
+                        accessUntil = accessUntil,
+                        graceDays = graceDays,
+                        graceUntil = graceUntil,
+                        trialOperationsLimit = opsLimit,
+                        trialOperationsUsed = opsUsed,
+                        adminNote = row.optString("admin_note", ""),
+                        accountTier = row.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = row.optInt("max_workers", 1).coerceAtLeast(1),
+                        lastBackupAtMs = parseIsoOrEpochMs(row.opt("last_backup_at")),
+                        lastBackupStatus = row.optString("last_backup_status", ""),
+                        lastBackupError = row.optString("last_backup_error", ""),
+                        isAdmin = isAdmin,
+                        serverNow = now
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "fetchOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
     override suspend fun checkProfileIsAdmin(
         context: Context,
         session: SupabaseSession
@@ -1509,25 +1680,44 @@ object SupabaseClient : SupabaseTransport {
             val profileIsAdmin = httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "checkProfileIsAdmin REST profiles HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
                 val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
+                if (arr.length() == 0) {
+                    Log.w(TAG_AUTH, "checkProfileIsAdmin: no profiles row returned for auth_user_id=${session.userId}")
+                }
                 arr.length() > 0 && arr.optJSONObject(0)?.optBoolean("is_admin", false) == true
             }
             if (!profileIsAdmin) {
+                Log.d(TAG_AUTH, "checkProfileIsAdmin: profiles.is_admin=false for userId=${session.userId}")
                 return TransportCallResult.Success(false)
             }
             // 2. Verify with server RPC is_current_admin()
             when (val rpc = callRpcRaw(session, "is_current_admin", JSONObject())) {
                 is TransportCallResult.Success -> {
                     val confirmed = rpc.data.trim().equals("true", ignoreCase = true)
+                    Log.d(TAG_AUTH, "checkProfileIsAdmin: is_current_admin=$confirmed")
                     TransportCallResult.Success(confirmed)
                 }
-                is TransportCallResult.HttpError -> rpc
-                is TransportCallResult.NetworkError -> rpc
+                is TransportCallResult.HttpError -> {
+                    val missingRpc = rpc.code == 404 || rpc.message.contains("PGRST202", ignoreCase = true)
+                    if (missingRpc) {
+                        Log.w(TAG_AUTH, "checkProfileIsAdmin: is_current_admin RPC unavailable (HTTP ${rpc.code}); using RLS-protected profiles.is_admin=true")
+                        TransportCallResult.Success(true)
+                    } else {
+                        Log.e(TAG_AUTH, "checkProfileIsAdmin RPC error: code=${rpc.code}, detail=${sanitizeAuthBodyForLog(rpc.message)}")
+                        rpc
+                    }
+                }
+                is TransportCallResult.NetworkError -> {
+                    Log.e(TAG_AUTH, "checkProfileIsAdmin RPC network error: ${rpc.message}")
+                    rpc
+                }
                 TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
             }
         } catch (e: Exception) {
+            Log.e(TAG_AUTH, "checkProfileIsAdmin NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }

@@ -1,12 +1,19 @@
 package com.example.util
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.MutableContextWrapper
+import android.os.Build
 import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -14,7 +21,11 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed class GoogleIdTokenResult {
     data class Success(
@@ -26,7 +37,8 @@ sealed class GoogleIdTokenResult {
 
     data class Error(
         val message: String,
-        val isCancelled: Boolean = false
+        val isCancelled: Boolean = false,
+        val suggestBrowserFallback: Boolean = false
     ) : GoogleIdTokenResult()
 }
 
@@ -36,8 +48,38 @@ object GoogleSignInHelper {
     private fun generateNoncePair(): Pair<String, String> {
         val rawNonce = UUID.randomUUID().toString()
         val digest = MessageDigest.getInstance("SHA-256").digest(rawNonce.toByteArray(Charsets.UTF_8))
-        val hashedNonce = digest.joinToString("") { "%02x".format(it) }
+        val hashedNonce = digest.joinToString("") { "%02x".format(Locale.US, it) }
         return rawNonce to hashedNonce
+    }
+
+    private tailrec fun findActivity(context: Context): Activity? = when (context) {
+        is Activity -> context
+        is ContextWrapper -> findActivity(context.baseContext)
+        else -> null
+    }
+
+    private fun resolveCredentialContext(context: Context): Context {
+        val activity = findActivity(context)
+        return if (activity != null) MutableContextWrapper(activity) else context
+    }
+
+    private fun isLikelyTechnicalCancellation(type: String?, errorMessage: String?): Boolean {
+        val combined = "${type.orEmpty()} ${errorMessage.orEmpty()}".lowercase(Locale.US)
+        if (combined.isBlank()) return false
+        return listOf(
+            "developer",
+            "console",
+            "reauth",
+            "sha",
+            "28444",
+            "16:",
+            "unable to get sync account",
+            "internal error",
+            "network",
+            "play services",
+            "api not connected",
+            "signature"
+        ).any { combined.contains(it) }
     }
 
     fun isConfigured(): Boolean {
@@ -50,50 +92,43 @@ object GoogleSignInHelper {
     suspend fun signIn(context: Context): GoogleIdTokenResult {
         val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
         if (!isConfigured()) {
+            Log.w(TAG, "GOOGLE_WEB_CLIENT_ID is missing or placeholder; offering browser OAuth fallback.")
             return GoogleIdTokenResult.Error(
-                "لم يتم ضبط معرف عميل Google (GOOGLE_WEB_CLIENT_ID) في إعدادات المشروع (Secrets) بعد؛ أضف معرف الويب من Google Cloud للمتابعة داخل التطبيق."
+                message = "لم يتم ضبط معرف عميل الويب (GOOGLE_WEB_CLIENT_ID) للدخول المباشر؛ يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
             )
         }
 
-        val credentialManager = CredentialManager.create(context)
+        val credentialContext = resolveCredentialContext(context)
+        val credentialManager = CredentialManager.create(credentialContext)
 
-        // 1) Try authorized Google accounts silently/quickly first
-        val firstPass = attemptGetCredential(
-            context = context,
+        // 1) Official button-tap flow: GetSignInWithGoogleOption avoids One-Tap suppression & multi-account TransactionTooLargeException.
+        val buttonPass = attemptGetCredential(
+            context = credentialContext,
             credentialManager = credentialManager,
             webClientId = webClientId,
-            filterByAuthorized = true,
-            useBottomSheetSignIn = false
-        )
-        if (firstPass is GoogleIdTokenResult.Success) return firstPass
-        if (firstPass is GoogleIdTokenResult.Error && firstPass.isCancelled) return firstPass
-
-        // 2) Try all saved Google accounts on the device
-        val secondPass = attemptGetCredential(
-            context = context,
-            credentialManager = credentialManager,
-            webClientId = webClientId,
-            filterByAuthorized = false,
-            useBottomSheetSignIn = false
-        )
-        if (secondPass is GoogleIdTokenResult.Success) return secondPass
-        if (secondPass is GoogleIdTokenResult.Error && secondPass.isCancelled) return secondPass
-
-        // 3) Fallback to explicit Sign in with Google bottom-sheet picker
-        return attemptGetCredential(
-            context = context,
-            credentialManager = credentialManager,
-            webClientId = webClientId,
-            filterByAuthorized = false,
             useBottomSheetSignIn = true
         )
+        if (buttonPass is GoogleIdTokenResult.Success) return buttonPass
+        if (buttonPass is GoogleIdTokenResult.Error && buttonPass.isCancelled) return buttonPass
+
+        // 2) Fallback to general Google ID sheet only when button pass had non-cancellation errors
+        val allAccountsPass = attemptGetCredential(
+            context = credentialContext,
+            credentialManager = credentialManager,
+            webClientId = webClientId,
+            useBottomSheetSignIn = false
+        )
+        if (allAccountsPass is GoogleIdTokenResult.Success) return allAccountsPass
+        if (allAccountsPass is GoogleIdTokenResult.Error && allAccountsPass.isCancelled) return allAccountsPass
+
+        return allAccountsPass
     }
 
     private suspend fun attemptGetCredential(
         context: Context,
         credentialManager: CredentialManager,
         webClientId: String,
-        filterByAuthorized: Boolean,
         useBottomSheetSignIn: Boolean
     ): GoogleIdTokenResult {
         val (rawNonce, hashedNonce) = generateNoncePair()
@@ -103,9 +138,9 @@ object GoogleSignInHelper {
                 .build()
         } else {
             GetGoogleIdOption.Builder()
-                .setFilterByAuthorizedAccounts(filterByAuthorized)
+                .setFilterByAuthorizedAccounts(false)
                 .setServerClientId(webClientId)
-                .setAutoSelectEnabled(filterByAuthorized)
+                .setAutoSelectEnabled(false)
                 .setNonce(hashedNonce)
                 .build()
         }
@@ -114,6 +149,7 @@ object GoogleSignInHelper {
             .build()
 
         return try {
+            Log.d(TAG, "Starting CredentialManager.getCredential (buttonFlow=$useBottomSheetSignIn)")
             val result = credentialManager.getCredential(
                 request = request,
                 context = context
@@ -125,8 +161,13 @@ object GoogleSignInHelper {
                 val googleCred = GoogleIdTokenCredential.createFrom(credential.data)
                 val token = googleCred.idToken.trim()
                 if (token.isBlank()) {
-                    GoogleIdTokenResult.Error("تعذر الحصول على رمز التحقق من Google.")
+                    Log.e(TAG, "GoogleIdTokenCredential had blank idToken")
+                    GoogleIdTokenResult.Error(
+                        message = "تعذر الحصول على رمز التحقق من Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                        suggestBrowserFallback = true
+                    )
                 } else {
+                    Log.d(TAG, "Obtained Google ID token successfully (buttonFlow=$useBottomSheetSignIn)")
                     GoogleIdTokenResult.Success(
                         idToken = token,
                         rawNonce = rawNonce,
@@ -135,22 +176,77 @@ object GoogleSignInHelper {
                     )
                 }
             } else {
-                GoogleIdTokenResult.Error("تم استلام نوع اعتماد غير مدعوم من Google.")
+                Log.w(TAG, "Unexpected credential type received: ${credential.type}")
+                GoogleIdTokenResult.Error(
+                    message = "تم استلام نوع اعتماد غير مدعوم من Google. جرّب الدخول الآمن عبر صفحة Google أدناه.",
+                    suggestBrowserFallback = true
+                )
             }
-        } catch (_: GetCredentialCancellationException) {
-            GoogleIdTokenResult.Error("تم إلغاء تسجيل الدخول عبر Google.", isCancelled = true)
+        } catch (e: GetCredentialCancellationException) {
+            val detail = e.errorMessage?.toString().orEmpty()
+            Log.w(TAG, "CredentialManager cancelled (buttonFlow=$useBottomSheetSignIn, type=${e.type}): $detail")
+            val technical = isLikelyTechnicalCancellation(e.type, detail)
+            val msg = if (technical) {
+                "تعذر إكمال التحقق من Google Play للأمان (غالباً بسبب اختلاف بصمة SHA-1 للتطبيق أو إعدادات Google Cloud). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه."
+            } else {
+                "لم تكتمل مصادقة Google داخل النافذة المنبثقة. إذا فشل الاختيار بعد تحديد الحساب، استخدم الدخول الآمن عبر صفحة Google أدناه."
+            }
+            GoogleIdTokenResult.Error(
+                message = msg,
+                isCancelled = true,
+                suggestBrowserFallback = true
+            )
         } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google credential found on pass(useBottomSheet=$useBottomSheetSignIn): ${e.message}")
-            GoogleIdTokenResult.Error("لا يوجد حساب Google مسجل في الجهاز أو تعذر العثور على حساب صالح.")
+            Log.w(TAG, "No Google credential found (buttonFlow=$useBottomSheetSignIn): ${e.errorMessage}")
+            GoogleIdTokenResult.Error(
+                message = "لم يُعثر على حساب Google جاهز في خدمات Google Play. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w(TAG, "CredentialManager unsupported on device: ${e.errorMessage}")
+            GoogleIdTokenResult.Error(
+                message = "خدمات Credential Manager غير مدعومة على هذا الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e(TAG, "CredentialManager provider configuration missing: ${e.errorMessage}", e)
+            GoogleIdTokenResult.Error(
+                message = "مزود تسجيل الدخول غير مهيأ على الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
         } catch (e: GoogleIdTokenParsingException) {
             Log.e(TAG, "Failed to parse Google ID token", e)
-            GoogleIdTokenResult.Error("تعذر قراءة بيانات حساب Google.")
+            GoogleIdTokenResult.Error(
+                message = "تعذر قراءة رمز التحقق من Google؛ جرّب الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "CredentialManager error (useBottomSheet=$useBottomSheetSignIn)", e)
-            GoogleIdTokenResult.Error("تعذر إتمام تسجيل الدخول عبر Google داخل التطبيق: ${e.errorMessage ?: "تأكد من خدمات Google Play"}")
+            val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: "تأكد من خدمات Google Play"
+            Log.e(TAG, "CredentialManager error (buttonFlow=$useBottomSheetSignIn, type=${e.type}): $detail", e)
+            GoogleIdTokenResult.Error(
+                message = "تعذر إتمام تسجيل الدخول عبر Google داخل التطبيق ($detail). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected Google Sign-In failure", e)
-            GoogleIdTokenResult.Error("حدث خطأ غير متوقع أثناء تسجيل الدخول عبر Google.")
+            GoogleIdTokenResult.Error(
+                message = "حدث خطأ غير متوقع أثناء تسجيل الدخول عبر Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                suggestBrowserFallback = true
+            )
+        }
+    }
+
+    suspend fun clearCredentialState(context: Context) {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) return
+        withTimeoutOrNull(1500L) {
+            withContext(Dispatchers.IO) {
+                try {
+                    CredentialManager.create(context.applicationContext)
+                        .clearCredentialState(ClearCredentialStateRequest())
+                } catch (e: Exception) {
+                    Log.w(TAG, "clearCredentialState skipped/failed: ${e.message}")
+                }
+            }
         }
     }
 }
