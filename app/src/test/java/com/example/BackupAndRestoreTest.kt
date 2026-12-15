@@ -311,7 +311,7 @@ class BackupAndRestoreTest {
         assertEquals(2, exportOk.summary.workersCount)
         assertTrue(exportOk.summary.isMultiWorker)
         val exportedOrig = exportOk.file!!
-        assertTrue(exportedOrig.name.endsWith(".zip"))
+        assertTrue(exportedOrig.name.endsWith(".json.gz"))
         val zipFile = File(context.cacheDir, "copy_${exportedOrig.name}").apply {
             exportedOrig.copyTo(this, overwrite = true)
         }
@@ -326,8 +326,8 @@ class BackupAndRestoreTest {
             sourceName = zipFile.name
         )
         assertNull(errAll)
-        assertTrue(inspectedAll is InspectedBackup.MultiWorkerZipBackup)
-        val zipInspected = inspectedAll as InspectedBackup.MultiWorkerZipBackup
+        assertTrue(inspectedAll is InspectedBackup.MultiWorkerGzipJsonBackup)
+        val zipInspected = inspectedAll as InspectedBackup.MultiWorkerGzipJsonBackup
         assertEquals(2, zipInspected.workers.size)
 
         // Verify BackupSelectionDialog renders workers and supports selecting subset or all

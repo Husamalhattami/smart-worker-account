@@ -18,6 +18,7 @@ import com.example.data.SalaryHistory
 import com.example.data.SalaryRepository
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.util.AppErrorFormatter
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -91,6 +92,14 @@ sealed interface InspectedBackup {
         val workers: List<BackupWorkerEntry>
     ) : InspectedBackup
 
+    data class MultiWorkerGzipJsonBackup(
+        override val tempFile: File,
+        override val displayName: String,
+        override val sizeBytes: Long,
+        val payload: GzipJsonBackupPayload,
+        val workers: List<BackupWorkerEntry>
+    ) : InspectedBackup
+
     data class LegacyJsonBackup(
         override val tempFile: File,
         override val displayName: String,
@@ -143,7 +152,7 @@ object BackupManager {
 
     fun getSuggestedFullBackupFileName(): String {
         val ts = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-        return "SmartWorker_FullBackup_$ts.zip"
+        return "SmartWorker_FullBackup_$ts${CompressedJsonBackupCodec.EXTENSION_JSON_GZ}"
     }
 
     fun formatFileSize(bytes: Long): String {
@@ -166,7 +175,10 @@ object BackupManager {
                 if (dir.exists() && dir.isDirectory) {
                     dir.listFiles { file ->
                         file.isFile && (
-                            file.name.endsWith(".zip", ignoreCase = true) ||
+                            file.name.endsWith(".json.gz", ignoreCase = true) ||
+                                file.name.endsWith(".gz", ignoreCase = true) ||
+                                file.name.endsWith(".json", ignoreCase = true) ||
+                                file.name.endsWith(".zip", ignoreCase = true) ||
                                 file.name.endsWith(".db", ignoreCase = true) ||
                                 file.name.endsWith(".sqlite", ignoreCase = true)
                             )
@@ -186,7 +198,9 @@ object BackupManager {
 
     suspend fun saveFullBackupToDevice(context: Context): ExportOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
-            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+            return ExportOutcome.Error(
+                AppErrorFormatter.withCode("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.", "BACKUP-BUSY")
+            )
         }
         return try {
             operationMutex.withLock {
@@ -197,8 +211,13 @@ object BackupManager {
                 ).apply { if (!exists()) mkdirs() }
                 val targetFile = File(appBackupDir, fileName)
 
-                val summary = buildFullBackupZipInternal(context, targetFile)
-                    ?: return@withLock ExportOutcome.Error("❌ تعذر إنشاء النسخة الاحتياطية الكاملة. تأكد من وجود حساب عامل واحد على الأقل.")
+                val summary = buildFullBackupGzipJsonInternal(context, targetFile)
+                    ?: return@withLock ExportOutcome.Error(
+                        AppErrorFormatter.withCode(
+                            "❌ تعذر إنشاء النسخة الاحتياطية الكاملة. تأكد من وجود حساب عامل واحد على الأقل.",
+                            "BACKUP-EMPTY-WORKERS"
+                        )
+                    )
 
                 var publishedToMediaStore = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -206,7 +225,7 @@ object BackupManager {
                         val resolver = context.contentResolver
                         val contentValues = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                            put(MediaStore.MediaColumns.MIME_TYPE, "application/gzip")
                             put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOCUMENTS + "/SmartWorker")
                         }
                         val uri = resolver.insert(MediaStore.Files.getContentUri("external"), contentValues)
@@ -228,7 +247,7 @@ object BackupManager {
                 }
                 val finalSummary = summary.copy(locationNote = locationNote)
                 val sizeStr = formatFileSize(finalSummary.sizeBytes)
-                val msg = "✅ تم حفظ النسخة الاحتياطية الشاملة لجميع العمال ($locationNote):\n\n" +
+                val msg = "✅ تم حفظ النسخة الاحتياطية المضغوطة (.json.gz) ($locationNote):\n\n" +
                     "• الملف: ${finalSummary.fileName}\n" +
                     "• الحجم: $sizeStr\n" +
                     "• عدد العمال: ${finalSummary.workersCount} | العمليات: ${finalSummary.operationsCount}"
@@ -237,7 +256,12 @@ object BackupManager {
             }
         } catch (t: Throwable) {
             Log.e(TAG_BACKUP_EXPORT, "saveFullBackupToDevice failed: ${t.message}", t)
-            ExportOutcome.Error("❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}")
+            ExportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-SAVE", t)
+                )
+            )
         } finally {
             operationInProgress.set(false)
         }
@@ -245,23 +269,29 @@ object BackupManager {
 
     suspend fun exportFullBackupToUri(context: Context, uri: Uri, displayName: String? = null): ExportOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
-            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+            return ExportOutcome.Error(
+                AppErrorFormatter.withCode("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.", "BACKUP-BUSY")
+            )
         }
-        val tempZip = File(context.cacheDir, "saf_zip_export_${System.currentTimeMillis()}.zip")
+        val tempGz = File(context.cacheDir, "saf_json_gz_export_${System.currentTimeMillis()}.json.gz")
         return try {
             operationMutex.withLock {
                 val resolvedName = displayName?.takeIf { it.isNotBlank() } ?: queryDisplayName(context, uri)
-                val summary = buildFullBackupZipInternal(context, tempZip, resolvedName)
-                    ?: return@withLock ExportOutcome.Error("❌ تعذر تجهيز ملف النسخة الاحتياطية للتصدير.")
+                val summary = buildFullBackupGzipJsonInternal(context, tempGz, resolvedName)
+                    ?: return@withLock ExportOutcome.Error(
+                        AppErrorFormatter.withCode("❌ تعذر تجهيز ملف النسخة الاحتياطية للتصدير.", "BACKUP-PREP-FAIL")
+                    )
 
                 val outStream = context.contentResolver.openOutputStream(uri)
-                    ?: return@withLock ExportOutcome.Error("❌ تعذر فتح المسار المختار لحفظ النسخة الاحتياطية.")
+                    ?: return@withLock ExportOutcome.Error(
+                        AppErrorFormatter.withCode("❌ تعذر فتح المسار المختار لحفظ النسخة الاحتياطية.", "BACKUP-URI-OPEN")
+                    )
                 outStream.use { out ->
-                    FileInputStream(tempZip).use { `in` -> `in`.copyTo(out) }
+                    FileInputStream(tempGz).use { `in` -> `in`.copyTo(out) }
                 }
 
                 val sizeStr = formatFileSize(summary.sizeBytes)
-                val msg = "✅ تم تصدير النسخة الاحتياطية الكاملة بنجاح!\n" +
+                val msg = "✅ تم تصدير النسخة الاحتياطية المضغوطة (.json.gz) بنجاح!\n" +
                     "• الملف: ${summary.fileName}\n" +
                     "• الحجم: $sizeStr\n" +
                     "• العمال: ${summary.workersCount} | العمليات: ${summary.operationsCount}"
@@ -270,68 +300,212 @@ object BackupManager {
             }
         } catch (t: Throwable) {
             Log.e(TAG_BACKUP_EXPORT, "exportFullBackupToUri failed: ${t.message}", t)
-            ExportOutcome.Error("❌ فشل تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ في الكتابة"}")
+            ExportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "❌ فشل تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ في الكتابة"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-URI", t)
+                )
+            )
         } finally {
-            tempZip.delete()
+            tempGz.delete()
             operationInProgress.set(false)
         }
     }
 
     suspend fun prepareShareBackupFile(context: Context): ExportOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
-            return ExportOutcome.Error("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.")
+            return ExportOutcome.Error(
+                AppErrorFormatter.withCode("توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل، يرجى الانتظار.", "BACKUP-BUSY")
+            )
         }
         return try {
             operationMutex.withLock {
                 val fileName = getSuggestedFullBackupFileName()
                 val cacheFile = File(context.cacheDir, fileName)
-                val summary = buildFullBackupZipInternal(context, cacheFile, fileName)
-                    ?: return@withLock ExportOutcome.Error("❌ تعذر تجهيز ملف النسخة الاحتياطية للمشاركة.")
+                val summary = buildFullBackupGzipJsonInternal(context, cacheFile, fileName)
+                    ?: return@withLock ExportOutcome.Error(
+                        AppErrorFormatter.withCode("❌ تعذر تجهيز ملف النسخة الاحتياطية للمشاركة.", "BACKUP-SHARE-PREP")
+                    )
                 val sizeStr = formatFileSize(summary.sizeBytes)
-                val msg = "✅ تم تجهيز النسخة الاحتياطية الكاملة للمشاركة (${summary.workersCount} عامل، $sizeStr)"
+                val msg = "✅ تم تجهيز النسخة المضغوطة (.json.gz) للمشاركة (${summary.workersCount} عامل، $sizeStr)"
                 Log.d(TAG_BACKUP_EXPORT, "prepareShareBackupFile success: file=$fileName, size=${summary.sizeBytes}")
                 ExportOutcome.Success(summary.copy(locationNote = "مشاركة خارجية"), cacheFile, msg)
             }
         } catch (t: Throwable) {
             Log.e(TAG_BACKUP_EXPORT, "prepareShareBackupFile failed: ${t.message}", t)
-            ExportOutcome.Error("❌ فشل تجهيز ملف المشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}")
+            ExportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "❌ فشل تجهيز ملف المشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-SHARE", t)
+                )
+            )
         } finally {
             operationInProgress.set(false)
         }
     }
 
-    suspend fun exportCloudBackupZipBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> {
+    suspend fun exportCloudBackupJsonGzBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> {
         if (!operationInProgress.compareAndSet(false, true)) {
             return null to null
         }
         val fileName = getSuggestedFullBackupFileName()
-        val tempZip = File(context.cacheDir, "cloud_export_${System.currentTimeMillis()}.zip")
+        val tempGz = File(context.cacheDir, "cloud_export_${System.currentTimeMillis()}.json.gz")
         return try {
             operationMutex.withLock {
-                val summary = buildFullBackupZipInternal(context, tempZip, fileName)
+                val summary = buildFullBackupGzipJsonInternal(context, tempGz, fileName)
                     ?: return@withLock null to null
-                val bytes = tempZip.readBytes()
+                val bytes = tempGz.readBytes()
                 if (bytes.isEmpty()) null to null else summary to bytes
             }
         } catch (t: Throwable) {
-            Log.e(TAG_BACKUP_EXPORT, "exportCloudBackupZipBytes failed: ${t.message}", t)
+            Log.e(TAG_BACKUP_EXPORT, "exportCloudBackupJsonGzBytes failed: ${t.message}", t)
             null to null
         } finally {
-            tempZip.delete()
+            tempGz.delete()
             operationInProgress.set(false)
         }
     }
 
+    suspend fun exportCloudBackupZipBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> =
+        exportCloudBackupJsonGzBytes(context)
+
     fun inspectBackupFromBytes(
         context: Context,
         bytes: ByteArray,
-        sourceName: String = "cloud_latest_backup.zip"
+        sourceName: String = "latest_backup.json.gz"
     ): Pair<InspectedBackup?, String?> {
         return inspectBackupFromStream(
             context = context,
             streamProvider = { ByteArrayInputStream(bytes) },
             sourceName = sourceName
         )
+    }
+
+    private suspend fun buildFullBackupGzipJsonInternal(
+        context: Context,
+        outputGzFile: File,
+        explicitDisplayName: String? = null
+    ): BackupFileSummary? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val registeredSet = linkedMapOf<String, String>()
+        (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+            .forEach { registeredSet.putIfAbsent(it.lowercase(Locale.US), it) }
+        val activePref = prefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }
+        if (activePref != null) {
+            registeredSet.putIfAbsent(activePref.lowercase(Locale.US), activePref)
+        }
+        val archivedList = (prefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .sorted()
+
+        val workerKeys: List<String?> = if (registeredSet.isNotEmpty()) {
+            registeredSet.values.toList()
+        } else {
+            val defaultDb = context.getDatabasePath(AppDatabase.getDatabaseNameForUser(null))
+            if (defaultDb.exists()) listOf(null) else emptyList()
+        }
+        if (workerKeys.isEmpty()) {
+            Log.e(TAG_BACKUP_EXPORT, "buildFullBackupGzipJsonInternal aborted: no workers or databases found")
+            return null
+        }
+
+        outputGzFile.parentFile?.mkdirs()
+        val tempGzFile = File(outputGzFile.parentFile, "${outputGzFile.name}.tmp_${System.currentTimeMillis()}")
+
+        return try {
+            val workerPayloads = mutableListOf<GzipJsonWorkerPayload>()
+            var totalOperations = 0
+
+            workerKeys.forEach { rawKey ->
+                val db = AppDatabase.getDatabaseForUser(context, rawKey)
+                val settings = db.salaryDao().getSalarySettingsDirect()
+                val resolvedWorkerName = rawKey?.trim()?.takeIf { it.isNotBlank() }
+                    ?: settings?.employeeName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "حساب_افتراضي"
+                val finalSettings = (settings ?: SalarySettings(id = 1, employeeName = resolvedWorkerName)).copy(
+                    id = 1,
+                    employeeName = resolvedWorkerName,
+                    securityPin = "",
+                    securityEnabled = false,
+                    biometricEnabled = false
+                )
+                val currencies = db.currencyDao().getAllCurrenciesDirect()
+                val transactions = db.transactionDao().getAllTransactionsIncludingDeletedDirect()
+                val salaryHistories = db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect()
+                val leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect()
+                val pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect()
+                val deletedDates = prefs.getStringSet("deleted_spending_dates_${rawKey ?: "default"}", emptySet())
+                    ?.toList()
+                    ?.sorted()
+                    ?: emptyList()
+                val isArchived = archivedList.any { it.equals(resolvedWorkerName, ignoreCase = true) }
+
+                val wp = GzipJsonWorkerPayload(
+                    workerName = resolvedWorkerName,
+                    employeeName = finalSettings.employeeName.ifBlank { resolvedWorkerName },
+                    isArchived = isArchived,
+                    deletedSpendingDates = deletedDates,
+                    settings = finalSettings,
+                    transactions = transactions,
+                    salaryHistories = salaryHistories,
+                    leaves = leaves,
+                    pieceTypes = pieceTypes,
+                    currencies = currencies
+                )
+                totalOperations += wp.activeOperationsCount
+                workerPayloads.add(wp)
+            }
+
+            if (workerPayloads.isEmpty()) return null
+
+            val createdAtMs = System.currentTimeMillis()
+            val payload = GzipJsonBackupPayload(
+                createdAtMs = createdAtMs,
+                activeUser = activePref ?: workerPayloads.first().workerName,
+                alwaysOpenDefaultAccount = prefs.getBoolean("always_open_default_account", false),
+                defaultAccountName = prefs.getString("default_account_name", null)?.trim()?.takeIf { it.isNotBlank() },
+                registeredUsers = workerPayloads.map { it.workerName },
+                archivedWorkers = archivedList,
+                workers = workerPayloads
+            )
+            val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
+            FileOutputStream(tempGzFile).use { fos ->
+                fos.write(gzBytes)
+                fos.fd.sync()
+            }
+
+            // Verify generated gzip archive can be cleanly decompressed and decoded
+            val verifyJson = CompressedJsonBackupCodec.decompressGzipFileToJson(tempGzFile)
+            val verifiedPayload = CompressedJsonBackupCodec.decodeFromJson(verifyJson)
+            if (verifiedPayload.workers.size != workerPayloads.size) {
+                Log.e(TAG_BACKUP_EXPORT, "Post-export GZIP JSON count mismatch")
+                return null
+            }
+
+            if (outputGzFile.exists() && !outputGzFile.delete()) {
+                return null
+            }
+            if (!tempGzFile.renameTo(outputGzFile)) {
+                tempGzFile.copyTo(outputGzFile, overwrite = true)
+                tempGzFile.delete()
+            }
+
+            val finalName = explicitDisplayName ?: outputGzFile.name
+            BackupFileSummary(
+                fileName = finalName,
+                sizeBytes = outputGzFile.length(),
+                createdAtMs = createdAtMs,
+                isMultiWorker = true,
+                workersCount = workerPayloads.size,
+                operationsCount = totalOperations
+            )
+        } finally {
+            tempGzFile.delete()
+        }
     }
 
     private fun buildFullBackupZipInternal(
@@ -549,7 +723,7 @@ object BackupManager {
                 if (!path.isNullOrBlank()) {
                     val directFile = File(path)
                     if (!directFile.exists()) {
-                        return null to "الملف (${directFile.name}) غير موجود على الجهاز."
+                        return null to AppErrorFormatter.withCode("الملف (${directFile.name}) غير موجود على الجهاز.", "RESTORE-FILE-MISSING")
                     }
                     if (directFile.canRead()) {
                         return inspectBackupFromFile(context, directFile)
@@ -564,16 +738,22 @@ object BackupManager {
             )
         } catch (se: SecurityException) {
             Log.e(TAG_BACKUP_RESTORE, "SecurityException inspecting URI $uri", se)
-            null to "⚠️ لا يملك التطبيق صلاحية قراءة الملف من هذا المسار مباشرة. يرجى اختيار الملف من (التنزيلات) أو (مدير الملفات الرسمي للنظام)."
+            null to AppErrorFormatter.withCode(
+                "⚠️ لا يملك التطبيق صلاحية قراءة الملف من هذا المسار مباشرة. يرجى اختيار الملف من (التنزيلات) أو (مدير الملفات الرسمي للنظام).",
+                "RESTORE-URI-PERM"
+            )
         } catch (t: Throwable) {
             Log.e(TAG_BACKUP_RESTORE, "Unexpected error inspecting URI $uri", t)
-            null to "❌ تعذر فتح الملف المختار: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+            null to AppErrorFormatter.withCode(
+                "❌ تعذر فتح الملف المختار: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                AppErrorFormatter.exceptionCode("RESTORE-URI", t)
+            )
         }
     }
 
     fun inspectBackupFromFile(context: Context, file: File): Pair<InspectedBackup?, String?> {
         if (!file.exists()) {
-            return null to "الملف (${file.name}) غير موجود على الجهاز."
+            return null to AppErrorFormatter.withCode("الملف (${file.name}) غير موجود على الجهاز.", "RESTORE-FILE-MISSING")
         }
         return inspectBackupFromStream(
             context = context,
@@ -601,14 +781,20 @@ object BackupManager {
                 streamProvider()
             } catch (se: SecurityException) {
                 Log.e(TAG_BACKUP_RESTORE, "SecurityException opening stream for $sourceName", se)
-                return null to "⚠️ لا يملك التطبيق صلاحية قراءة الملف ($sourceName). يرجى اختياره عبر مدير الملفات أو التنزيلات."
+                return null to AppErrorFormatter.withCode(
+                    "⚠️ لا يملك التطبيق صلاحية قراءة الملف ($sourceName). يرجى اختياره عبر مدير الملفات أو التنزيلات.",
+                    "RESTORE-STREAM-PERM"
+                )
             } catch (fnf: java.io.FileNotFoundException) {
                 Log.e(TAG_BACKUP_RESTORE, "FileNotFoundException opening stream for $sourceName", fnf)
-                return null to "الملف ($sourceName) غير موجود أو تم نقله من مساره."
+                return null to AppErrorFormatter.withCode("الملف ($sourceName) غير موجود أو تم نقله من مساره.", "RESTORE-FILE-NOT-FOUND")
             }
             if (rawStream == null) {
                 Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed: InputStream is null for $sourceName")
-                return null to "تعذر قراءة الملف ($sourceName). قد لا يملك التطبيق صلاحية فتحه من هذا المسار."
+                return null to AppErrorFormatter.withCode(
+                    "تعذر قراءة الملف ($sourceName). قد لا يملك التطبيق صلاحية فتحه من هذا المسار.",
+                    "RESTORE-STREAM-NULL"
+                )
             }
             rawStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
@@ -621,11 +807,12 @@ object BackupManager {
             if (sizeBytes <= 0L) {
                 tempFile.delete()
                 Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected empty file: $sourceName")
-                return null to "الملف المختار ($sourceName) فارغ (0 بايت)."
+                return null to AppErrorFormatter.withCode("الملف المختار ($sourceName) فارغ (0 بايت).", "RESTORE-EMPTY-FILE")
             }
 
             val header = ByteArray(16)
             val headerLen = FileInputStream(tempFile).use { it.read(header) }
+            val isGzip = CompressedJsonBackupCodec.isGzipHeader(header, headerLen)
             val isZip = headerLen >= 4 &&
                 header[0] == 0x50.toByte() &&
                 header[1] == 0x4B.toByte() &&
@@ -634,6 +821,9 @@ object BackupManager {
             val expectedSqlite = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
             val isSqlite = headerLen >= 16 && header.contentEquals(expectedSqlite)
 
+            if (isGzip) {
+                return inspectMultiWorkerGzipJson(tempFile, sourceName, sizeBytes)
+            }
             if (isZip) {
                 return inspectMultiWorkerZip(context, tempFile, sourceName, sizeBytes)
             }
@@ -642,7 +832,7 @@ object BackupManager {
                 if (!valid) {
                     tempFile.delete()
                     Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected corrupt sqlite ($sourceName): $errMsg")
-                    return null to (errMsg ?: "ملف قاعدة البيانات تالف.")
+                    return null to AppErrorFormatter.withCode(errMsg ?: "ملف قاعدة البيانات تالف.", "RESTORE-SQLITE-CORRUPT")
                 }
                 val preview = AppDatabase.readWorkerPreviewFromSqlite(tempFile)
                 val ops = preview.transactionsCount + preview.salaryHistoriesCount + preview.leavesCount + preview.pieceTypesCount
@@ -662,8 +852,8 @@ object BackupManager {
                 ) to null
             }
 
-            if (sizeBytes <= 15L * 1024L * 1024L && isLikelyJsonFile(tempFile)) {
-                val jsonRes = inspectLegacyJsonFile(tempFile, sourceName, sizeBytes)
+            if (sizeBytes <= 25L * 1024L * 1024L && isLikelyJsonFile(tempFile)) {
+                val jsonRes = inspectLegacyOrV2JsonFile(tempFile, sourceName, sizeBytes)
                 if (jsonRes.first != null) {
                     return jsonRes
                 }
@@ -671,12 +861,67 @@ object BackupManager {
 
             tempFile.delete()
             Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream rejected unknown format: $sourceName (size=$sizeBytes)")
-            return null to "الملف المختار ($sourceName) ليس نسخة احتياطية صالحة للتطبيق (.zip أو .db أو .json)."
+            return null to AppErrorFormatter.withCode(
+                "الملف المختار ($sourceName) ليس نسخة احتياطية صالحة للتطبيق (.json.gz أو .json أو .zip أو .db).",
+                "RESTORE-BAD-FORMAT"
+            )
         } catch (t: Throwable) {
             tempFile.delete()
             Log.e(TAG_BACKUP_RESTORE, "inspectBackupFromStream failed for $sourceName: ${t.message}", t)
-            return null to "فشلت قراءة أو فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
+            return null to AppErrorFormatter.withCode(
+                "فشلت قراءة أو فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}",
+                AppErrorFormatter.exceptionCode("RESTORE-INSPECT", t)
+            )
         }
+    }
+
+    private fun inspectMultiWorkerGzipJson(
+        tempGzFile: File,
+        sourceName: String,
+        sizeBytes: Long
+    ): Pair<InspectedBackup?, String?> {
+        return try {
+            val jsonText = CompressedJsonBackupCodec.decompressGzipFileToJson(tempGzFile)
+            buildInspectedGzipBackup(tempGzFile, sourceName, sizeBytes, jsonText)
+        } catch (t: Throwable) {
+            tempGzFile.delete()
+            Log.e(TAG_BACKUP_RESTORE, "inspectMultiWorkerGzipJson failed for $sourceName: ${t.message}", t)
+            null to AppErrorFormatter.withCode(
+                "تعذر فك ضغط أو قراءة النسخة الاحتياطية (.json.gz): ${t.localizedMessage ?: "ملف تالف"}",
+                AppErrorFormatter.exceptionCode("RESTORE-GZIP", t)
+            )
+        }
+    }
+
+    private fun buildInspectedGzipBackup(
+        tempFile: File,
+        sourceName: String,
+        sizeBytes: Long,
+        jsonText: String
+    ): Pair<InspectedBackup?, String?> {
+        val payload = CompressedJsonBackupCodec.decodeFromJson(jsonText)
+        val entries = payload.workers.map { w ->
+            BackupWorkerEntry(
+                workerName = w.workerName,
+                dbEntryName = w.workerName,
+                employeeName = w.employeeName,
+                currency = w.settings.currency,
+                workMode = w.settings.workMode,
+                monthlySalary = w.settings.monthlySalary,
+                transactionsCount = w.transactions.count { !it.isDeleted },
+                salaryHistoriesCount = w.salaryHistories.count { !it.isDeleted },
+                leavesCount = w.leaves.count { !it.isDeleted },
+                pieceTypesCount = w.pieceTypes.count { !it.isDeleted },
+                deletedSpendingDates = w.deletedSpendingDates
+            )
+        }
+        return InspectedBackup.MultiWorkerGzipJsonBackup(
+            tempFile = tempFile,
+            displayName = sourceName,
+            sizeBytes = sizeBytes,
+            payload = payload,
+            workers = entries
+        ) to null
     }
 
     private fun isLikelyJsonFile(file: File): Boolean {
@@ -691,7 +936,7 @@ object BackupManager {
         }
     }
 
-    private fun inspectLegacyJsonFile(
+    private fun inspectLegacyOrV2JsonFile(
         tempJsonFile: File,
         sourceName: String,
         sizeBytes: Long
@@ -699,6 +944,9 @@ object BackupManager {
         return try {
             val text = tempJsonFile.readText(Charsets.UTF_8).trimStart('\uFEFF')
             val root = JSONObject(text)
+            if (root.optString("format", "") == CompressedJsonBackupCodec.FORMAT_V2) {
+                return buildInspectedGzipBackup(tempJsonFile, sourceName, sizeBytes, text)
+            }
             val sObj = root.optJSONObject("settings")
                 ?: return null to "ملف JSON لا يحتوي على بيانات الإعدادات."
             val workerName = sObj.optString("employeeName", "").trim().ifBlank { "حساب_افتراضي" }
@@ -793,20 +1041,23 @@ object BackupManager {
             if (manifestFile == null) {
                 tempZipFile.delete()
                 Log.e(TAG_BACKUP_RESTORE, "ZIP missing manifest.json: $sourceName")
-                return null to "ملف الأرشيف ($sourceName) لا يحتوي على بيانات النسخة الاحتياطية (manifest.json)."
+                return null to AppErrorFormatter.withCode(
+                    "ملف الأرشيف ($sourceName) لا يحتوي على بيانات النسخة الاحتياطية (manifest.json).",
+                    "RESTORE-ZIP-NO-MANIFEST"
+                )
             }
             val manifestText = manifestFile.readText(Charsets.UTF_8)
             val manifest = JSONObject(manifestText)
             val format = manifest.optString("format", "")
             if (format != BACKUP_FORMAT_V1) {
                 tempZipFile.delete()
-                return null to "صيغة النسخة الاحتياطية غير مدعومة ($format)."
+                return null to AppErrorFormatter.withCode("صيغة النسخة الاحتياطية غير مدعومة ($format).", "RESTORE-ZIP-BAD-FMT")
             }
 
             val workersArray = manifest.optJSONArray("workers")
             if (workersArray == null || workersArray.length() == 0) {
                 tempZipFile.delete()
-                return null to "النسخة الاحتياطية الشاملة لا تحتوي على أي حساب عامل."
+                return null to AppErrorFormatter.withCode("النسخة الاحتياطية الشاملة لا تحتوي على أي حساب عامل.", "RESTORE-ZIP-EMPTY")
             }
 
             val parsedWorkers = mutableListOf<BackupWorkerEntry>()
@@ -816,18 +1067,27 @@ object BackupManager {
                 val dbEntryName = obj.optString("dbEntryName", "").trim().replace('\\', '/').trimStart('/')
                 if (workerName.isBlank() || dbEntryName.isBlank() || dbEntryName.contains("..")) {
                     tempZipFile.delete()
-                    return null to "ملف النسخة الاحتياطية يحتوي على مسار غير آمن أو بيانات عامل ناقصة."
+                    return null to AppErrorFormatter.withCode(
+                        "ملف النسخة الاحتياطية يحتوي على مسار غير آمن أو بيانات عامل ناقصة.",
+                        "RESTORE-ZIP-BAD-ENTRY"
+                    )
                 }
                 val extractedDb = extractedEntries[dbEntryName]
                 if (extractedDb == null || !extractedDb.exists()) {
                     tempZipFile.delete()
-                    return null to "بيانات العامل ($workerName) مفقودة داخل ملف النسخة الاحتياطية."
+                    return null to AppErrorFormatter.withCode(
+                        "بيانات العامل ($workerName) مفقودة داخل ملف النسخة الاحتياطية.",
+                        "RESTORE-ZIP-MISSING-DB"
+                    )
                 }
 
                 val (validDb, dbErr) = AppDatabase.verifySqliteFileIntegrity(extractedDb)
                 if (!validDb) {
                     tempZipFile.delete()
-                    return null to "قاعدة بيانات العامل ($workerName) تالفة داخل النسخة الاحتياطية: ${dbErr.orEmpty()}"
+                    return null to AppErrorFormatter.withCode(
+                        "قاعدة بيانات العامل ($workerName) تالفة داخل النسخة الاحتياطية: ${dbErr.orEmpty()}",
+                        "RESTORE-ZIP-CORRUPT-DB"
+                    )
                 }
                 val preview = AppDatabase.readWorkerPreviewFromSqlite(extractedDb)
                 val deletedDates = mutableListOf<String>()
@@ -856,7 +1116,7 @@ object BackupManager {
 
             if (parsedWorkers.isEmpty()) {
                 tempZipFile.delete()
-                return null to "لم يتم العثور على أي حساب عامل صالح داخل ملف النسخة الاحتياطية."
+                return null to AppErrorFormatter.withCode("لم يتم العثور على أي حساب عامل صالح داخل ملف النسخة الاحتياطية.", "RESTORE-ZIP-NO-WORKERS")
             }
 
             val regArr = manifest.optJSONArray("registeredUsers")
@@ -893,7 +1153,10 @@ object BackupManager {
         } catch (t: Throwable) {
             tempZipFile.delete()
             Log.e(TAG_BACKUP_RESTORE, "inspectMultiWorkerZip failed for $sourceName: ${t.message}", t)
-            return null to "تعذر قراءة أرشيف النسخة الاحتياطية (.zip): ${t.localizedMessage ?: "ملف تالف"}"
+            return null to AppErrorFormatter.withCode(
+                "تعذر قراءة أرشيف النسخة الاحتياطية (.zip): ${t.localizedMessage ?: "ملف تالف"}",
+                AppErrorFormatter.exceptionCode("RESTORE-ZIP", t)
+            )
         } finally {
             verifyDir.deleteRecursively()
         }
@@ -1014,7 +1277,12 @@ object BackupManager {
     ): RestoreOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
             Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected: concurrent restore/backup already running")
-            return RestoreOutcome.Error("توجد عملية نسخ احتياطي أو استعادة أخرى قيد التنفيذ بالفعل، يرجى الانتظار حتى تكتمل.")
+            return RestoreOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "توجد عملية نسخ احتياطي أو استعادة أخرى قيد التنفيذ بالفعل، يرجى الانتظار حتى تكتمل.",
+                    "RESTORE-BUSY"
+                )
+            )
         }
 
         val rollbackDir = File(context.cacheDir, "restore_rollback_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
@@ -1054,6 +1322,20 @@ object BackupManager {
                                 inspected.workers
                             } else {
                                 inspected.workers.filter { w ->
+                                    selectedWorkers.any { sel -> sel.equals(w.workerName, ignoreCase = true) }
+                                }
+                            }
+                            targets.forEach { w ->
+                                captureLiveWorkerSnapshot(context, w.workerName)?.let {
+                                    liveSnapshotsByWorkerLower[w.workerName.lowercase(Locale.US)] = it
+                                }
+                            }
+                        }
+                        is InspectedBackup.MultiWorkerGzipJsonBackup -> {
+                            val targets = if (selectedWorkers.isNullOrEmpty()) {
+                                inspected.payload.workers
+                            } else {
+                                inspected.payload.workers.filter { w ->
                                     selectedWorkers.any { sel -> sel.equals(w.workerName, ignoreCase = true) }
                                 }
                             }
@@ -1327,6 +1609,124 @@ object BackupManager {
                             )
                         }
 
+                        is InspectedBackup.MultiWorkerGzipJsonBackup -> {
+                            val payload = inspected.payload
+                            val chosenWorkers = if (selectedWorkers.isNullOrEmpty()) {
+                                payload.workers
+                            } else {
+                                payload.workers.filter { w ->
+                                    selectedWorkers.any { sel -> sel.equals(w.workerName, ignoreCase = true) }
+                                }
+                            }
+                            if (chosenWorkers.isEmpty()) {
+                                throw IllegalArgumentException("لم يتم تحديد أي حساب عامل للاستعادة.")
+                            }
+
+                            val restoredNames = mutableListOf<String>()
+                            var totalOps = 0
+                            val deletedDatesUpdates = mutableMapOf<String, Set<String>>()
+                            val restoredArchived = mutableSetOf<String>()
+
+                            chosenWorkers.forEach { w ->
+                                val dbName = AppDatabase.getDatabaseNameForUser(w.workerName)
+                                targetDbsTouched.add(dbName)
+                                val targetDbFile = context.getDatabasePath(dbName)
+                                if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                    val rb = File(rollbackDir, dbName)
+                                    AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                    backedUpDbFiles[dbName] = rb
+                                }
+                                if (!mergeWithExisting && targetDbFile.exists()) {
+                                    AppDatabase.cleanupJournalSidecars(targetDbFile)
+                                    targetDbFile.delete()
+                                }
+
+                                val roomDb = AppDatabase.getDatabaseForUser(context, w.workerName)
+                                CompressedJsonBackupCodec.mergeWorkerIntoRoomDb(
+                                    roomDb = roomDb,
+                                    workerName = w.workerName,
+                                    incomingSettings = w.settings,
+                                    incomingCurrencies = w.currencies,
+                                    incomingTransactions = w.transactions,
+                                    incomingHistories = w.salaryHistories,
+                                    incomingLeaves = w.leaves,
+                                    incomingPieceTypes = w.pieceTypes,
+                                    syncStateForRestored = "PENDING"
+                                )
+                                if (mergeWithExisting) {
+                                    mergeLiveSnapshotIntoRestoredDb(
+                                        roomDb = roomDb,
+                                        live = liveSnapshotsByWorkerLower[w.workerName.lowercase(Locale.US)],
+                                        backupCreatedAtMs = payload.createdAtMs
+                                    )
+                                }
+                                testAfterCopyBeforeVerifyHook?.invoke()
+
+                                val finalOps = CompressedJsonBackupCodec.mergeWorkerIntoRoomDb(
+                                    roomDb = roomDb,
+                                    workerName = w.workerName,
+                                    incomingSettings = null,
+                                    incomingCurrencies = emptyList(),
+                                    incomingTransactions = emptyList(),
+                                    incomingHistories = emptyList(),
+                                    incomingLeaves = emptyList(),
+                                    incomingPieceTypes = emptyList(),
+                                    syncStateForRestored = "PENDING"
+                                )
+                                totalOps += finalOps
+                                restoredNames.add(w.workerName)
+
+                                if (w.deletedSpendingDates.isNotEmpty()) {
+                                    deletedDatesUpdates["deleted_spending_dates_${w.workerName}"] =
+                                        w.deletedSpendingDates.toSet()
+                                }
+                                if (w.isArchived) {
+                                    restoredArchived.add(w.workerName)
+                                }
+                            }
+
+                            val mergedByLower = linkedMapOf<String, String>()
+                            prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }
+                                .forEach { mergedByLower[it.lowercase(Locale.US)] = it }
+                            restoredNames.forEach { w -> mergedByLower[w.lowercase(Locale.US)] = w }
+
+                            val targetActive = payload.activeUser
+                                ?.takeIf { act -> restoredNames.any { it.equals(act, ignoreCase = true) } }
+                                ?: restoredNames.first()
+
+                            val existingArchived = (prefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
+                                .filterNot { existing ->
+                                    chosenWorkers.any { it.workerName.equals(existing, ignoreCase = true) && !it.isArchived }
+                                }
+                                .toMutableSet()
+                            existingArchived.addAll(restoredArchived)
+
+                            val editor = prefs.edit()
+                                .putStringSet("registered_users", LinkedHashSet(mergedByLower.values))
+                                .putString("active_user", targetActive)
+                                .putStringSet("archived_workers", existingArchived)
+                            if (selectedWorkers.isNullOrEmpty() && payload.alwaysOpenDefaultAccount && !payload.defaultAccountName.isNullOrBlank()) {
+                                editor.putBoolean("always_open_default_account", true)
+                                editor.putString("default_account_name", payload.defaultAccountName)
+                            }
+                            if (prefs.getString("legacy_db_owner", null).isNullOrBlank()) {
+                                editor.putString("legacy_db_owner", targetActive)
+                            }
+                            deletedDatesUpdates.forEach { (k, v) -> editor.putStringSet(k, v) }
+                            editor.commit()
+
+                            Log.d(
+                                TAG_BACKUP_RESTORE,
+                                "Restored multi-worker GZIP JSON: workers=${restoredNames.size}, active=$targetActive, totalOps=$totalOps"
+                            )
+                            RestoreOutcome.Success(
+                                restoredWorkers = restoredNames,
+                                activeWorker = targetActive,
+                                totalOperations = totalOps,
+                                message = "✅ تم استعادة ${restoredNames.size} حسابات عمال و$totalOps عملية بنجاح (بدون تكرار)!"
+                            )
+                        }
+
                         is InspectedBackup.LegacyJsonBackup -> {
                             val targetWorkerName = inspected.detectedWorkerName.trim().takeIf { it.isNotBlank() }
                                 ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
@@ -1473,7 +1873,12 @@ object BackupManager {
                     }
                 } catch (e: Throwable) {
                     rollbackEverything(e)
-                    RestoreOutcome.Error("❌ فشلت استعادة النسخة الاحتياطية وتم الإبقاء على بياناتك السابقة دون تغيير: ${e.localizedMessage ?: "خطأ في قاعدة البيانات"}")
+                    RestoreOutcome.Error(
+                        AppErrorFormatter.withCode(
+                            "❌ فشلت استعادة النسخة الاحتياطية وتم الإبقاء على بياناتك السابقة دون تغيير: ${e.localizedMessage ?: "خطأ في قاعدة البيانات"}",
+                            AppErrorFormatter.exceptionCode("RESTORE-EXEC", e)
+                        )
+                    )
                 }
             }
         } finally {

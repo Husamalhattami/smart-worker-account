@@ -80,6 +80,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import com.example.viewmodel.UpdateInfo
 import com.example.ui.theme.*
+import com.example.util.AppErrorFormatter
 import com.example.util.AppLanguage
 import com.example.util.AdMobManager
 import com.example.util.AdMobBanner
@@ -156,8 +157,20 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val hasActiveFinancialTransactions by viewModel.hasActiveFinancialTransactions.collectAsStateWithLifecycle()
     val cloudBackupStatus by viewModel.cloudBackupStatus.collectAsStateWithLifecycle()
     val archivedWorkers by viewModel.archivedWorkers.collectAsStateWithLifecycle()
+    val canWriteOperations by viewModel.canWriteOperations.collectAsStateWithLifecycle()
+    val cloudLinkedWorkerName by viewModel.cloudLinkedWorkerName.collectAsStateWithLifecycle()
+    val isIndividualCloudSwitchLocked by viewModel.isIndividualCloudSwitchLocked.collectAsStateWithLifecycle()
+    val myInviteCode by viewModel.myInviteCode.collectAsStateWithLifecycle()
+    val subscriptionActivatedNotice by viewModel.subscriptionActivatedNotice.collectAsStateWithLifecycle()
+    val adminPendingPaymentsCount by viewModel.adminPendingPaymentsCount.collectAsStateWithLifecycle()
     val isAdFree = com.example.sync.SyncManager.isAdFreeAccount(context, localAccountState)
     val isExpiringSoon = com.example.sync.SyncManager.isExpiringSoon(context, localAccountState)
+
+    var showMainMenuDialog by remember { mutableStateOf(false) }
+    var showAccountSyncDialog by remember { mutableStateOf(false) }
+    var showCloudAuthDialog by remember { mutableStateOf(false) }
+    var showAdminDashboardDialog by remember { mutableStateOf(false) }
+    val isCloudAuthOpen by rememberUpdatedState(showCloudAuthDialog)
 
     LaunchedEffect(isAdFree) {
         AdMobManager.setAdsDisabled(isAdFree)
@@ -165,14 +178,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     LaunchedEffect(Unit) {
         viewModel.refreshSubscriptionStatus()
         viewModel.userNotice.collect { notice ->
-            Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+            val isImportant = AppErrorFormatter.containsCode(notice) ||
+                notice.startsWith("❌") ||
+                notice.startsWith("⚠️") ||
+                notice.startsWith("⛔") ||
+                notice.startsWith("🚫")
+            if (isCloudAuthOpen && isImportant) {
+                return@collect
+            }
+            Toast.makeText(
+                context,
+                notice,
+                if (isImportant) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            ).show()
         }
     }
-
-    var showMainMenuDialog by remember { mutableStateOf(false) }
-    var showAccountSyncDialog by remember { mutableStateOf(false) }
-    var showCloudAuthDialog by remember { mutableStateOf(false) }
-    var showAdminDashboardDialog by remember { mutableStateOf(false) }
     var showDeveloperInfoDialog by remember { mutableStateOf(false) }
     var showBackupDialog by rememberSaveable { mutableStateOf(false) }
     var fileOpNotification by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
@@ -250,7 +270,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     }
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
+        contract = ActivityResultContracts.CreateDocument("application/gzip")
     ) { uri ->
         if (uri != null) {
             viewModel.exportFullBackupToUri(uri)
@@ -516,12 +536,32 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     IconButton(
                         onClick = { showMainMenuDialog = true }
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Menu,
-                            contentDescription = "القائمة الرئيسية",
-                            tint = LocalAppColors.current.text,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        val showAdminDot = localAccountState?.isAdmin == true &&
+                            localAccountState?.isAuthenticatedUser == true &&
+                            adminPendingPaymentsCount > 0
+                        BadgedBox(
+                            badge = {
+                                if (showAdminDot) {
+                                    Badge(
+                                        containerColor = CrimsonRed,
+                                        contentColor = Color.White,
+                                        modifier = Modifier.testTag("top_bar_menu_admin_badge")
+                                    ) {
+                                        Text(
+                                            text = adminPendingPaymentsCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Menu,
+                                contentDescription = "القائمة الرئيسية",
+                                tint = LocalAppColors.current.text,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 },
@@ -534,17 +574,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    addTxInitialType = null
-                    showAddTxDialog = true
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        addTxInitialType = null
+                        showAddTxDialog = true
+                    }
                 },
-                containerColor = EmeraldGreen,
-                contentColor = Color.White,
+                containerColor = if (canWriteOperations) EmeraldGreen else AmberOrange,
+                contentColor = if (canWriteOperations) Color.White else Color.Black,
                 shape = CircleShape,
                 modifier = Modifier.padding(bottom = 12.dp, end = 12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "إضافة عملية مخصصة",
+                    imageVector = if (canWriteOperations) Icons.Default.Add else Icons.Default.Lock,
+                    contentDescription = if (canWriteOperations) "إضافة عملية مخصصة" else "الاشتراك منتهي — اضغط للتجديد",
                     modifier = Modifier.size(28.dp)
                 )
             }
@@ -578,6 +622,67 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             
+            if (!canWriteOperations) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expired_readonly_banner"),
+                    colors = CardDefaults.cardColors(containerColor = CrimsonRed.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.2.dp, CrimsonRed.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = CrimsonRed,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "🔒 انتهت صلاحية التجربة / الاشتراك — وضع القراءة فقط",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CrimsonRed
+                                )
+                                Text(
+                                    text = "بياناتك محفوظة بأمان، لكن إضافة العمليات وتعديلها وحذفها متوقفة حتى تفعيل الاشتراك.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.text
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = { viewModel.openSubscriptionPaywall() },
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("expired_readonly_subscribe_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WorkspacePremium,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("اشترك / جدد الاشتراك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             // --- HEADER: Welcome & Date info ---
             WelcomeSection(
                 settings = settingsState ?: SalarySettings(),
@@ -585,12 +690,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 onManageLeavesClick = { showLeaveManagementDialog = true },
                 onManagePiecesClick = { showPieceTypesDialog = true },
                 onAddPieceWorkClick = {
-                    addTxInitialType = "PIECE_WORK"
-                    showAddTxDialog = true
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        addTxInitialType = "PIECE_WORK"
+                        showAddTxDialog = true
+                    }
                 }
             )
 
-            if (isExpiringSoon) {
+            if (canWriteOperations && isExpiringSoon) {
                 val remDays = com.example.sync.SyncManager.remainingTrialOrAccessDays(context, localAccountState)
                 Card(
                     modifier = Modifier
@@ -817,18 +926,30 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             QuickActionsSection(
                 settings = settingsState ?: SalarySettings(),
                 onSpendingClick = { amount ->
-                    AdMobManager.showInterstitial(activity) {
-                        viewModel.addTransaction("SPENDING", amount, null, "صرفة")
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        AdMobManager.showInterstitial(activity) {
+                            viewModel.addTransaction("SPENDING", amount, null, "صرفة")
+                        }
                     }
                 },
                 onAbsenceClick = {
-                    AdMobManager.showInterstitial(activity) {
-                        viewModel.addTransaction("ABSENCE", 12.0, null, "غياب يوم كامل")
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        AdMobManager.showInterstitial(activity) {
+                            viewModel.addTransaction("ABSENCE", 12.0, null, "غياب يوم كامل")
+                        }
                     }
                 },
                 onPieceWorkClick = {
-                    addTxInitialType = "PIECE_WORK"
-                    showAddTxDialog = true
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        addTxInitialType = "PIECE_WORK"
+                        showAddTxDialog = true
+                    }
                 }
             )
 
@@ -839,7 +960,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 isPlayingId = isPlayingAudioId,
                 onPlayVoice = { tx -> viewModel.playTransactionVoiceNote(tx) },
                 onStopAudio = { viewModel.stopAudioPlayback() },
-                onCardClick = { tx -> editingTransaction = tx }
+                onCardClick = { tx ->
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        editingTransaction = tx
+                    }
+                }
             )
 
             // --- SHARE BUTTON (Reset button completely removed) ---
@@ -894,6 +1021,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         MainMenuDialog(
             appLanguage = settingsState?.appLanguage ?: "ar",
             isAdmin = localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true,
+            adminPendingPaymentsCount = adminPendingPaymentsCount,
             workMode = settingsState?.workMode ?: "MONTHLY",
             onDismiss = { showMainMenuDialog = false },
             onOpenAppSettings = {
@@ -1009,6 +1137,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             maxAllowedWorkers = maxAllowed,
             isEnterpriseTier = isEnt,
             archivedWorkers = archivedWorkers,
+            cloudLinkedWorker = cloudLinkedWorkerName,
+            isIndividualSwitchLocked = isIndividualCloudSwitchLocked,
             onArchiveWorker = { name -> viewModel.archiveWorker(name) },
             onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
             onUpgradeEnterprise = {
@@ -1228,7 +1358,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 cacheFile
                             )
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/zip"
+                                type = "application/gzip"
                                 putExtra(Intent.EXTRA_STREAM, uri)
                                 putExtra(Intent.EXTRA_SUBJECT, "النسخة الاحتياطية الشاملة - تطبيق حساب العامل الذكي")
                                 putExtra(
@@ -1239,7 +1369,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "مشاركة ملف النسخة الاحتياطية:"))
                         } catch (e: Exception) {
-                            fileOpNotification = Pair(false, "❌ تعذر فتح نافذة المشاركة: ${e.localizedMessage}")
+                            fileOpNotification = Pair(
+                                false,
+                                AppErrorFormatter.withCode(
+                                    "❌ تعذر فتح نافذة المشاركة: ${e.localizedMessage ?: "خطأ غير متوقع"}",
+                                    AppErrorFormatter.exceptionCode("SHARE-OPEN", e)
+                                )
+                            )
                         }
                     },
                     onFailure = { err ->
@@ -1554,6 +1690,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             workersCount = registeredUsers.count { !viewModel.isWorkerArchived(it) }.coerceAtLeast(1),
             cloudBackupStatus = cloudBackupStatus,
+            myInviteCode = myInviteCode,
             onTriggerCloudBackup = { viewModel.triggerManualCloudBackup() },
             onRestoreCloudBackup = { viewModel.restoreLatestCloudBackupFromStorage() },
             onDismiss = { showAccountSyncDialog = false }
@@ -1603,6 +1740,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             account = localAccountState,
             isBusy = cloudAuthBusy,
             errorMessage = cloudAuthError,
+            initialReferralCode = com.example.sync.SyncManager.getPendingReferralCode(context).orEmpty(),
+            onReferralCodeEntered = { code ->
+                com.example.sync.SyncManager.setPendingReferralCode(context, code)
+            },
             onRegister = { name, contact, pass ->
                 viewModel.registerCloudAccount(name, contact, pass) {
                     showCloudAuthDialog = false
@@ -1624,8 +1765,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl()
                     val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl))
                     context.startActivity(browserIntent)
-                } catch (_: Exception) {
-                    viewModel.reportCloudAuthError("تعذر فتح المتصفح لإتمام الدخول عبر صفحة Google.")
+                } catch (e: Exception) {
+                    viewModel.reportCloudAuthError(
+                        "تعذر فتح المتصفح لإتمام الدخول عبر صفحة Google.",
+                        AppErrorFormatter.exceptionCode("OAUTH-BROWSER", e)
+                    )
                 }
             },
             onDismiss = { showCloudAuthDialog = false }
@@ -1656,6 +1800,73 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onDismiss = { viewModel.dismissSubscriptionPaywall() }
         )
     }
+
+    subscriptionActivatedNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSubscriptionActivatedNotice() },
+            modifier = Modifier.testTag("subscription_activated_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Verified,
+                    contentDescription = null,
+                    tint = EmeraldGreen,
+                    modifier = Modifier.size(38.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "🎉 تم تفعيل اشتراكك بنجاح!",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text,
+                    textAlign = TextAlign.Center
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "تمت الموافقة على اشتراكك وتفعيل باقة (${notice.planName}) بنجاح.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.text
+                    )
+                    if (notice.expiryLabel.isNotBlank()) {
+                        Surface(
+                            color = EmeraldGreen.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "صلاحية الباقة حتى: ${notice.expiryLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGreen,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "جميع مزايا الحساب والكتابة والمزامنة متاحة الآن.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.textSub
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.dismissSubscriptionActivatedNotice() },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("subscription_activated_dismiss_button")
+                ) {
+                    Text("رائع، متابعة", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(22.dp)
+        )
+    }
     }
 
     // --- PRINT WORKERS OPTIONS DIALOG (DATE & PERSON SELECTION) ---
@@ -1677,7 +1888,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         selectedWorkerNames = selectedWorkers
                     )
                     if (balances.isEmpty()) {
-                        Toast.makeText(context, "لم يتم العثور على بيانات للعمال المحددين", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(
+                            context,
+                            AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
+                            Toast.LENGTH_LONG
+                        ).show()
                     } else {
                         val act = context.findActivity()
                         if (act != null) {
@@ -5881,6 +6096,8 @@ fun WorkerAccountsDialog(
     maxAllowedWorkers: Int = 1,
     isEnterpriseTier: Boolean = false,
     archivedWorkers: Set<String> = emptySet(),
+    cloudLinkedWorker: String? = null,
+    isIndividualSwitchLocked: Boolean = false,
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
     onUpgradeEnterprise: () -> Unit = {}
@@ -6187,6 +6404,46 @@ fun WorkerAccountsDialog(
                     }
                 }
 
+                if (isIndividualSwitchLocked && !cloudLinkedWorker.isNullOrBlank()) {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("individual_switch_lock_banner"),
+                        colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.14f)),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.65f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "🔒 الحساب الفردي مقفل على ($cloudLinkedWorker) بعد الاستعادة السحابية.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberOrange
+                            )
+                            Text(
+                                text = "الحسابات المحلية الأخرى ظاهرة للمعاينة فقط ولا يمكن التبديل إليها في الباقة الفردية.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                            OutlinedButton(
+                                onClick = onUpgradeEnterprise,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, AmberOrange),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("ترقية لباقة المؤسسات للتبديل بحرية", color = AmberOrange, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 if (registeredUsers.isNotEmpty()) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -6201,13 +6458,23 @@ fun WorkerAccountsDialog(
 
                         activeWorkersList.forEach { user ->
                             val isActive = (user == currentActiveUser)
+                            val isLockedForSwitch = isIndividualSwitchLocked &&
+                                !cloudLinkedWorker.isNullOrBlank() &&
+                                !user.equals(cloudLinkedWorker, ignoreCase = true)
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (isActive) LocalAppColors.current.bg else LocalAppColors.current.bg.copy(alpha = 0.6f)
                                 ),
                                 shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, if (isActive) EmeraldGreen else LocalAppColors.current.border)
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isActive -> EmeraldGreen
+                                        isLockedForSwitch -> AmberOrange.copy(alpha = 0.45f)
+                                        else -> LocalAppColors.current.border
+                                    }
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -6222,16 +6489,20 @@ fun WorkerAccountsDialog(
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Person,
+                                            imageVector = if (isLockedForSwitch) Icons.Default.Lock else Icons.Default.Person,
                                             contentDescription = null,
-                                            tint = if (isActive) EmeraldGreen else EarnedBlue
+                                            tint = when {
+                                                isActive -> EmeraldGreen
+                                                isLockedForSwitch -> AmberOrange
+                                                else -> EarnedBlue
+                                            }
                                         )
                                         Column {
                                             Text(
                                                 text = user,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Bold,
-                                                color = LocalAppColors.current.text
+                                                color = if (isLockedForSwitch) LocalAppColors.current.textSub else LocalAppColors.current.text
                                             )
                                             if (isActive) {
                                                 Text(
@@ -6239,6 +6510,14 @@ fun WorkerAccountsDialog(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = EmeraldGreen,
                                                     fontWeight = FontWeight.Bold
+                                                )
+                                            } else if (isLockedForSwitch) {
+                                                Text(
+                                                    text = "🔒 مقفل (حساب فردي)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = AmberOrange,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.testTag("worker_locked_badge_$user")
                                                 )
                                             }
                                         }
@@ -6248,15 +6527,25 @@ fun WorkerAccountsDialog(
                                         if (!isActive) {
                                             Button(
                                                 onClick = { onLogin(user) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                                enabled = !isLockedForSwitch,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = EmeraldGreen,
+                                                    disabledContainerColor = LocalAppColors.current.border
+                                                ),
                                                 shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("switch_worker_button_$user")
                                             ) {
-                                                Text("تبديل", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    text = if (isLockedForSwitch) "مقفل" else "تبديل",
+                                                    color = if (isLockedForSwitch) LocalAppColors.current.textMuted else Color.White,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
                                         }
 
-                                        if (activeWorkersList.size > 1) {
+                                        if (activeWorkersList.size > 1 && !isLockedForSwitch) {
                                             IconButton(onClick = { onArchiveWorker(user) }) {
                                                 Icon(imageVector = Icons.Default.Archive, contentDescription = "أرشفة العامل", tint = AmberOrange)
                                             }
@@ -8054,13 +8343,14 @@ private fun launchUniversalFilePicker(context: Context, launcher: androidx.activ
         }
     }
 
-    onFail("⚠️ تعذر فتح منتقي الملفات في النظام على هذا الجهاز.")
+    onFail(AppErrorFormatter.withCode("⚠️ تعذر فتح منتقي الملفات في النظام على هذا الجهاز.", "BACKUP-PICKER-ERR"))
 }
 
 @Composable
 fun MainMenuDialog(
     appLanguage: String = "ar",
     isAdmin: Boolean = false,
+    adminPendingPaymentsCount: Int = 0,
     workMode: String = "MONTHLY",
     onDismiss: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -8231,10 +8521,14 @@ fun MainMenuDialog(
                             if (isAdmin) {
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                                 MenuOptionCard(
-                                    title = "إدارة النظام",
-                                    subtitle = "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات",
+                                    title = if (adminPendingPaymentsCount > 0) "إدارة النظام (🔔 $adminPendingPaymentsCount طلب جديد)" else "إدارة النظام",
+                                    subtitle = if (adminPendingPaymentsCount > 0) {
+                                        "لديك $adminPendingPaymentsCount طلبات اشتراك بانتظار المراجعة • المستخدمون والباقات"
+                                    } else {
+                                        "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات"
+                                    },
                                     icon = Icons.Default.AdminPanelSettings,
-                                    color = EmeraldGreen,
+                                    color = if (adminPendingPaymentsCount > 0) CrimsonRed else EmeraldGreen,
                                     modifier = Modifier.testTag("open_admin_dashboard_button"),
                                     onClick = { dismissWithAnimation(); onOpenAdminDashboard() }
                                 )
@@ -8659,7 +8953,11 @@ fun AppUpdateDialog(
                                 val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updateInfoState.updateUrl))
                                 context.startActivity(intent)
                             } catch (e: Exception) {
-                                Toast.makeText(context, "تعذر فتح رابط التحميل", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    AppErrorFormatter.withCode("تعذر فتح رابط التحميل", AppErrorFormatter.exceptionCode("UPDATE-URL", e)),
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                             if (!isMandatoryUpdate) {
                                 onDismiss()

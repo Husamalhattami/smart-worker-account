@@ -1,6 +1,10 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -80,6 +84,11 @@ data class UpdateInfo(
     val changelog: String = "",
     val updateUrl: String = "",
     val isMandatory: Boolean = false
+)
+
+data class SubscriptionActivatedNotice(
+    val planName: String,
+    val expiryLabel: String
 )
 
 class SalaryViewModel(application: Application) : AndroidViewModel(application) {
@@ -308,6 +317,42 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     val cloudBackupStatus: StateFlow<CloudBackupStatus> = CloudBackupManager.observeStatus(application)
 
+    private val _cloudLinkedWorkerName = MutableStateFlow(SyncManager.getCloudLinkedWorkerKey(application))
+    val cloudLinkedWorkerName: StateFlow<String?> = _cloudLinkedWorkerName.asStateFlow()
+
+    val isIndividualCloudSwitchLocked: StateFlow<Boolean> = combine(
+        localAccountState,
+        registeredUsers,
+        _cloudLinkedWorkerName
+    ) { acc, users, _ ->
+        SyncManager.isIndividualCloudSwitchLocked(application, acc, users)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val canWriteOperations: StateFlow<Boolean> = localAccountState
+        .map { acc -> SyncManager.canPerformWriteOperation(application, acc) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val myInviteCode: StateFlow<String> = localAccountState
+        .map { acc ->
+            val uid = acc?.localUserId?.takeIf { it.isNotBlank() } ?: ""
+            if (uid.isNotBlank()) InviteReferralHelper.codeForUser(uid) else ""
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    private val _subscriptionActivatedNotice = MutableStateFlow<SubscriptionActivatedNotice?>(null)
+    val subscriptionActivatedNotice: StateFlow<SubscriptionActivatedNotice?> = _subscriptionActivatedNotice.asStateFlow()
+
+    fun dismissSubscriptionActivatedNotice() {
+        _subscriptionActivatedNotice.value = null
+    }
+
+    private val _adminPendingPaymentsCount = MutableStateFlow(0)
+    val adminPendingPaymentsCount: StateFlow<Int> = _adminPendingPaymentsCount.asStateFlow()
+
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastNetworkTriggerMs: Long = 0L
+
     private val _archivedWorkers = MutableStateFlow<Set<String>>(
         (sharedPrefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
             .map { it.trim() }
@@ -324,24 +369,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun archiveWorker(workerName: String) {
         val trimmed = workerName.trim()
         if (trimmed.isBlank()) return
-        val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
-        sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
-        _archivedWorkers.value = updated
-        if (activeUser.value.equals(trimmed, ignoreCase = true)) {
-            val nextActive = registeredUsers.value.firstOrNull { candidate ->
-                !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
+        viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
+            val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
+            sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
+            _archivedWorkers.value = updated
+            if (activeUser.value.equals(trimmed, ignoreCase = true)) {
+                val nextActive = registeredUsers.value.firstOrNull { candidate ->
+                    !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
+                }
+                if (nextActive != null) {
+                    loginUser(nextActive)
+                }
             }
-            if (nextActive != null) {
-                loginUser(nextActive)
-            }
+            _userNotice.tryEmit("📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته")
         }
-        _userNotice.tryEmit("📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته")
     }
 
     fun unarchiveWorker(workerName: String) {
         val trimmed = workerName.trim()
         if (trimmed.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
+            if (!enforceWriteAccess()) return@launch
             val acc = SyncManager.getAccountDirect(getApplication())
             val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
             if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
@@ -445,26 +494,40 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val allowed = SyncManager.canPerformWriteOperation(getApplication(), acc)
         if (!allowed) {
             val status = SyncManager.evaluateEffectiveLocalAccess(getApplication(), acc)
-            val msg = when (status) {
-                AccountStatus.SUSPENDED -> "⛔ تم إيقاف حسابك مؤقتاً من قِبل الإدارة"
-                AccountStatus.BLOCKED -> "🚫 هذا الحساب محظور من التعديل"
-                AccountStatus.PENDING_PAYMENT -> "⏳ اشتراكك بانتظار تأكيد الدفع من الخادم"
-                else -> "⚠️ انتهت الفترة المجانية أو الاشتراك. بياناتك محفوظة؛ يرجى الاشتراك للمتابعة."
+            val (msg, code) = when (status) {
+                AccountStatus.SUSPENDED -> "⛔ تم إيقاف حسابك مؤقتاً من قِبل الإدارة" to "ACCESS-SUSPENDED"
+                AccountStatus.BLOCKED -> "🚫 هذا الحساب محظور من التعديل" to "ACCESS-BLOCKED"
+                AccountStatus.PENDING_PAYMENT -> "⏳ اشتراكك بانتظار تأكيد الدفع من الخادم" to "ACCESS-PENDING"
+                else -> "⚠️ انتهت الفترة المجانية أو الاشتراك. بياناتك محفوظة؛ يرجى الاشتراك للمتابعة." to "ACCESS-EXPIRED"
             }
-            _userNotice.tryEmit(msg)
+            _userNotice.tryEmit(AppErrorFormatter.withCode(msg, code))
             _requireSubscriptionPaywall.value = true
         }
         return allowed
     }
 
-    fun registerCloudAccount(name: String, emailOrPhone: String, password: String, onSuccess: () -> Unit = {}) {
+    fun registerCloudAccount(
+        name: String,
+        emailOrPhone: String,
+        password: String,
+        referredByCode: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
         if (_cloudAuthBusy.value) return
         viewModelScope.launch(Dispatchers.IO) {
             _cloudAuthBusy.value = true
             _cloudAuthError.value = null
             _offerGoogleBrowserFallback.value = false
             try {
-                when (val res = SyncManager.registerCloudCredentials(getApplication(), name, emailOrPhone, password)) {
+                when (
+                    val res = SyncManager.registerCloudCredentials(
+                        context = getApplication(),
+                        displayName = name,
+                        emailOrPhone = emailOrPhone,
+                        password = password,
+                        referredByCode = referredByCode
+                    )
+                ) {
                     is AuthActionResult.Success -> {
                         val baseMsg = "✅ تم ربط الحساب المركزي بنجاح"
                         val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
@@ -491,9 +554,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun reportCloudAuthError(message: String) {
-        _cloudAuthError.value = message
-        _userNotice.tryEmit("❌ $message")
+    fun reportCloudAuthError(message: String, code: String = "AUTH-UI-ERR") {
+        val formatted = AppErrorFormatter.withCode(message, code)
+        _cloudAuthError.value = formatted
+        _userNotice.tryEmit("❌ $formatted")
     }
 
     private suspend fun ensureRecoveredActiveWorkerRoomSettings() {
@@ -716,7 +780,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun signOutCloudAccount(onComplete: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             SyncManager.signOutCloudAccount(getApplication())
+            SyncManager.clearCloudLinkedPrimaryWorker(getApplication())
+            _cloudLinkedWorkerName.value = null
             _adminSnapshot.value = null
+            _adminPendingPaymentsCount.value = 0
             _adminError.value = null
             _adminIsOfflineError.value = false
             _userNotice.tryEmit("تم تسجيل الخروج من الحساب السحابي مع بقاء بياناتك المحلية محفوظة")
@@ -737,6 +804,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         when (result) {
             is AdminActionResult.Success -> {
                 _adminSnapshot.value = result.data
+                updateAdminPendingNotifications(result.data)
                 _adminError.value = null
                 _adminIsOfflineError.value = false
                 if (!successNotice.isNullOrBlank()) {
@@ -752,8 +820,36 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit(result.message)
                 if (result.isForbidden) {
                     _adminSnapshot.value = null
+                    _adminPendingPaymentsCount.value = 0
                 }
             }
+        }
+    }
+
+    private fun updateAdminPendingNotifications(snapshot: AdminDashboardSnapshot) {
+        val pending = snapshot.payments.filter {
+            it.status.equals(PaymentStatus.PENDING, ignoreCase = true) ||
+                it.status.equals(PaymentStatus.PENDING_REVIEW, ignoreCase = true)
+        }
+        _adminPendingPaymentsCount.value = pending.size
+        val knownIds = sharedPrefs.getStringSet("last_notified_admin_payment_ids", emptySet()).orEmpty()
+        val newPending = pending.filter { it.id.isNotBlank() && !knownIds.contains(it.id) }
+        val allKnownUpdated = (knownIds + pending.mapNotNull { it.id.takeIf(String::isNotBlank) }).toSet()
+        if (allKnownUpdated != knownIds) {
+            sharedPrefs.edit().putStringSet("last_notified_admin_payment_ids", allKnownUpdated).apply()
+        }
+        if (newPending.isNotEmpty()) {
+            val latest = newPending.first()
+            val applicant = InviteReferralHelper.cleanDisplayName(latest.userName)
+                .ifBlank { latest.userPhone.ifBlank { latest.userEmail }.ifBlank { "مشترك" } }
+            val planLabel = latest.planName.ifBlank { "باقة اشتراك" }
+            _userNotice.tryEmit("🔔 طلب اشتراك جديد من $applicant (${pending.size} بانتظار المراجعة)")
+            AppNotificationHelper.notifyAdminNewSubscriptionRequest(
+                context = getApplication(),
+                pendingCount = pending.size,
+                latestApplicant = applicant,
+                planLabel = planLabel
+            )
         }
     }
 
@@ -1027,6 +1123,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             ?: sortedUsers.firstOrNull()
         activeUser.value = target
         currentRepoFlow.value = getRepoForUser(target)
+        _cloudLinkedWorkerName.value = SyncManager.getCloudLinkedWorkerKey(getApplication())
     }
 
     private fun rebindOpenRepositoryPreservingUser(preferredActiveUser: String?) {
@@ -1059,7 +1156,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportFullBackupToPhone(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
         if (_isBackupRestoreBusy.value) {
-            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
             onComplete(false, msg)
             return
@@ -1078,13 +1175,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is ExportOutcome.Error -> {
                         callbackSuccess = false
-                        callbackMessage = outcome.reason
+                        callbackMessage = AppErrorFormatter.withCode(outcome.reason, "BACKUP-EXPORT-ERR")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "exportFullBackupToPhone failed", t)
                 callbackSuccess = false
-                callbackMessage = "❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+                callbackMessage = AppErrorFormatter.withCode(
+                    "❌ فشل إنشاء النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-EXPORT", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     rebindOpenRepositoryPreservingUser(previousActiveUser)
@@ -1102,7 +1202,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportFullBackupToUri(uri: Uri, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
         if (_isBackupRestoreBusy.value) {
-            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
             onComplete(false, msg)
             return
@@ -1121,13 +1221,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is ExportOutcome.Error -> {
                         callbackSuccess = false
-                        callbackMessage = outcome.reason
+                        callbackMessage = AppErrorFormatter.withCode(outcome.reason, "BACKUP-URI-ERR")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "exportFullBackupToUri failed", t)
                 callbackSuccess = false
-                callbackMessage = "❌ تعذر تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+                callbackMessage = AppErrorFormatter.withCode(
+                    "❌ تعذر تصدير النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-URI", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     rebindOpenRepositoryPreservingUser(previousActiveUser)
@@ -1145,7 +1248,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun prepareFullBackupForShare(onReady: (File, BackupFileSummary) -> Unit, onFailure: (String) -> Unit = {}) {
         if (_isBackupRestoreBusy.value) {
-            val msg = "⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل."
+            val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
             onFailure(msg)
             return
@@ -1165,16 +1268,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                             readyPair = file to outcome.summary
                             successMsg = outcome.message
                         } else {
-                            errMsg = "❌ تعذر العثور على الملف المؤقت للمشاركة."
+                            errMsg = AppErrorFormatter.withCode("❌ تعذر العثور على الملف المؤقت للمشاركة.", "BACKUP-SHARE-MISSING")
                         }
                     }
                     is ExportOutcome.Error -> {
-                        errMsg = outcome.reason
+                        errMsg = AppErrorFormatter.withCode(outcome.reason, "BACKUP-SHARE-ERR")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "prepareFullBackupForShare failed", t)
-                errMsg = "❌ تعذر تجهيز النسخة الاحتياطية للمشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+                errMsg = AppErrorFormatter.withCode(
+                    "❌ تعذر تجهيز النسخة الاحتياطية للمشاركة: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("BACKUP-SHARE", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     rebindOpenRepositoryPreservingUser(previousActiveUser)
@@ -1184,7 +1290,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         successMsg?.let { _userNotice.tryEmit(it) }
                         onReady(ready.first, ready.second)
                     } else {
-                        val err = errMsg ?: "❌ تعذر تجهيز ملف المشاركة."
+                        val err = errMsg ?: AppErrorFormatter.withCode("❌ تعذر تجهيز ملف المشاركة.", "BACKUP-SHARE-FAIL")
                         _backupOperationResult.value = false to err
                         _userNotice.tryEmit(err)
                         onFailure(err)
@@ -1196,7 +1302,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun inspectBackupFromUri(uri: Uri) {
         if (_isBackupRestoreBusy.value) {
-            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
         }
         _isBackupRestoreBusy.value = true
@@ -1207,11 +1313,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri)
                 inspectedResult = inspected
                 if (inspected == null) {
-                    errResult = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار."
+                    errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار.", "RESTORE-INSPECT-URI")
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "inspectBackupFromUri failed", t)
-                errResult = "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
+                errResult = AppErrorFormatter.withCode(
+                    "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}",
+                    AppErrorFormatter.exceptionCode("RESTORE-INSPECT-URI", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     _isBackupRestoreBusy.value = false
@@ -1228,7 +1337,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun inspectBackupFromFile(file: File) {
         if (_isBackupRestoreBusy.value) {
-            _backupOperationResult.value = false to "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
         }
         _isBackupRestoreBusy.value = true
@@ -1239,11 +1348,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file)
                 inspectedResult = inspected
                 if (inspected == null) {
-                    errResult = errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية."
+                    errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية.", "RESTORE-INSPECT-FILE")
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "inspectBackupFromFile failed", t)
-                errResult = "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}"
+                errResult = AppErrorFormatter.withCode(
+                    "❌ فشل فحص ملف النسخة الاحتياطية: ${t.localizedMessage ?: "ملف غير صالح"}",
+                    AppErrorFormatter.exceptionCode("RESTORE-INSPECT-FILE", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     _isBackupRestoreBusy.value = false
@@ -1270,7 +1382,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val inspected = _pendingBackupInspection.value ?: return
         if (_isBackupRestoreBusy.value) {
-            val msg = "⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل."
+            val msg = AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             _backupOperationResult.value = false to msg
             onComplete(false, msg)
             return
@@ -1296,14 +1408,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is RestoreOutcome.Error -> {
                         success = false
-                        message = outcome.reason
+                        message = AppErrorFormatter.withCode(outcome.reason, "RESTORE-EXEC-ERR")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "confirmPendingBackupRestore failed", t)
                 BackupManager.cleanupInspectedBackup(inspected)
                 success = false
-                message = "❌ فشلت استعادة النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}"
+                message = AppErrorFormatter.withCode(
+                    "❌ فشلت استعادة النسخة الاحتياطية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("RESTORE-EXEC", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     if (success) {
@@ -1313,7 +1428,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     refreshSavedBackupFiles()
                     _isBackupRestoreBusy.value = false
-                    val finalMsg = message.ifBlank { "❌ تعذر إكمال استعادة النسخة الاحتياطية." }
+                    val finalMsg = message.ifBlank {
+                        AppErrorFormatter.withCode("❌ تعذر إكمال استعادة النسخة الاحتياطية.", "RESTORE-INCOMPLETE")
+                    }
                     _backupOperationResult.value = success to finalMsg
                     _userNotice.tryEmit(finalMsg)
                     onComplete(success, finalMsg)
@@ -1331,12 +1448,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         _userNotice.tryEmit("☁️ تمت المزامنة بنجاح (${res.syncedEventsCount} عملية)")
                     }
                     is SyncRunResult.DeferredConfigMissing -> {
-                        _userNotice.tryEmit("⚠️ ${res.message}")
+                        _userNotice.tryEmit("⚠️ ${AppErrorFormatter.withCode(res.message, "SYNC-CFG-MISSING")}")
                     }
                     is SyncRunResult.RetryLater -> {
-                        _userNotice.tryEmit("⏳ تعذرت المزامنة حالياً، محفوظة للإرسال التلقائي عند توفر الشبكة")
+                        val stamped = AppErrorFormatter.withCode(
+                            "⏳ تعذرت المزامنة حالياً (${res.message})، محفوظة للإرسال التلقائي عند توفر الشبكة",
+                            "SYNC-RETRY"
+                        )
+                        _userNotice.tryEmit(stamped)
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "triggerManualSync failed", t)
+                _userNotice.tryEmit(
+                    AppErrorFormatter.withCode(
+                        "❌ فشل تنفيذ المزامنة اليدوية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                        AppErrorFormatter.exceptionCode("SYNC-MANUAL", t)
+                    )
+                )
             } finally {
                 _isSyncingNow.value = false
             }
@@ -1356,17 +1485,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is CloudBackupOutcome.RetryableError -> {
                         ok = false
-                        msg = outcome.message
+                        msg = AppErrorFormatter.withCode(outcome.message, "CLOUDBKP-RETRY")
                     }
                     is CloudBackupOutcome.PermanentError -> {
                         ok = false
-                        msg = outcome.message
+                        msg = AppErrorFormatter.withCode(outcome.message, "CLOUDBKP-PERM-ERR")
                     }
                     is CloudBackupOutcome.NotAuthenticated -> {
                         ok = false
-                        msg = outcome.message
+                        msg = AppErrorFormatter.withCode(outcome.message, "CLOUDBKP-AUTH-REQUIRED")
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "triggerManualCloudBackup failed", t)
+                ok = false
+                msg = AppErrorFormatter.withCode(
+                    "❌ تعذر رفع النسخة السحابية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("CLOUDBKP-UPLOAD", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     rebindOpenRepositoryPreservingUser(previousActiveUser)
@@ -1393,9 +1529,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is RestoreOutcome.Error -> {
                         ok = false
-                        msg = outcome.reason
+                        msg = AppErrorFormatter.withCode(outcome.reason, "CLOUDBKP-RESTORE-ERR")
                     }
                 }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "restoreLatestCloudBackupFromStorage failed", t)
+                ok = false
+                msg = AppErrorFormatter.withCode(
+                    "❌ تعذر استعادة النسخة السحابية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("CLOUDBKP-RESTORE", t)
+                )
             } finally {
                 withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
                     if (ok) {
@@ -1504,8 +1647,32 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 SyncManager.ensureInitializedOffline(getApplication())
                 SyncScheduler.scheduleOneTimeSync(getApplication())
                 SyncScheduler.schedulePeriodicCloudBackup(getApplication())
+                if (SyncManager.isInternetAvailable(getApplication())) {
+                    if (CloudBackupManager.isOverdueForAutoBackup(getApplication())) {
+                        CloudBackupManager.performCloudBackup(getApplication(), force = false)
+                    }
+                    val accNow = SyncManager.getAccountDirect(getApplication())
+                    if (accNow?.isAdmin == true && accNow.isAuthenticatedUser) {
+                        val snapRes = SyncManager.adminLoadDashboardSnapshot(getApplication(), paymentsLimit = 25, actionsLimit = 25)
+                        if (snapRes is AdminActionResult.Success) {
+                            _adminSnapshot.value = snapRes.data
+                            updateAdminPendingNotifications(snapRes.data)
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error checking/initializing default settings", e)
+            }
+        }
+
+        registerNetworkAutoSyncCallback(application)
+
+        viewModelScope.launch {
+            localAccountState.collect { acc ->
+                _cloudLinkedWorkerName.value = SyncManager.getCloudLinkedWorkerKey(getApplication())
+                if (acc != null) {
+                    checkAndEmitSubscriberActivationNotice(acc)
+                }
             }
         }
 
@@ -1585,12 +1752,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     if (curr.isNotBlank()) usersSet.add(curr.trim())
                 }
                 val isBrandNew = usersSet.none { it.equals(trimmedName, ignoreCase = true) }
+                if (usersSet.isNotEmpty() && !enforceWriteAccess()) {
+                    return@launch
+                }
                 if (isBrandNew) {
                     val acc = SyncManager.getAccountDirect(getApplication())
                     val activeCount = usersSet.count { !isWorkerArchived(it) }
                     if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
                         withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit("⚠️ تم الوصول للحد الأقصى للعمال في باقتك الحالية. قم بالترقية إلى باقة المؤسسة لإضافة عمال جدد.")
+                            _userNotice.tryEmit(
+                                AppErrorFormatter.withCode(
+                                    "⚠️ تم الوصول للحد الأقصى للعمال في باقتك الحالية. قم بالترقية إلى باقة المؤسسة لإضافة عمال جدد.",
+                                    "WORKER-LIMIT-REACHED"
+                                )
+                            )
                             _requireSubscriptionPaywall.value = true
                         }
                         return@launch
@@ -1663,7 +1838,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun loginUser(name: String) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) return
-        
+
+        val allWorkers = registeredUsers.value
+        val currentAcc = localAccountState.value
+        if (!SyncManager.canSwitchToWorker(getApplication(), currentAcc, trimmedName, allWorkers)) {
+            val linked = SyncManager.getCloudLinkedWorkerKey(getApplication()) ?: trimmedName
+            _userNotice.tryEmit(
+                AppErrorFormatter.withCode(
+                    "🔒 الحساب الفردي مقفل على ($linked). قم بالترقية إلى باقة المؤسسات للتبديل بين عدة حسابات.",
+                    "WORKER-SWITCH-LOCKED"
+                )
+            )
+            _requireSubscriptionPaywall.value = true
+            return
+        }
+
         val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
         usersSet.add(trimmedName)
         sharedPrefs.edit()
@@ -1701,45 +1890,48 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteUser(name: String) {
         val trimmedName = name.trim()
-        val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-        usersSet.remove(trimmedName)
-        val updatedArchived = _archivedWorkers.value.filterNot { it.equals(trimmedName, ignoreCase = true) }.toSet()
-        sharedPrefs.edit().putStringSet("registered_users", usersSet)
-            .putStringSet("archived_workers", updatedArchived)
-            .remove("deleted_spending_dates_$trimmedName").apply()
-        _archivedWorkers.value = updatedArchived
-        
-        registeredUsers.value = usersSet.toList().sorted()
-        
-        if (sharedPrefs.getString("default_account_name", null) == trimmedName) {
-            sharedPrefs.edit().remove("default_account_name").putBoolean("always_open_default_account", false).apply()
-            alwaysOpenDefaultAccount.value = false
-            defaultAccountName.value = null
-        }
-        
-        AppDatabase.closeDatabaseForUser(trimmedName)
-        
-        try {
-            val dbName = AppDatabase.getDatabaseNameForUser(trimmedName)
-            getApplication<Application>().deleteDatabase(dbName)
-            val dbFile = getApplication<Application>().getDatabasePath(dbName)
-            File(dbFile.path + "-wal").delete()
-            File(dbFile.path + "-shm").delete()
-            File(dbFile.path + "-journal").delete()
-        } catch (e: Exception) {
-            Log.e("SalaryViewModel", "Failed deleting database files for $trimmedName", e)
-        }
+        viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
+            val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+            usersSet.remove(trimmedName)
+            val updatedArchived = _archivedWorkers.value.filterNot { it.equals(trimmedName, ignoreCase = true) }.toSet()
+            sharedPrefs.edit().putStringSet("registered_users", usersSet)
+                .putStringSet("archived_workers", updatedArchived)
+                .remove("deleted_spending_dates_$trimmedName").apply()
+            _archivedWorkers.value = updatedArchived
 
-        if (activeUser.value == trimmedName) {
-            val nextUser = registeredUsers.value.firstOrNull()
-            if (nextUser != null) {
-                loginUser(nextUser)
-            } else {
-                logoutUser()
+            registeredUsers.value = usersSet.toList().sorted()
+
+            if (sharedPrefs.getString("default_account_name", null) == trimmedName) {
+                sharedPrefs.edit().remove("default_account_name").putBoolean("always_open_default_account", false).apply()
+                alwaysOpenDefaultAccount.value = false
+                defaultAccountName.value = null
             }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+
+            AppDatabase.closeDatabaseForUser(trimmedName)
+
+            try {
+                val dbName = AppDatabase.getDatabaseNameForUser(trimmedName)
+                getApplication<Application>().deleteDatabase(dbName)
+                val dbFile = getApplication<Application>().getDatabasePath(dbName)
+                File(dbFile.path + "-wal").delete()
+                File(dbFile.path + "-shm").delete()
+                File(dbFile.path + "-journal").delete()
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Failed deleting database files for $trimmedName", e)
+            }
+
+            if (activeUser.value == trimmedName) {
+                val nextUser = registeredUsers.value.firstOrNull()
+                if (nextUser != null) {
+                    loginUser(nextUser)
+                } else {
+                    logoutUser()
+                }
+            }
+            withContext(Dispatchers.IO) {
+                SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+            }
         }
     }
 
@@ -2483,7 +2675,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     text = parsedResult.note?.ifBlank { null } ?: inputText
                 )
             } else {
-                _errorMessage.value = "عذراً، لم أستطع فهم المبلغ أو العملية"
+                _errorMessage.value = AppErrorFormatter.withCode("عذراً، لم أستطع فهم المبلغ أو العملية", "VOICE-PARSE-FAIL")
                 speakOutText("عذراً، لم أفهم العملية. يرجى تكرار التسجيل بصوت واضح")
             }
         }
@@ -2492,6 +2684,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Voice Notes Player / Recorder
     fun startVoiceRecordingForCommand() {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             recorderHelper.stopPlayback()
             temporaryAudioPath = null
             _isRecordingVoice.value = true
@@ -2558,7 +2751,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun speakOutText(text: String) {
         if (settings.value?.voiceEnabled != false) {
-            ttsHelper.speak(text)
+            val cleanForTts = AppErrorFormatter.stripCode(text)
+            if (cleanForTts.isNotBlank()) {
+                ttsHelper.speak(cleanForTts)
+            }
         }
     }
 
@@ -2968,9 +3164,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _updateInfo.value = UpdateInfo(hasUpdate = false)
                 if (isManual) {
                     if (lastResponseCode > 0) {
-                        _userNotice.tryEmit("⚠️ تعذر العثور على ملف التحديث في السيرفر (كود $lastResponseCode)")
+                        _userNotice.tryEmit(
+                            AppErrorFormatter.withCode(
+                                "⚠️ تعذر العثور على ملف التحديث في السيرفر (كود $lastResponseCode)",
+                                AppErrorFormatter.httpCode("UPDATE", lastResponseCode)
+                            )
+                        )
                     } else {
-                        _userNotice.tryEmit("⚠️ تعذر الاتصال بسيرفر التحديثات. يرجى التأكد من توفر الإنترنت")
+                        _userNotice.tryEmit(
+                            AppErrorFormatter.withCode(
+                                "⚠️ تعذر الاتصال بسيرفر التحديثات. يرجى التأكد من توفر الإنترنت",
+                                "UPDATE-NET"
+                            )
+                        )
                     }
                 }
             }
@@ -3181,13 +3387,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             true
         } catch (e: Exception) {
             Log.e("SalaryViewModel", "Error restoring backup JSON", e)
-            _userNotice.tryEmit("❌ فشلت استعادة النسخة الاحتياطية. صيغة الملف غير صحيحة.")
+            _userNotice.tryEmit(
+                AppErrorFormatter.withCode(
+                    "❌ فشلت استعادة النسخة الاحتياطية. صيغة الملف غير صحيحة.",
+                    AppErrorFormatter.exceptionCode("RESTORE-JSON", e)
+                )
+            )
             false
         }
     }
 
     fun addCustomCurrency(name: String, symbol: String, flag: String = "💱") {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             val trimmedName = name.trim()
             val trimmedSymbol = symbol.trim().ifEmpty { trimmedName }
             if (trimmedName.isNotEmpty()) {
@@ -3208,6 +3420,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteCurrency(currencyItem: CurrencyItem) {
         viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
             repository.deleteCurrency(currencyItem)
             SyncManager.enqueueCurrency(getApplication(), activeUser.value, currencyItem, "DELETE")
             _userNotice.tryEmit("🗑️ تم حذف العملة")
@@ -3279,8 +3492,98 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun checkAndEmitSubscriberActivationNotice(acc: LocalAccountEntity) {
+        val hasRecordedBefore = sharedPrefs.contains("last_known_account_status")
+        val prevStatus = sharedPrefs.getString("last_known_account_status", acc.accountStatus).orEmpty()
+        val prevAccessUntil = sharedPrefs.getLong("last_known_access_until", acc.accessUntil)
+        val statusChanged = prevStatus != acc.accountStatus
+        val expiryExtended = acc.accessUntil > prevAccessUntil && acc.accessUntil > System.currentTimeMillis()
+        if (hasRecordedBefore && acc.accountStatus == AccountStatus.ACTIVE && (statusChanged || expiryExtended)) {
+            val wasPendingOrLocked = prevStatus == AccountStatus.PENDING_PAYMENT ||
+                prevStatus == AccountStatus.EXPIRED ||
+                prevStatus == AccountStatus.TRIAL
+            if (wasPendingOrLocked || expiryExtended) {
+                val matchedPlan = acc.activePlanName.ifBlank { "الاشتراك المميز" }
+                val expiryLabel = if (acc.accessUntil > 0L) {
+                    SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(acc.accessUntil))
+                } else {
+                    "مفعّل"
+                }
+                _requireSubscriptionPaywall.value = false
+                _subscriptionActivatedNotice.value = SubscriptionActivatedNotice(
+                    planName = matchedPlan,
+                    expiryLabel = expiryLabel
+                )
+                AppNotificationHelper.notifySubscriberActivated(
+                    context = getApplication(),
+                    planName = matchedPlan,
+                    expiryDateLabel = expiryLabel
+                )
+            }
+        }
+        if (!hasRecordedBefore || statusChanged || prevAccessUntil != acc.accessUntil) {
+            sharedPrefs.edit()
+                .putString("last_known_account_status", acc.accountStatus)
+                .putLong("last_known_access_until", acc.accessUntil)
+                .apply()
+        }
+    }
+
+    private fun registerNetworkAutoSyncCallback(app: Application) {
+        try {
+            val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    onNetworkBecameAvailable()
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, cb)
+            connectivityManager = cm
+            networkCallback = cb
+        } catch (t: Throwable) {
+            Log.w("SalaryViewModel", "NetworkCallback registration skipped: ${t.message}")
+        }
+    }
+
+    private fun onNetworkBecameAvailable() {
+        val now = System.currentTimeMillis()
+        if (now - lastNetworkTriggerMs < 5_000L) return
+        lastNetworkTriggerMs = now
+        val app = getApplication<Application>()
+        SyncScheduler.scheduleOneTimeSync(app)
+        SyncScheduler.triggerOverdueCloudBackupIfNeeded(app)
+        refreshSubscriptionStatus(isManual = false)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (CloudBackupManager.isOverdueForAutoBackup(app)) {
+                    CloudBackupManager.performCloudBackup(app, force = false)
+                }
+                val accNow = SyncManager.getAccountDirect(app)
+                if (accNow?.isAdmin == true && accNow.isAuthenticatedUser) {
+                    val snapRes = SyncManager.adminLoadDashboardSnapshot(app, paymentsLimit = 25, actionsLimit = 25)
+                    if (snapRes is AdminActionResult.Success) {
+                        _adminSnapshot.value = snapRes.data
+                        updateAdminPendingNotifications(snapRes.data)
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w("SalaryViewModel", "Network reconnect sync error: ${t.message}")
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        try {
+            networkCallback?.let { cb ->
+                connectivityManager?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Throwable) {}
+        networkCallback = null
+        connectivityManager = null
         ttsHelper.shutdown()
         recorderHelper.stopPlayback()
         speechRecognizerHelper?.destroy()

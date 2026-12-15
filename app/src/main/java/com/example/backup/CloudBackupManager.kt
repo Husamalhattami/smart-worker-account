@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.sync.SyncManager
 import com.example.sync.TransportCallResult
+import com.example.util.AppErrorFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -136,14 +137,20 @@ object CloudBackupManager {
 
         val session = SyncManager.getAuthenticatedOnlineSession(context)
             ?: return@withLock CloudBackupOutcome.NotAuthenticated(
-                "يتطلب النسخ الاحتياطي السحابي تسجيل الدخول بحساب سحابي والاتصال بالإنترنت."
+                AppErrorFormatter.withCode(
+                    "يتطلب النسخ الاحتياطي السحابي تسجيل الدخول بحساب سحابي والاتصال بالإنترنت.",
+                    "CLOUDBKP-AUTH-REQUIRED"
+                )
             )
 
         saveStatus(context, current.copy(status = "RUNNING", lastError = ""))
 
         val (summary, zipBytes) = BackupManager.exportCloudBackupZipBytes(context)
         if (summary == null || zipBytes == null || zipBytes.isEmpty()) {
-            val err = "تعذر تجهيز أو التحقق من سلامة ملف النسخة الاحتياطية قبل الرفع."
+            val err = AppErrorFormatter.withCode(
+                "تعذر تجهيز أو التحقق من سلامة ملف النسخة الاحتياطية قبل الرفع.",
+                "CLOUDBKP-PREP-FAIL"
+            )
             val failed = current.copy(status = "FAILED", lastError = err)
             saveStatus(context, failed)
             return@withLock CloudBackupOutcome.PermanentError(err)
@@ -180,7 +187,10 @@ object CloudBackupManager {
                 )
             }
             is TransportCallResult.HttpError -> {
-                val errMsg = "فشل رفع النسخة السحابية (HTTP ${uploadRes.code}): ${uploadRes.message.take(120)}"
+                val errMsg = AppErrorFormatter.withCode(
+                    "فشل رفع النسخة السحابية (HTTP ${uploadRes.code}): ${uploadRes.message.take(120)}",
+                    AppErrorFormatter.httpCode("CLOUDBKP-UPLOAD", uploadRes.code, uploadRes.message)
+                )
                 Log.e(TAG, errMsg)
                 val failed = current.copy(status = "FAILED", lastError = errMsg)
                 saveStatus(context, failed)
@@ -200,14 +210,17 @@ object CloudBackupManager {
                 }
             }
             is TransportCallResult.NetworkError -> {
-                val errMsg = "تعذر الاتصال بالسحابة أثناء رفع النسخة الاحتياطية: ${uploadRes.message}"
+                val errMsg = AppErrorFormatter.withCode(
+                    "تعذر الاتصال بالسحابة أثناء رفع النسخة الاحتياطية: ${uploadRes.message}",
+                    AppErrorFormatter.networkCode("CLOUDBKP-UPLOAD", uploadRes.message)
+                )
                 Log.w(TAG, errMsg)
                 val failed = current.copy(status = "FAILED", lastError = errMsg)
                 saveStatus(context, failed)
                 CloudBackupOutcome.RetryableError(errMsg)
             }
             TransportCallResult.NotConfigured -> {
-                val errMsg = "التخزين السحابي غير مهيأ."
+                val errMsg = AppErrorFormatter.withCode("التخزين السحابي غير مهيأ.", "CLOUDBKP-CFG-MISSING")
                 saveStatus(context, current.copy(status = "FAILED", lastError = errMsg))
                 CloudBackupOutcome.PermanentError(errMsg)
             }
@@ -219,7 +232,12 @@ object CloudBackupManager {
         mergeWithExisting: Boolean = true
     ): RestoreOutcome {
         val session = SyncManager.getAuthenticatedOnlineSession(context)
-            ?: return RestoreOutcome.Error("يرجى تسجيل الدخول بحسابك السحابي والاتصال بالإنترنت لاسترجاع النسخة السحابية.")
+            ?: return RestoreOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "يرجى تسجيل الدخول بحسابك السحابي والاتصال بالإنترنت لاسترجاع النسخة السحابية.",
+                    "CLOUDBKP-AUTH-REQUIRED"
+                )
+            )
 
         val transport = SyncManager.currentTransport()
         val candidatePath = when (val listRes = transport.listCloudBackupObjects(context, session, session.userId)) {
@@ -235,17 +253,30 @@ object CloudBackupManager {
             is TransportCallResult.Success -> dlRes.data
             is TransportCallResult.HttpError -> {
                 val friendly = if (dlRes.code == 404) {
-                    "لا توجد نسخة احتياطية مرفوعة في السحابة لهذا الحساب حتى الآن."
+                    AppErrorFormatter.withCode(
+                        "لا توجد نسخة احتياطية مرفوعة في السحابة لهذا الحساب حتى الآن.",
+                        "CLOUDBKP-NOT-FOUND"
+                    )
                 } else {
-                    "تعذر تنزيل النسخة السحابية (HTTP ${dlRes.code}): ${dlRes.message.take(120)}"
+                    AppErrorFormatter.withCode(
+                        "تعذر تنزيل النسخة السحابية (HTTP ${dlRes.code}): ${dlRes.message.take(120)}",
+                        AppErrorFormatter.httpCode("CLOUDBKP-DOWNLOAD", dlRes.code, dlRes.message)
+                    )
                 }
                 return RestoreOutcome.Error(friendly)
             }
             is TransportCallResult.NetworkError -> {
-                return RestoreOutcome.Error("تعذر الاتصال بالسحابة لتنزيل النسخة الاحتياطية: ${dlRes.message}")
+                return RestoreOutcome.Error(
+                    AppErrorFormatter.withCode(
+                        "تعذر الاتصال بالسحابة لتنزيل النسخة الاحتياطية: ${dlRes.message}",
+                        AppErrorFormatter.networkCode("CLOUDBKP-DOWNLOAD", dlRes.message)
+                    )
+                )
             }
             TransportCallResult.NotConfigured -> {
-                return RestoreOutcome.Error("التخزين السحابي غير مهيأ.")
+                return RestoreOutcome.Error(
+                    AppErrorFormatter.withCode("التخزين السحابي غير مهيأ.", "CLOUDBKP-CFG-MISSING")
+                )
             }
         }
 
@@ -255,7 +286,12 @@ object CloudBackupManager {
             sourceName = candidatePath.substringAfterLast('/')
         )
         if (inspected == null) {
-            return RestoreOutcome.Error(inspectErr ?: "ملف النسخة الاحتياطية السحابي تالف أو غير صالح.")
+            return RestoreOutcome.Error(
+                AppErrorFormatter.withCode(
+                    inspectErr ?: "ملف النسخة الاحتياطية السحابي تالف أو غير صالح.",
+                    "CLOUDBKP-CORRUPT"
+                )
+            )
         }
 
         return BackupManager.executeRestore(

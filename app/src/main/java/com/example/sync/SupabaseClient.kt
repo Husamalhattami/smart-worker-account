@@ -268,7 +268,7 @@ data class AdminDashboardSnapshot(
     val paymentsTotal: Int = 0,
     val actionsTotal: Int = 0,
     val revenueByCurrency: Map<String, Double> = emptyMap(),
-    val approvedPaymentsCount: Int = payments.count { it.status == PaymentStatus.APPROVED }
+    val approvedPaymentsCount: Int = payments.count { it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID }
 )
 
 data class CheckoutInitResult(
@@ -324,6 +324,21 @@ interface SupabaseTransport {
         displayName: String,
         phone: String
     ): TransportCallResult<SupabaseSession>
+
+    suspend fun signUpWithCredentialsWithReferral(
+        context: Context,
+        emailOrPhone: String,
+        password: String,
+        displayName: String,
+        phone: String,
+        referredByCode: String = ""
+    ): TransportCallResult<SupabaseSession> = signUpWithCredentials(
+        context = context,
+        emailOrPhone = emailOrPhone,
+        password = password,
+        displayName = displayName,
+        phone = phone
+    )
 
     suspend fun signInWithCredentials(
         context: Context,
@@ -839,13 +854,35 @@ object SupabaseClient : SupabaseTransport {
         password: String,
         displayName: String,
         phone: String
+    ): TransportCallResult<SupabaseSession> = signUpWithCredentialsWithReferral(
+        context = context,
+        emailOrPhone = emailOrPhone,
+        password = password,
+        displayName = displayName,
+        phone = phone,
+        referredByCode = ""
+    )
+
+    override suspend fun signUpWithCredentialsWithReferral(
+        context: Context,
+        emailOrPhone: String,
+        password: String,
+        displayName: String,
+        phone: String,
+        referredByCode: String
     ): TransportCallResult<SupabaseSession> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val (resolvedEmail, extractedPhone) = normalizeAuthEmail(emailOrPhone)
         val finalPhone = phone.ifBlank { extractedPhone }
+        val normalizedRef = com.example.util.InviteReferralHelper.normalizeCode(referredByCode)
         val meta = JSONObject()
             .put("display_name", displayName.trim())
             .put("phone", finalPhone.trim())
+            .apply {
+                if (normalizedRef.isNotBlank()) {
+                    put("referred_by_code", normalizedRef)
+                }
+            }
 
         return try {
             val existing = getSavedSession(context)
@@ -1998,7 +2035,7 @@ object SupabaseClient : SupabaseTransport {
         val approvedCount = if (obj.has("approved_payments_count") && !obj.isNull("approved_payments_count")) {
             obj.optInt("approved_payments_count", 0)
         } else {
-            paymentsList.count { it.status == PaymentStatus.APPROVED }
+            paymentsList.count { it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID }
         }
 
         return AdminDashboardSnapshot(
@@ -2302,14 +2339,20 @@ object SupabaseClient : SupabaseTransport {
         val cleanPath = objectPath.trimStart('/')
         val encodedSegments = cleanPath.split('/').joinToString("/") { android.net.Uri.encode(it) }
         return try {
-            val zipMediaType = "application/zip".toMediaType()
+            val mimeType = when {
+                cleanPath.endsWith(".json.gz", ignoreCase = true) ||
+                    cleanPath.endsWith(".gz", ignoreCase = true) -> "application/gzip"
+                cleanPath.endsWith(".json", ignoreCase = true) -> "application/json"
+                else -> "application/zip"
+            }
+            val backupMediaType = mimeType.toMediaType()
             val req = Request.Builder()
                 .url("${baseUrl()}/storage/v1/object/worker-backups/$encodedSegments")
                 .addHeader("apikey", publishableKey())
                 .addHeader("Authorization", "Bearer ${session.accessToken}")
                 .addHeader("x-upsert", "true")
-                .addHeader("Content-Type", "application/zip")
-                .post(bytes.toRequestBody(zipMediaType))
+                .addHeader("Content-Type", mimeType)
+                .post(bytes.toRequestBody(backupMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
@@ -2401,7 +2444,11 @@ object SupabaseClient : SupabaseTransport {
                 val out = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
                     val name = arr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
-                    if (name.endsWith(".zip", ignoreCase = true)) {
+                    if (name.endsWith(".json.gz", ignoreCase = true) ||
+                        name.endsWith(".gz", ignoreCase = true) ||
+                        name.endsWith(".json", ignoreCase = true) ||
+                        name.endsWith(".zip", ignoreCase = true)
+                    ) {
                         val cleanPrefix = folderPrefix.trim('/')
                         out.add(if (cleanPrefix.isBlank()) name else "$cleanPrefix/$name")
                     }

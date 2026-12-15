@@ -31,6 +31,7 @@ import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.util.InviteReferralHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -124,7 +125,8 @@ internal fun AdminUserManageModal(
                             color = LocalAppColors.current.text
                         )
                         Text(
-                            text = user.displayName.ifBlank { user.email.ifBlank { user.phone.ifBlank { user.localUserId } } },
+                            text = InviteReferralHelper.cleanDisplayName(user.displayName)
+                                .ifBlank { user.email.ifBlank { user.phone.ifBlank { user.localUserId } } },
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalAppColors.current.textMuted
                         )
@@ -849,7 +851,7 @@ internal fun AdminPaymentReviewModal(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "المستخدم: ${payment.userName.ifBlank { payment.userPhone.ifBlank { payment.userEmail } }}",
+                            text = "المستخدم: ${InviteReferralHelper.cleanDisplayName(payment.userName).ifBlank { payment.userPhone.ifBlank { payment.userEmail } }}",
                             fontWeight = FontWeight.Bold,
                             color = LocalAppColors.current.text
                         )

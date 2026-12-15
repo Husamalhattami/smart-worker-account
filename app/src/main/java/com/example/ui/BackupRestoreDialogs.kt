@@ -93,7 +93,7 @@ fun BackupDialog(
                             color = LocalAppColors.current.text
                         )
                         Text(
-                            text = "يحفظ جميع حسابات العمال وبياناتهم (.zip) ويدعم استعادة (.db و .zip)",
+                            text = "يحفظ جميع حسابات العمال بصيغة JSON مضغوطة (.json.gz) ويدعم استعادة (.json.gz و .zip و .db)",
                             style = MaterialTheme.typography.labelSmall,
                             color = LocalAppColors.current.textMuted
                         )
@@ -212,7 +212,7 @@ fun BackupDialog(
                     HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
 
                     Text(
-                        text = "📥 إنشاء ومشاركة نسخة احتياطية شاملة (.zip)",
+                        text = "📥 إنشاء ومشاركة نسخة احتياطية مضغوطة (.json.gz)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = EmeraldGreen,
@@ -290,7 +290,7 @@ fun BackupDialog(
                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
 
                 Text(
-                    text = "🔄 استعادة البيانات من نسخة محفوظة (.zip أو .db)",
+                    text = "🔄 استعادة البيانات من نسخة محفوظة (.json.gz أو .zip أو .db)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = EarnedBlue,
@@ -326,7 +326,9 @@ fun BackupDialog(
                         modifier = Modifier.align(Alignment.Start)
                     )
                     savedBackups.take(6).forEach { file ->
+                        val isGzipJson = file.name.endsWith(".json.gz", ignoreCase = true) || file.name.endsWith(".gz", ignoreCase = true)
                         val isZip = file.name.endsWith(".zip", ignoreCase = true)
+                        val isPlainJson = file.name.endsWith(".json", ignoreCase = true)
                         Card(
                             colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.08f)),
                             shape = RoundedCornerShape(10.dp),
@@ -352,7 +354,12 @@ fun BackupDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val dateStr = dateFmt.format(Date(file.lastModified()))
-                                    val badge = if (isZip) "شامل (.zip)" else "قاعدة مفردة (.db)"
+                                    val badge = when {
+                                        isGzipJson -> "شامل مضغوط (.json.gz)"
+                                        isZip -> "أرشيف سابق (.zip)"
+                                        isPlainJson -> "ملف JSON (.json)"
+                                        else -> "قاعدة مفردة (.db)"
+                                    }
                                     Text(
                                         text = "$badge • $dateStr • ${BackupManager.formatFileSize(file.length())}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -468,181 +475,31 @@ fun BackupSelectionDialog(
         }
 
         is InspectedBackup.MultiWorkerZipBackup -> {
-            val selectedWorkers = remember(inspected) {
-                mutableStateMapOf<String, Boolean>().apply {
-                    inspected.workers.forEach { put(it.workerName, true) }
-                }
-            }
-            val selectedCount = selectedWorkers.count { it.value }
+            MultiWorkerRestoreSelectionDialog(
+                displayName = inspected.displayName,
+                sizeBytes = inspected.sizeBytes,
+                createdAtMs = inspected.createdAtMs,
+                workers = inspected.workers,
+                subtitleBadge = "نسخة أرشيف شاملة",
+                isBusy = isBusy,
+                dateFmt = dateFmt,
+                onConfirmRestore = onConfirmRestore,
+                onCancel = onCancel
+            )
+        }
 
-            Dialog(
-                onDismissRequest = { if (!isBusy) onCancel() },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth(0.94f)
-                        .widthIn(max = 540.dp)
-                        .testTag("backup_worker_selection_dialog"),
-                    shape = RoundedCornerShape(24.dp),
-                    color = LocalAppColors.current.surface,
-                    border = BorderStroke(1.dp, LocalAppColors.current.border)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Default.Restore, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(28.dp))
-                            Column {
-                                Text(
-                                    text = "استعادة نسخة احتياطية شاملة",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LocalAppColors.current.text
-                                )
-                                Text(
-                                    text = "${inspected.displayName} • ${BackupManager.formatFileSize(inspected.sizeBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LocalAppColors.current.textMuted
-                                )
-                            }
-                        }
-
-                        Surface(
-                            color = LocalAppColors.current.bg,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, LocalAppColors.current.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "تاريخ النسخة: ${dateFmt.format(Date(inspected.createdAtMs))}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LocalAppColors.current.text
-                                )
-                                Text(
-                                    text = "الحسابات المشمولة: ${inspected.workers.size} حسابات عمال",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = EmeraldGreen
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = { onConfirmRestore(null) },
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 50.dp)
-                                .testTag("restore_all_workers_button")
-                        ) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "استعادة جميع الحسابات (${inspected.workers.size})",
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        HorizontalDivider(color = LocalAppColors.current.border)
-
-                        Text(
-                            text = "أو اختر عمالاً محددين فقط للاستعادة:",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = LocalAppColors.current.text
-                        )
-
-                        inspected.workers.forEach { w ->
-                            val isChecked = selectedWorkers[w.workerName] == true
-                            val opsTotal = w.transactionsCount + w.salaryHistoriesCount + w.leavesCount + w.pieceTypesCount
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isChecked) EarnedBlue.copy(alpha = 0.08f) else LocalAppColors.current.bg,
-                                border = BorderStroke(1.dp, if (isChecked) EarnedBlue else LocalAppColors.current.border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !isBusy) {
-                                        selectedWorkers[w.workerName] = !isChecked
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { selectedWorkers[w.workerName] = it },
-                                        enabled = !isBusy
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = w.workerName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = LocalAppColors.current.text
-                                        )
-                                        Text(
-                                            text = "${w.currency} • $opsTotal عملية",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = LocalAppColors.current.textSub
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onCancel,
-                                enabled = !isBusy,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text("إلغاء", color = LocalAppColors.current.textSub)
-                            }
-                            Button(
-                                onClick = {
-                                    val chosen = selectedWorkers.filterValues { it }.keys.toSet()
-                                    onConfirmRestore(chosen)
-                                },
-                                enabled = !isBusy && selectedCount > 0,
-                                colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("restore_selected_workers_button")
-                            ) {
-                                Text(
-                                    text = "استعادة المحدد ($selectedCount)",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+        is InspectedBackup.MultiWorkerGzipJsonBackup -> {
+            MultiWorkerRestoreSelectionDialog(
+                displayName = inspected.displayName,
+                sizeBytes = inspected.sizeBytes,
+                createdAtMs = inspected.payload.createdAtMs,
+                workers = inspected.workers,
+                subtitleBadge = "نسخة JSON مضغوطة (.json.gz) — دمج ومنع التكرار",
+                isBusy = isBusy,
+                dateFmt = dateFmt,
+                onConfirmRestore = onConfirmRestore,
+                onCancel = onCancel
+            )
         }
 
         is InspectedBackup.LegacyJsonBackup -> {
@@ -712,6 +569,201 @@ fun BackupSelectionDialog(
                 containerColor = LocalAppColors.current.surface,
                 shape = RoundedCornerShape(20.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun MultiWorkerRestoreSelectionDialog(
+    displayName: String,
+    sizeBytes: Long,
+    createdAtMs: Long,
+    workers: List<com.example.backup.BackupWorkerEntry>,
+    subtitleBadge: String,
+    isBusy: Boolean,
+    dateFmt: SimpleDateFormat,
+    onConfirmRestore: (selectedWorkers: Set<String>?) -> Unit,
+    onCancel: () -> Unit
+) {
+    val selectedWorkers = remember(displayName, workers) {
+        mutableStateMapOf<String, Boolean>().apply {
+            workers.forEach { put(it.workerName, true) }
+        }
+    }
+    val selectedCount = selectedWorkers.count { it.value }
+
+    Dialog(
+        onDismissRequest = { if (!isBusy) onCancel() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 540.dp)
+                .testTag("backup_worker_selection_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = LocalAppColors.current.surface,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.Restore, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(28.dp))
+                    Column {
+                        Text(
+                            text = "استعادة نسخة احتياطية شاملة",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "$displayName • ${BackupManager.formatFileSize(sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textMuted
+                        )
+                    }
+                }
+
+                Surface(
+                    color = LocalAppColors.current.bg,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = subtitleBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EarnedBlue
+                        )
+                        Text(
+                            text = "تاريخ النسخة: ${dateFmt.format(Date(createdAtMs))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "الحسابات المشمولة: ${workers.size} حسابات عمال",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { onConfirmRestore(null) },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("restore_all_workers_button")
+                ) {
+                    Icon(Icons.Default.DoneAll, contentDescription = null, tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "استعادة جميع الحسابات (${workers.size})",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border)
+
+                Text(
+                    text = "أو اختر عمالاً محددين فقط للاستعادة:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text
+                )
+
+                workers.forEach { w ->
+                    val isChecked = selectedWorkers[w.workerName] == true
+                    val opsTotal = w.transactionsCount + w.salaryHistoriesCount + w.leavesCount + w.pieceTypesCount
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isChecked) EarnedBlue.copy(alpha = 0.08f) else LocalAppColors.current.bg,
+                        border = BorderStroke(1.dp, if (isChecked) EarnedBlue else LocalAppColors.current.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isBusy) {
+                                selectedWorkers[w.workerName] = !isChecked
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = isChecked,
+                                onCheckedChange = { selectedWorkers[w.workerName] = it },
+                                enabled = !isBusy
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = w.workerName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "${w.currency} • $opsTotal عملية",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textSub
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("إلغاء", color = LocalAppColors.current.textSub)
+                    }
+                    Button(
+                        onClick = {
+                            val chosen = selectedWorkers.filterValues { it }.keys.toSet()
+                            onConfirmRestore(chosen)
+                        },
+                        enabled = !isBusy && selectedCount > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .heightIn(min = 48.dp)
+                            .testTag("restore_selected_workers_button")
+                    ) {
+                        Text(
+                            text = "استعادة المحدد ($selectedCount)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }

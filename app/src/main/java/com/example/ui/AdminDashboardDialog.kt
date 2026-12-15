@@ -31,6 +31,8 @@ import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.util.AppErrorFormatter
+import com.example.util.InviteReferralHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -329,7 +331,10 @@ fun AdminDashboardDialog(
                                     tint = if (!isOnline) AmberOrange else CrimsonRed
                                 )
                                 Text(
-                                    text = errorMessage ?: "عمليات إدارة النظام تتطلب اتصالاً نشطاً بالإنترنت.",
+                                    text = errorMessage ?: AppErrorFormatter.withCode(
+                                        "عمليات إدارة النظام تتطلب اتصالاً نشطاً بالإنترنت.",
+                                        "ADMIN-OFFLINE"
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = if (isCompactHeight) 1 else 3,
                                     overflow = TextOverflow.Ellipsis,
@@ -404,18 +409,36 @@ fun AdminDashboardDialog(
                         .testTag("admin_tabs_row")
                 ) {
                     items(AdminTab.entries) { tab ->
-                        val label = if (tab == AdminTab.PAYMENTS && pendingPayCount > 0) {
+                        val isPaymentsWithBadge = tab == AdminTab.PAYMENTS && pendingPayCount > 0
+                        val label = if (isPaymentsWithBadge) {
                             "${tab.title} ($pendingPayCount)"
                         } else {
                             tab.title
                         }
+                        val tabIcon = when (tab) {
+                            AdminTab.USERS -> Icons.Default.People
+                            AdminTab.WORKER_ACCOUNTS -> Icons.Default.Badge
+                            AdminTab.PAYMENTS -> Icons.Default.Payments
+                            AdminTab.PLANS -> Icons.Default.WorkspacePremium
+                            AdminTab.TRIAL -> Icons.Default.Tune
+                            AdminTab.AUDIT -> Icons.Default.History
+                        }
                         FilterChip(
                             selected = selectedTab == tab,
                             onClick = { selectedTab = tab },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = tabIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (isPaymentsWithBadge && selectedTab != tab) AmberOrange else LocalContentColor.current
+                                )
+                            },
                             label = {
                                 Text(
                                     text = label,
-                                    fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (selectedTab == tab || isPaymentsWithBadge) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isPaymentsWithBadge && selectedTab != tab) AmberOrange else Color.Unspecified
                                 )
                             },
                             modifier = Modifier.testTag(tab.tag)
@@ -473,6 +496,16 @@ fun AdminDashboardDialog(
                                         null,
                                         days,
                                         "تفعيل يدوي سريع ($days يوم)"
+                                    ) {}
+                                },
+                                onRewardReferrer = { referrer, invitedUser ->
+                                    val invitedClean = InviteReferralHelper.cleanDisplayName(invitedUser.displayName)
+                                        .ifBlank { invitedUser.email.ifBlank { invitedUser.phone } }
+                                    onManualActivate(
+                                        referrer.id,
+                                        null,
+                                        30,
+                                        "مكافأة دعوة مستخدم جديد: $invitedClean"
                                     ) {}
                                 }
                             )
@@ -635,6 +668,11 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot, compact: Boolean =
             it.accountStatus == AccountStatus.SUSPENDED ||
             it.accountStatus == AccountStatus.BLOCKED
     }
+    val activeWorkersCount = snapshot.workerAccounts.count { !it.isDeleted && !it.isArchived }
+    val approvedPaymentsFallback = snapshot.payments.count {
+        it.status == PaymentStatus.APPROVED || it.status == PaymentStatus.PAID
+    }
+    val approvedCount = maxOf(snapshot.approvedPaymentsCount, approvedPaymentsFallback)
     val pendingRev = snapshot.payments.count {
         it.status == PaymentStatus.PENDING_REVIEW || it.status == PaymentStatus.PENDING
     }
@@ -656,56 +694,128 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot, compact: Boolean =
 
     val cards = listOf(
         Triple("إجمالي المستخدمين", "${users.size}", EarnedBlue),
-        Triple("حسابات العمال التابعة", "${snapshot.workerAccounts.size}", EmeraldGreen),
+        Triple("العمال النشطون", "$activeWorkersCount", EmeraldGreen),
         Triple("مشترك نشط", "$activeCount", EmeraldGreen),
         Triple("فترة مجانية", "$trialCount", EarnedBlue),
         Triple("بانتظار المراجعة", "$pendingRev", AmberOrange),
         Triple("موقوف/محظور/منتهي", "$restrictedCount", CrimsonRed)
     )
 
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.testTag("admin_stats_strip")
-    ) {
-        item(key = "collection_summary") {
+    if (compact) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.testTag("admin_stats_strip")
+        ) {
+            item(key = "collection_summary") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = EmeraldGreen.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                    modifier = Modifier.testTag("admin_collection_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldGreen)
+                        Text("الحسابات/المدفوعات المعتمدة: $approvedCount", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.text)
+                        Text(
+                            revenueSummaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                    }
+                }
+            }
+            items(cards) { (title, value, color) ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LocalAppColors.current.bg,
+                    border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
+                        Text(
+                            value,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = color
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_stats_strip"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = EmeraldGreen.copy(alpha = 0.10f),
                 border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
-                modifier = Modifier.testTag("admin_collection_card")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_collection_card")
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldGreen)
-                    Text("الحسابات/المدفوعات المعتمدة: ${snapshot.approvedPaymentsCount}", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.text)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldGreen)
+                        Text("الحسابات/المدفوعات المعتمدة: $approvedCount", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textSub)
+                    }
                     Text(
                         revenueSummaryText,
-                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
                         color = EmeraldGreen
                     )
                 }
             }
-        }
-        items(cards) { (title, value, color) ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = LocalAppColors.current.bg,
-                border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = if (compact) 3.dp else 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+
+            cards.chunked(3).forEach { rowCards ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
-                    Text(
-                        value,
-                        style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = color
-                    )
+                    rowCards.forEach { (title, value, color) ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = LocalAppColors.current.bg,
+                            border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = LocalAppColors.current.textMuted
+                                )
+                                Text(
+                                    text = value,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = color
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -734,12 +844,30 @@ private fun AdminUsersTab(
     isOnline: Boolean,
     onManageUser: (AdminUserDto) -> Unit,
     onQuickStatusChange: (AdminUserDto, String, String) -> Unit,
-    onQuickActivate: (AdminUserDto, Int) -> Unit
+    onQuickActivate: (AdminUserDto, Int) -> Unit,
+    onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> }
 ) {
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     var query by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("ALL") }
     val nowMs = remember { System.currentTimeMillis() }
+
+    val usersByInviteCode = remember(users) {
+        users.mapNotNull { u ->
+            u.localUserId.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) to u }
+        }.toMap()
+    }
+    val invitedCountsByUserId = remember(users, usersByInviteCode) {
+        val counts = mutableMapOf<String, Int>()
+        users.forEach { u ->
+            val refCode = InviteReferralHelper.extractReferredByCode(u.displayName)
+            val referrer: AdminUserDto? = refCode?.let { usersByInviteCode[it] }
+            if (referrer != null && referrer.id != u.id) {
+                counts[referrer.id] = (counts[referrer.id] ?: 0) + 1
+            }
+        }
+        counts
+    }
 
     val filtered = remember(users, query, filterStatus) {
         val q = query.trim().lowercase()
@@ -751,10 +879,12 @@ private fun AdminUsersTab(
                 return@filter false
             }
             if (q.isBlank()) return@filter true
+            val inviteCode = if (u.localUserId.isNotBlank()) InviteReferralHelper.codeForUser(u.localUserId).lowercase() else ""
             u.displayName.lowercase().contains(q) ||
                 u.email.lowercase().contains(q) ||
                 u.phone.lowercase().contains(q) ||
-                u.localUserId.lowercase().contains(q)
+                u.localUserId.lowercase().contains(q) ||
+                inviteCode.contains(q)
         }.sortedWith(compareBy<AdminUserDto> { userPriorityRank(it, nowMs) }.thenByDescending { it.lastSyncAtMs ?: it.createdAtMs ?: 0L })
     }
 
@@ -774,7 +904,7 @@ private fun AdminUsersTab(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("ابحث بالاسم، الهاتف، البريد أو المعرف...") },
+            placeholder = { Text("ابحث بالاسم، الهاتف، البريد، المعرف أو كود الدعوة...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
             modifier = Modifier
@@ -810,6 +940,11 @@ private fun AdminUsersTab(
                         AccountStatus.GRACE_PERIOD, AccountStatus.PENDING_PAYMENT -> AmberOrange
                         else -> CrimsonRed
                     }
+                    val cleanName = InviteReferralHelper.cleanDisplayName(user.displayName).ifBlank { "بدون اسم" }
+                    val refCodeDisplay = InviteReferralHelper.extractReferredByCode(user.displayName)
+                    val referrer: AdminUserDto? = refCodeDisplay?.let { usersByInviteCode[it] }
+                    val myCode = user.localUserId.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) }
+                    val invitedCount = invitedCountsByUserId[user.id] ?: 0
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = LocalAppColors.current.bg,
@@ -829,7 +964,7 @@ private fun AdminUsersTab(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = user.displayName.ifBlank { "بدون اسم" },
+                                        text = cleanName,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
@@ -900,6 +1035,77 @@ private fun AdminUsersTab(
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
+                                }
+                                if (invitedCount > 0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = AmberOrange.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "مدعوون: $invitedCount",
+                                            color = AmberOrange,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!myCode.isNullOrBlank()) {
+                                Text(
+                                    text = "كود الدعوة: $myCode",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textMuted
+                                )
+                            }
+
+                            if (!refCodeDisplay.isNullOrBlank()) {
+                                val referrerName = referrer?.let { refUser ->
+                                    InviteReferralHelper.cleanDisplayName(refUser.displayName)
+                                        .ifBlank { refUser.phone.ifBlank { refUser.email.ifBlank { refCodeDisplay } } }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = EarnedBlue.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_user_referral_badge_${user.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (referrerName != null) {
+                                                "🎁 دُعي بواسطة: $referrerName ($refCodeDisplay)"
+                                            } else {
+                                                "🎁 سجل بكود الدعوة: $refCodeDisplay"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EarnedBlue,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (referrer != null && referrer.id != user.id) {
+                                            TextButton(
+                                                onClick = { onRewardReferrer(referrer, user) },
+                                                enabled = !isBusy && isOnline,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_reward_referrer_${user.id}")
+                                            ) {
+                                                Text(
+                                                    text = "مكافأة المُحيل (+30 يوم)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = EmeraldGreen
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1067,8 +1273,9 @@ private fun AdminPaymentsTab(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val cleanPayUser = InviteReferralHelper.cleanDisplayName(pay.userName)
                                     Text(
-                                        text = pay.userName.ifBlank { pay.userPhone.ifBlank { pay.userEmail.ifBlank { "مستخدم" } } },
+                                        text = cleanPayUser.ifBlank { pay.userPhone.ifBlank { pay.userEmail.ifBlank { "مستخدم" } } },
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
@@ -1422,8 +1629,9 @@ private fun AdminAuditTab(
                         Text(translateActionType(act.actionType), fontWeight = FontWeight.Bold, color = EarnedBlue, style = MaterialTheme.typography.labelLarge)
                         Text(act.createdAtMs?.let { dateFmt.format(Date(it)) } ?: "—", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
                     }
+                    val cleanAuditUser = InviteReferralHelper.cleanDisplayName(act.userName)
                     Text(
-                        text = "المستخدم: ${act.userName.ifBlank { act.userId ?: "إعداد عام" }}",
+                        text = "المستخدم: ${cleanAuditUser.ifBlank { act.userId ?: "إعداد عام" }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = LocalAppColors.current.text
                     )

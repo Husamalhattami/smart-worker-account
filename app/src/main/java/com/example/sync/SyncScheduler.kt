@@ -50,4 +50,15 @@ object SyncScheduler {
             request
         )
     }
+
+    fun triggerOverdueCloudBackupIfNeeded(context: Context) {
+        val request = OneTimeWorkRequestBuilder<CloudBackupWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "smart_worker_overdue_cloud_backup_once",
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
 }

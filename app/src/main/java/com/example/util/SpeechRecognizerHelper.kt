@@ -52,25 +52,26 @@ class SpeechRecognizerHelper(
                             }
 
                             override fun onError(error: Int) {
-                                val message = when (error) {
-                                    SpeechRecognizer.ERROR_AUDIO -> "خطأ في الصوت"
-                                    SpeechRecognizer.ERROR_CLIENT -> "خطأ من الهاتف"
-                                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "صلاحيات غير كافية"
-                                    SpeechRecognizer.ERROR_NETWORK -> "خطأ في الشبكة"
-                                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "انتهت مهلة الشبكة"
-                                    SpeechRecognizer.ERROR_NO_MATCH -> "لم أسمعك جيداً"
-                                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "النظام مشغول"
-                                    SpeechRecognizer.ERROR_SERVER -> "خطأ في الخادم"
-                                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "انتهت مهلة التحدث"
-                                    else -> "خطأ غير معروف"
+                                val (message, errCode) = when (error) {
+                                    SpeechRecognizer.ERROR_AUDIO -> "خطأ في الصوت" to "VOICE-AUDIO"
+                                    SpeechRecognizer.ERROR_CLIENT -> "خطأ من الهاتف" to "VOICE-CLIENT"
+                                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "صلاحيات غير كافية" to "VOICE-PERM"
+                                    SpeechRecognizer.ERROR_NETWORK -> "خطأ في الشبكة" to "VOICE-NET"
+                                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "انتهت مهلة الشبكة" to "VOICE-NET-TIMEOUT"
+                                    SpeechRecognizer.ERROR_NO_MATCH -> "لم أسمعك جيداً" to "VOICE-NO-MATCH"
+                                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "النظام مشغول" to "VOICE-BUSY"
+                                    SpeechRecognizer.ERROR_SERVER -> "خطأ في الخادم" to "VOICE-SERVER"
+                                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "انتهت مهلة التحدث" to "VOICE-TIMEOUT"
+                                    else -> "خطأ غير معروف" to "VOICE-ERR-$error"
                                 }
-                                Log.e("SpeechRecognizerHelper", "Error code: $error - $message")
+                                val formatted = AppErrorFormatter.withCode(message, errCode)
+                                Log.e("SpeechRecognizerHelper", "Error code: $error - $formatted")
                                 mainHandler.post {
                                     onListeningStateChange(false)
                                     if (lastPartialText.isNotBlank() && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
                                         onResult(lastPartialText)
                                     } else {
-                                        onError(message)
+                                        onError(formatted)
                                     }
                                 }
                             }
@@ -86,7 +87,7 @@ class SpeechRecognizerHelper(
                                 } else {
                                     mainHandler.post {
                                         onListeningStateChange(false)
-                                        onError("لم أسمعك جيداً")
+                                        onError(AppErrorFormatter.withCode("لم أسمعك جيداً", "VOICE-NO-MATCH"))
                                     }
                                 }
                             }
@@ -105,7 +106,7 @@ class SpeechRecognizerHelper(
                 speechRecognizer?.startListening(recognizerIntent)
             } catch (e: Exception) {
                 Log.e("SpeechRecognizerHelper", "Failed to start listening", e)
-                onError("فشل بدء التعرف على الصوت")
+                onError(AppErrorFormatter.withCode("فشل بدء التعرف على الصوت", AppErrorFormatter.exceptionCode("VOICE-START", e)))
             }
         }
     }

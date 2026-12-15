@@ -29,6 +29,7 @@ import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.util.InviteReferralHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,7 +61,7 @@ fun AdminWorkerAccountsTab(
     val owners = remember(workerAccounts) {
         workerAccounts
             .map {
-                val label = it.ownerDisplayName.ifBlank {
+                val label = InviteReferralHelper.cleanDisplayName(it.ownerDisplayName).ifBlank {
                     it.ownerEmail.ifBlank { it.ownerPhone.ifBlank { it.userId.take(10) } }
                 }
                 it.userId to label
@@ -183,7 +184,7 @@ fun AdminWorkerAccountsTab(
             filtered.forEach { worker ->
                 val cardKey = worker.id.ifBlank { "${worker.userId}_${worker.localWorkerKey}" }
                 val isExpanded = expandedWorkerIds[cardKey] == true
-                val ownerLabel = worker.ownerDisplayName.ifBlank { "مستخدم بدون اسم" }
+                val ownerLabel = InviteReferralHelper.cleanDisplayName(worker.ownerDisplayName).ifBlank { "مستخدم بدون اسم" }
                 val ownerContact = worker.ownerEmail.ifBlank { worker.ownerPhone }.ifBlank { worker.ownerLocalUserId.take(14) }
                 val statusColor = when {
                     worker.isDeleted -> CrimsonRed

@@ -38,7 +38,8 @@ sealed class GoogleIdTokenResult {
     data class Error(
         val message: String,
         val isCancelled: Boolean = false,
-        val suggestBrowserFallback: Boolean = false
+        val suggestBrowserFallback: Boolean = false,
+        val errorCode: String = ""
     ) : GoogleIdTokenResult()
 }
 
@@ -93,9 +94,14 @@ object GoogleSignInHelper {
         val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
         if (!isConfigured()) {
             Log.w(TAG, "GOOGLE_WEB_CLIENT_ID is missing or placeholder; offering browser OAuth fallback.")
+            val code = "GSI-CFG-MISSING"
             return GoogleIdTokenResult.Error(
-                message = "لم يتم ضبط معرف عميل الويب (GOOGLE_WEB_CLIENT_ID) للدخول المباشر؛ يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "لم يتم ضبط معرف عميل الويب (GOOGLE_WEB_CLIENT_ID) للدخول المباشر؛ يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         }
 
@@ -162,9 +168,14 @@ object GoogleSignInHelper {
                 val token = googleCred.idToken.trim()
                 if (token.isBlank()) {
                     Log.e(TAG, "GoogleIdTokenCredential had blank idToken")
+                    val code = "GSI-TOKEN-EMPTY"
                     GoogleIdTokenResult.Error(
-                        message = "تعذر الحصول على رمز التحقق من Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
-                        suggestBrowserFallback = true
+                        message = AppErrorFormatter.withCode(
+                            "تعذر الحصول على رمز التحقق من Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                            code
+                        ),
+                        suggestBrowserFallback = true,
+                        errorCode = code
                     )
                 } else {
                     Log.d(TAG, "Obtained Google ID token successfully (buttonFlow=$useBottomSheetSignIn)")
@@ -177,61 +188,103 @@ object GoogleSignInHelper {
                 }
             } else {
                 Log.w(TAG, "Unexpected credential type received: ${credential.type}")
+                val code = "GSI-CRED-TYPE"
                 GoogleIdTokenResult.Error(
-                    message = "تم استلام نوع اعتماد غير مدعوم من Google. جرّب الدخول الآمن عبر صفحة Google أدناه.",
-                    suggestBrowserFallback = true
+                    message = AppErrorFormatter.withCode(
+                        "تم استلام نوع اعتماد غير مدعوم من Google. جرّب الدخول الآمن عبر صفحة Google أدناه.",
+                        code
+                    ),
+                    suggestBrowserFallback = true,
+                    errorCode = code
                 )
             }
         } catch (e: GetCredentialCancellationException) {
             val detail = e.errorMessage?.toString().orEmpty()
             Log.w(TAG, "CredentialManager cancelled (buttonFlow=$useBottomSheetSignIn, type=${e.type}): $detail")
             val technical = isLikelyTechnicalCancellation(e.type, detail)
+            val code = AppErrorFormatter.playServicesCode(
+                prefix = if (technical) "GSI-CANCEL-TECH" else "GSI-CANCEL",
+                type = e.type,
+                detail = detail
+            )
             val msg = if (technical) {
                 "تعذر إكمال التحقق من Google Play للأمان (غالباً بسبب اختلاف بصمة SHA-1 للتطبيق أو إعدادات Google Cloud). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه."
             } else {
                 "لم تكتمل مصادقة Google داخل النافذة المنبثقة. إذا فشل الاختيار بعد تحديد الحساب، استخدم الدخول الآمن عبر صفحة Google أدناه."
             }
             GoogleIdTokenResult.Error(
-                message = msg,
+                message = AppErrorFormatter.withCode(msg, code),
                 isCancelled = true,
-                suggestBrowserFallback = true
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google credential found (buttonFlow=$useBottomSheetSignIn): ${e.errorMessage}")
+            val detail = e.errorMessage?.toString().orEmpty()
+            Log.w(TAG, "No Google credential found (buttonFlow=$useBottomSheetSignIn): $detail")
+            val code = AppErrorFormatter.playServicesCode("GSI-NO-CRED", e.type, detail)
             GoogleIdTokenResult.Error(
-                message = "لم يُعثر على حساب Google جاهز في خدمات Google Play. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "لم يُعثر على حساب Google جاهز في خدمات Google Play. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: GetCredentialUnsupportedException) {
             Log.w(TAG, "CredentialManager unsupported on device: ${e.errorMessage}")
+            val code = "GSI-UNSUPPORTED"
             GoogleIdTokenResult.Error(
-                message = "خدمات Credential Manager غير مدعومة على هذا الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "خدمات Credential Manager غير مدعومة على هذا الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: GetCredentialProviderConfigurationException) {
             Log.e(TAG, "CredentialManager provider configuration missing: ${e.errorMessage}", e)
+            val code = "GSI-PROVIDER-CFG"
             GoogleIdTokenResult.Error(
-                message = "مزود تسجيل الدخول غير مهيأ على الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "مزود تسجيل الدخول غير مهيأ على الجهاز؛ استخدم الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: GoogleIdTokenParsingException) {
             Log.e(TAG, "Failed to parse Google ID token", e)
+            val code = "GSI-TOKEN-PARSE"
             GoogleIdTokenResult.Error(
-                message = "تعذر قراءة رمز التحقق من Google؛ جرّب الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "تعذر قراءة رمز التحقق من Google؛ جرّب الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: GetCredentialException) {
             val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: "تأكد من خدمات Google Play"
             Log.e(TAG, "CredentialManager error (buttonFlow=$useBottomSheetSignIn, type=${e.type}): $detail", e)
+            val code = AppErrorFormatter.playServicesCode("GSI-CRED-ERR", e.type, detail)
             GoogleIdTokenResult.Error(
-                message = "تعذر إتمام تسجيل الدخول عبر Google داخل التطبيق ($detail). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "تعذر إتمام تسجيل الدخول عبر Google داخل التطبيق ($detail). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected Google Sign-In failure", e)
+            val code = AppErrorFormatter.exceptionCode("GSI-ERR", e)
             GoogleIdTokenResult.Error(
-                message = "حدث خطأ غير متوقع أثناء تسجيل الدخول عبر Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
-                suggestBrowserFallback = true
+                message = AppErrorFormatter.withCode(
+                    "حدث خطأ غير متوقع أثناء تسجيل الدخول عبر Google. يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code
             )
         }
     }

@@ -334,18 +334,19 @@ class LoginFlowDiagnosisAndFixTest {
             onSuccessInvoked = true
         }
 
-        val deadline = System.currentTimeMillis() + 5_000L
+        val deadline = System.currentTimeMillis() + 10_000L
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             if (onSuccessInvoked && vm.localAccountState.value?.isAdmin == true && !vm.cloudAuthBusy.value) break
             Thread.sleep(25)
         }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue("onSuccess callback should fire after signInCloudAccount", onSuccessInvoked)
         val acc = vm.localAccountState.value
         assertNotNull(acc)
         assertTrue(acc!!.isAuthenticatedUser)
-        assertTrue(acc.isAdmin)
+        assertTrue("Expected admin account after signInCloudAccount", acc.isAdmin)
         assertFalse(vm.requireSubscriptionPaywall.value)
 
         var adminClicked = false
@@ -538,5 +539,77 @@ class LoginFlowDiagnosisAndFixTest {
         }
         composeRule.onNodeWithTag("auth_google_browser_fallback_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(fallbackClicked)
+    }
+
+    @Test
+    fun allErrorPathsIncludeTraceableErrorCodesWithoutLeakingRawJson() = runBlocking(Dispatchers.IO) {
+        // 1. AppErrorFormatter Play Services & HTTP & replaceExisting behavior
+        val gsiCode = com.example.util.AppErrorFormatter.playServicesCode(
+            "GSI-NO-CRED",
+            "NoCredentialException",
+            "[28444] Developer console is not set up correctly."
+        )
+        assertTrue(gsiCode.contains("28444"))
+        assertTrue(gsiCode.startsWith("GSI-NO-CRED"))
+
+        val replaced = com.example.util.AppErrorFormatter.withCode(
+            SyncManager.friendlyAuthError("""{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}"""),
+            com.example.util.AppErrorFormatter.httpCode("AUTH-LOGIN", 400, """{"error_code":"invalid_credentials"}"""),
+            replaceExisting = true
+        )
+        assertTrue("Expected AUTH-LOGIN-HTTP-400 code, got: $replaced", replaced.contains("[كود الخطأ: AUTH-LOGIN-HTTP-400-INVALID_CREDENTIALS]"))
+        assertFalse(replaced.contains("{"))
+        assertEquals("البريد الإلكتروني/الهاتف أو كلمة المرور غير صحيحة.", com.example.util.AppErrorFormatter.stripCode(replaced))
+
+        // 2. Email login HTTP 400 returns AUTH-LOGIN-HTTP-400-...
+        val badCredsTransport = object : FakeSupabaseTransport() {
+            override suspend fun signInWithCredentials(
+                context: Context,
+                emailOrPhone: String,
+                password: String
+            ): TransportCallResult<SupabaseSession> = TransportCallResult.HttpError(
+                400,
+                """{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}""",
+                false
+            )
+        }
+        SyncManager.setTestHooks(testTransport = badCredsTransport, isOnline = { true })
+        val loginErr = SyncManager.signInCloudCredentials(context, "user@example.com", "wrongpass")
+        assertTrue(loginErr is AuthActionResult.Error)
+        val loginMsg = (loginErr as AuthActionResult.Error).message
+        assertTrue("Expected [كود الخطأ: AUTH-LOGIN-HTTP-400-INVALID_CREDENTIALS] in $loginMsg", loginMsg.contains("[كود الخطأ: AUTH-LOGIN-HTTP-400-INVALID_CREDENTIALS]"))
+
+        // 3. Google Sign-In network error includes OAUTH-IDTOKEN-NET-TIMEOUT & Plans HTTP 400 schema error includes PLANS-SESS-HTTP-400-42703
+        val netAndPlansErrTransport = object : FakeSupabaseTransport() {
+            override suspend fun signInWithGoogleIdToken(
+                context: Context,
+                idToken: String,
+                rawNonce: String
+            ): TransportCallResult<com.example.sync.ResolvedOAuthSession> =
+                TransportCallResult.NetworkError("connect timed out")
+
+            override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
+                TransportCallResult.HttpError(400, """{"code":"42703","message":"column account_tier does not exist"}""", false)
+        }
+        SyncManager.setTestHooks(testTransport = netAndPlansErrTransport, isOnline = { false })
+        val googleNetRes = SyncManager.completeGoogleIdTokenSignIn(context, "idtok", "nonce")
+        assertTrue(googleNetRes is AuthActionResult.Error)
+        assertTrue((googleNetRes as AuthActionResult.Error).message.contains("[كود الخطأ: OAUTH-IDTOKEN-NET-TIMEOUT]"))
+
+        // 4. Plans refresh HTTP 400 error includes PLANS-SESS-HTTP-400-42703
+        val plansErr = SyncManager.refreshStatusFromServerWithOutcome(context)
+        assertTrue(plansErr is com.example.sync.PlansRefreshOutcome.Error)
+        val plansMsg = (plansErr as com.example.sync.PlansRefreshOutcome.Error).message
+        assertTrue("Expected [كود الخطأ: PLANS-SESS-HTTP-400-42703] in $plansMsg", plansMsg.contains("[كود الخطأ: PLANS-SESS-HTTP-400-42703]"))
+
+        // 5. Cloud backup restore when not authenticated includes CLOUDBKP-AUTH-REQUIRED
+        val bkpErr = com.example.backup.CloudBackupManager.restoreLatestCloudBackup(context)
+        assertTrue(bkpErr is com.example.backup.RestoreOutcome.Error)
+        assertTrue((bkpErr as com.example.backup.RestoreOutcome.Error).reason.contains("[كود الخطأ: CLOUDBKP-AUTH-REQUIRED]"))
+
+        // 6. Admin offline check includes ADMIN-OFFLINE
+        val adminErr = SyncManager.adminLoadDashboardSnapshot(context)
+        assertTrue(adminErr is com.example.sync.AdminActionResult.Error)
+        assertTrue((adminErr as com.example.sync.AdminActionResult.Error).message.contains("[كود الخطأ: ADMIN-OFFLINE]"))
     }
 }

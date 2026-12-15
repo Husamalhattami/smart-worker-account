@@ -119,8 +119,8 @@ object PdfPrintHelper {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     context.applicationContext ?: context,
-                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
-                    Toast.LENGTH_SHORT
+                    AppErrorFormatter.withCode("تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.", "PDF-NO-ACTIVITY"),
+                    Toast.LENGTH_LONG
                 ).show()
             }
             return
@@ -130,7 +130,11 @@ object PdfPrintHelper {
         activity.runOnUiThread {
             val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             if (printManager == null) {
-                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    activity,
+                    AppErrorFormatter.withCode("خدمة الطباعة غير متوفرة على هذا الجهاز.", "PDF-NO-SERVICE"),
+                    Toast.LENGTH_LONG
+                ).show()
                 return@runOnUiThread
             }
             val webView = WebView(activity)
@@ -1606,8 +1610,8 @@ object PdfPrintHelper {
             Handler(Looper.getMainLooper()).post {
                 Toast.makeText(
                     context.applicationContext ?: context,
-                    "تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.",
-                    Toast.LENGTH_SHORT
+                    AppErrorFormatter.withCode("تعذر فتح شاشة الطباعة حالياً، يرجى المحاولة من الشاشة الرئيسية.", "PDF-NO-ACTIVITY"),
+                    Toast.LENGTH_LONG
                 ).show()
             }
             return
@@ -1616,7 +1620,11 @@ object PdfPrintHelper {
         activity.runOnUiThread {
             val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             if (printManager == null) {
-                Toast.makeText(activity, "خدمة الطباعة غير متوفرة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    activity,
+                    AppErrorFormatter.withCode("خدمة الطباعة غير متوفرة على هذا الجهاز.", "PDF-NO-SERVICE"),
+                    Toast.LENGTH_LONG
+                ).show()
                 return@runOnUiThread
             }
             val webView = WebView(activity)

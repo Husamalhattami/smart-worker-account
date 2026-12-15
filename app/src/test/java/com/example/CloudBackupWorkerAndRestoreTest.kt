@@ -193,7 +193,7 @@ class CloudBackupWorkerAndRestoreTest {
         val result = worker.doWork()
 
         assertEquals(ListenableWorker.Result.success(), result)
-        assertEquals("auth-cloud-user-1/latest_backup.zip", uploadedPath)
+        assertEquals("auth-cloud-user-1/latest_backup.json.gz", uploadedPath)
         assertTrue(uploadedBytes.isNotEmpty())
         assertEquals("SUCCESS", recordedStatus)
         assertTrue(recordedSize > 0L)
@@ -206,7 +206,7 @@ class CloudBackupWorkerAndRestoreTest {
 
         val savedStatus = CloudBackupManager.getCurrentStatus(context)
         assertEquals("SUCCESS", savedStatus.status)
-        assertEquals("auth-cloud-user-1/latest_backup.zip", savedStatus.lastObjectPath)
+        assertEquals("auth-cloud-user-1/latest_backup.json.gz", savedStatus.lastObjectPath)
 
         // Verify transient server failure triggers RetryableError and ListenableWorker.Result.retry()
         CloudBackupManager.resetStatusForTests(context)

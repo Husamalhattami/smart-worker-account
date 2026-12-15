@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -7,11 +8,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -20,22 +25,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material.icons.filled.CloudUpload
+import com.example.backup.CloudBackupStatus
 import com.example.sync.AccountStatus
 import com.example.sync.AccountTier
-import com.example.backup.CloudBackupStatus
 import com.example.sync.LocalAccountEntity
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.util.InviteReferralHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,17 +62,27 @@ fun AccountSyncDialog(
     onSignOut: () -> Unit = {},
     workersCount: Int = 1,
     cloudBackupStatus: CloudBackupStatus? = null,
+    myInviteCode: String = "",
     onTriggerCloudBackup: () -> Unit = {},
     onRestoreCloudBackup: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val effectiveInviteCode = remember(myInviteCode, account?.localUserId) {
+        myInviteCode.ifBlank {
+            account?.localUserId?.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) }.orEmpty()
+        }
+    }
+    var inviteCopied by remember { mutableStateOf(false) }
     val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(context, account)
     val remainingDays = SyncManager.remainingTrialOrAccessDays(context, account)
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
-    var displayNameInput by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
+    var displayNameInput by remember(account?.displayName) {
+        mutableStateOf(InviteReferralHelper.cleanDisplayName(account?.displayName.orEmpty()))
+    }
     var contactInput by remember(account?.contactInfo, account?.email, account?.phone) {
         mutableStateOf(
             account?.contactInfo?.ifBlank { account.email.ifBlank { account.phone } }.orEmpty()
@@ -235,6 +252,94 @@ fun AccountSyncDialog(
                     }
                 }
 
+                if (effectiveInviteCode.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = EarnedBlue.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("user_invite_code_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = "رمز الدعوة والمكافآت الخاص بك",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EarnedBlue
+                                )
+                            }
+                            Text(
+                                text = "شارك هذا الرمز مع أصدقائك عند التسجيل ليظهر للإدارة أنهم سجلوا عن طريقك وتستحق المكافأة.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = LocalAppColors.current.surface,
+                                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = effectiveInviteCode,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = LocalAppColors.current.text,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(effectiveInviteCode))
+                                            inviteCopied = true
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("copy_invite_code_button")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رمز الدعوة", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(if (inviteCopied) "تم النسخ" else "نسخ", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "حمّل تطبيق حساب العامل الذكي لإدارة حسابات العمال والمستحقات بسهولة، واستخدم كود الدعوة الخاص بي عند إنشاء حسابك السحابي: $effectiveInviteCode"
+                                                )
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة رمز الدعوة"))
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("share_invite_code_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "مشاركة رمز الدعوة", modifier = Modifier.size(16.dp), tint = Color.White)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("مشاركة", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (cloudBackupStatus != null) {
                     val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
                     val bColor = when (cloudBackupStatus.status) {
@@ -256,7 +361,7 @@ fun AccountSyncDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "النسخ الاحتياطي السحابي التلقائي (كل 48 ساعة)",
+                                text = "النسخ السحابي الموحد (.json.gz) — تلقائي كل 48 ساعة",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text

@@ -37,6 +37,7 @@ import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.util.AppErrorFormatter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +53,8 @@ fun CloudAuthDialog(
     showGoogleBrowserFallback: Boolean = false,
     onGoogleBrowserSignIn: () -> Unit = {},
     initialSignInMode: Boolean = true,
+    initialReferralCode: String = "",
+    onReferralCodeEntered: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var isSignInMode by remember(initialSignInMode) { mutableStateOf(initialSignInMode) }
@@ -61,6 +64,7 @@ fun CloudAuthDialog(
     }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var referralCode by remember(initialReferralCode) { mutableStateOf(initialReferralCode) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var activeAuthAction by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(isBusy) {
@@ -173,6 +177,22 @@ fun CloudAuthDialog(
                     modifier = Modifier.fillMaxWidth().testTag("auth_password_input")
                 )
 
+                if (!isSignInMode) {
+                    OutlinedTextField(
+                        value = referralCode,
+                        onValueChange = {
+                            referralCode = it
+                            onReferralCodeEntered(it.trim())
+                            validationError = null
+                        },
+                        label = { Text("كود الدعوة (اختياري)") },
+                        placeholder = { Text("مثال: SW-AB12CD") },
+                        leadingIcon = { Icon(Icons.Default.CardGiftcard, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("auth_referral_code_input")
+                    )
+                }
+
                 val displayError = validationError ?: errorMessage
                 if (!displayError.isNullOrBlank()) {
                     Surface(
@@ -197,15 +217,22 @@ fun CloudAuthDialog(
                             return@Button
                         }
                         if (contactTrim.length < 4) {
-                            validationError = "يرجى إدخال بريد إلكتروني أو رقم هاتف صحيح"
+                            validationError = AppErrorFormatter.withCode(
+                                "يرجى إدخال بريد إلكتروني أو رقم هاتف صحيح",
+                                "AUTH-VAL-CONTACT"
+                            )
                             return@Button
                         }
                         if (password.length < 6) {
-                            validationError = "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+                            validationError = AppErrorFormatter.withCode(
+                                "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
+                                "AUTH-VAL-PASSWORD"
+                            )
                             return@Button
                         }
                         validationError = null
                         activeAuthAction = "SUBMIT"
+                        onReferralCodeEntered(referralCode.trim())
                         if (isSignInMode) {
                             onSignIn(contactTrim, password)
                         } else {
@@ -255,6 +282,9 @@ fun CloudAuthDialog(
                     onClick = {
                         validationError = null
                         activeAuthAction = "GOOGLE"
+                        if (referralCode.isNotBlank()) {
+                            onReferralCodeEntered(referralCode.trim())
+                        }
                         onGoogleSignIn()
                     },
                     enabled = !isBusy,
@@ -289,18 +319,25 @@ fun CloudAuthDialog(
                 }
 
                 if (showGoogleBrowserFallback) {
-                    OutlinedButton(
+                    Button(
                         onClick = {
                             validationError = null
                             activeAuthAction = "GOOGLE"
+                            if (referralCode.isNotBlank()) {
+                                onReferralCodeEntered(referralCode.trim())
+                            }
                             onGoogleBrowserSignIn()
                         },
                         enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EarnedBlue.copy(alpha = 0.14f),
+                            contentColor = EarnedBlue
+                        ),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 50.dp)
                             .testTag("auth_google_browser_fallback_button")
                     ) {
                         Icon(
@@ -577,75 +614,211 @@ fun SubscriptionPaywallDialog(
                             }
                         }
                     } else {
-                        plans.forEach { plan ->
-                            val finalPrice = MoneyUtils.roundMoney2(plan.price * (1.0 - plan.discountPercent / 100.0))
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = LocalAppColors.current.bg,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (plan.billingPeriod == "YEARLY") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                        val defaultTier = if (account?.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+                            AccountTier.ENTERPRISE
+                        } else {
+                            AccountTier.INDIVIDUAL
+                        }
+                        var selectedTierTab by remember(account?.accountTier) { mutableStateOf(defaultTier) }
+                        val individualPlans = remember(plans) {
+                            plans.filter { !it.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true) }
+                        }
+                        val enterprisePlans = remember(plans) {
+                            plans.filter { it.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true) }
+                        }
+                        val filteredPlans = if (selectedTierTab == AccountTier.ENTERPRISE) enterprisePlans else individualPlans
+
+                        // Clean 2-tab selector separating Individual vs Enterprise plans
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = LocalAppColors.current.bg,
+                            border = BorderStroke(1.dp, LocalAppColors.current.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("paywall_tier_tabs_container")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                val isIndivSelected = selectedTierTab == AccountTier.INDIVIDUAL
+                                Button(
+                                    onClick = { selectedTierTab = AccountTier.INDIVIDUAL },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isIndivSelected) EmeraldGreen else Color.Transparent,
+                                        contentColor = if (isIndivSelected) Color.White else LocalAppColors.current.textSub
+                                    ),
+                                    elevation = null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("paywall_tier_individual_tab")
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val tierLabel = if (plan.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
-                                            "باقة مؤسسة • حتى ${plan.maxWorkers} عمال"
+                                    Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "الباقات الفردية (${individualPlans.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                val isEntSelected = selectedTierTab == AccountTier.ENTERPRISE
+                                Button(
+                                    onClick = { selectedTierTab = AccountTier.ENTERPRISE },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isEntSelected) EarnedBlue else Color.Transparent,
+                                        contentColor = if (isEntSelected) Color.White else LocalAppColors.current.textSub
+                                    ),
+                                    elevation = null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("paywall_tier_enterprise_tab")
+                                ) {
+                                    Icon(Icons.Default.Business, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "باقات المؤسسات (${enterprisePlans.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = (if (selectedTierTab == AccountTier.ENTERPRISE) EarnedBlue else EmeraldGreen).copy(alpha = 0.08f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (selectedTierTab == AccountTier.ENTERPRISE) {
+                                    "🏢 باقات المؤسسات مخصصة لإدارة عدة عمال وحسابات متعددة في جهاز واحد."
+                                } else {
+                                    "👤 الباقات الفردية مخصصة لإدارة حساب عامل واحد فقط بتكلفة اقتصادية."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selectedTierTab == AccountTier.ENTERPRISE) EarnedBlue else EmeraldGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+
+                        if (filteredPlans.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = LocalAppColors.current.bg,
+                                border = BorderStroke(1.dp, LocalAppColors.current.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("paywall_tier_empty_notice")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (selectedTierTab == AccountTier.ENTERPRISE) {
+                                            "لا توجد باقات مؤسسات مضافة حالياً."
                                         } else {
-                                            "باقة فردية • عامل واحد"
-                                        }
-                                        val opsText = plan.operationsLimit?.let { " • حتى $it عملية" } ?: ""
-                                        Text(
-                                            text = plan.name,
-                                            fontWeight = FontWeight.Bold,
-                                            color = LocalAppColors.current.text
-                                        )
-                                        Text(
-                                            text = "$tierLabel$opsText",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = EarnedBlue
-                                        )
-                                        if (plan.description.isNotBlank()) {
-                                            Text(
-                                                text = plan.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = LocalAppColors.current.textMuted
-                                            )
-                                        }
-                                        if (plan.features.isNotBlank()) {
-                                            Text(
-                                                text = "المميزات: ${plan.features}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = LocalAppColors.current.textSub
-                                            )
-                                        }
-                                        Text(
-                                            text = "${MoneyUtils.formatPlanDisplayPrice(finalPrice, plan.currency, plan.currencyName, plan.currencySymbol)} / ${plan.durationDays} يوم",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = EmeraldGreen
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Button(
-                                        onClick = {
-                                            selectedPlanForTransfer = plan
-                                            lastWhatsAppUrl = null
-                                            whatsappLaunchFailed = false
+                                            "لا توجد باقات فردية مضافة حالياً."
                                         },
-                                        enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("subscribe_plan_button_${plan.code}")
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LocalAppColors.current.textSub
+                                    )
+                                    val otherTab = if (selectedTierTab == AccountTier.ENTERPRISE) AccountTier.INDIVIDUAL else AccountTier.ENTERPRISE
+                                    val otherPlansCount = if (otherTab == AccountTier.ENTERPRISE) enterprisePlans.size else individualPlans.size
+                                    if (otherPlansCount > 0) {
+                                        OutlinedButton(
+                                            onClick = { selectedTierTab = otherTab },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        ) {
+                                            Text(
+                                                if (otherTab == AccountTier.ENTERPRISE) "عرض باقات المؤسسات ($otherPlansCount)"
+                                                else "عرض الباقات الفردية ($otherPlansCount)"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            filteredPlans.forEach { plan ->
+                                val finalPrice = MoneyUtils.roundMoney2(plan.price * (1.0 - plan.discountPercent / 100.0))
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = LocalAppColors.current.bg,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (plan.billingPeriod == "YEARLY") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("paywall_plan_card_${plan.code}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("اشترك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            val tierLabel = if (plan.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+                                                "باقة مؤسسة • حتى ${plan.maxWorkers} عمال"
+                                            } else {
+                                                "باقة فردية • عامل واحد"
+                                            }
+                                            val opsText = plan.operationsLimit?.let { " • حتى $it عملية" } ?: ""
+                                            Text(
+                                                text = plan.name,
+                                                fontWeight = FontWeight.Bold,
+                                                color = LocalAppColors.current.text
+                                            )
+                                            Text(
+                                                text = "$tierLabel$opsText",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (plan.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) EarnedBlue else EmeraldGreen
+                                            )
+                                            if (plan.description.isNotBlank()) {
+                                                Text(
+                                                    text = plan.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = LocalAppColors.current.textMuted
+                                                )
+                                            }
+                                            if (plan.features.isNotBlank()) {
+                                                Text(
+                                                    text = "المميزات: ${plan.features}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LocalAppColors.current.textSub
+                                                )
+                                            }
+                                            Text(
+                                                text = "${MoneyUtils.formatPlanDisplayPrice(finalPrice, plan.currency, plan.currencyName, plan.currencySymbol)} / ${plan.durationDays} يوم",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = EmeraldGreen
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                selectedPlanForTransfer = plan
+                                                lastWhatsAppUrl = null
+                                                whatsappLaunchFailed = false
+                                            },
+                                            enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("subscribe_plan_button_${plan.code}")
+                                        ) {
+                                            Text("اشترك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
