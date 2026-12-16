@@ -444,12 +444,7 @@ object SalaryCalculationEngine {
         val openingTx = activeAll.firstOrNull { it.type == "OPENING_BALANCE" }
         val firstSettlementMs = settlementTxs.first().timestamp
 
-        // Only trust settings.openingBalance as pre-settlement initial opening if settings still reflect pre-settlement period
-        val initialOpening = when {
-            openingTx != null -> openingTx.amount
-            settings.startWorkDate <= firstSettlementMs -> settings.openingBalance
-            else -> 0.0
-        }
+        val initialOpening = openingTx?.amount ?: 0.0
 
         val nonSettlementFirstMs = activeAll
             .filter { it.type != "SETTLEMENT" }

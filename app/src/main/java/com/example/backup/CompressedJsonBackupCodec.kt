@@ -486,10 +486,13 @@ object CompressedJsonBackupCodec {
         incomingPieceTypes: List<PieceType>,
         syncStateForRestored: String = "PENDING"
     ): Int {
-        // 1) Settings LWW
+        // 1) Settings LWW (always overwrite blank placeholder row from uninitialized default DB)
         val existingSettings = roomDb.salaryDao().getSalarySettingsDirect()
         if (incomingSettings != null) {
-            if (existingSettings == null || incomingSettings.updatedAt >= existingSettings.updatedAt) {
+            if (existingSettings == null ||
+                existingSettings.employeeName.isBlank() ||
+                incomingSettings.updatedAt >= existingSettings.updatedAt
+            ) {
                 roomDb.salaryDao().insertOrUpdateSalarySettings(
                     incomingSettings.copy(
                         id = 1,

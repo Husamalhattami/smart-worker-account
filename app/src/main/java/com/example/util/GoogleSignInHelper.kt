@@ -3,7 +3,6 @@ package com.example.util
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.MutableContextWrapper
 import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
@@ -39,7 +38,8 @@ sealed class GoogleIdTokenResult {
         val message: String,
         val isCancelled: Boolean = false,
         val suggestBrowserFallback: Boolean = false,
-        val errorCode: String = ""
+        val errorCode: String = "",
+        val isTechnicalFailure: Boolean = false
     ) : GoogleIdTokenResult()
 }
 
@@ -59,12 +59,11 @@ object GoogleSignInHelper {
         else -> null
     }
 
-    private fun resolveCredentialContext(context: Context): Context {
-        val activity = findActivity(context)
-        return if (activity != null) MutableContextWrapper(activity) else context
+    internal fun resolveCredentialContext(context: Context): Context {
+        return findActivity(context) ?: context
     }
 
-    private fun isLikelyTechnicalCancellation(type: String?, errorMessage: String?): Boolean {
+    internal fun isLikelyTechnicalCancellation(type: String?, errorMessage: String?): Boolean {
         val combined = "${type.orEmpty()} ${errorMessage.orEmpty()}".lowercase(Locale.US)
         if (combined.isBlank()) return false
         return listOf(
@@ -73,14 +72,22 @@ object GoogleSignInHelper {
             "reauth",
             "sha",
             "28444",
+            "12500",
+            "12501",
+            "10:",
             "16:",
+            "[16]",
+            "statuscode=16",
+            "caller",
+            "not configured",
             "unable to get sync account",
             "internal error",
             "network",
             "play services",
             "api not connected",
             "signature"
-        ).any { combined.contains(it) }
+        ).any { combined.contains(it) } ||
+            Regex("""(^|\D)16(\D|$)""").containsMatchIn(errorMessage.orEmpty())
     }
 
     fun isConfigured(): Boolean {
@@ -101,7 +108,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         }
 
@@ -116,9 +124,11 @@ object GoogleSignInHelper {
             useBottomSheetSignIn = true
         )
         if (buttonPass is GoogleIdTokenResult.Success) return buttonPass
-        if (buttonPass is GoogleIdTokenResult.Error && buttonPass.isCancelled) return buttonPass
+        if (buttonPass is GoogleIdTokenResult.Error && buttonPass.isCancelled && !buttonPass.isTechnicalFailure) {
+            return buttonPass
+        }
 
-        // 2) Fallback to general Google ID sheet only when button pass had non-cancellation errors
+        // 2) Fallback to general Google ID sheet when button pass failed technically or lacked credentials
         val allAccountsPass = attemptGetCredential(
             context = credentialContext,
             credentialManager = credentialManager,
@@ -126,9 +136,19 @@ object GoogleSignInHelper {
             useBottomSheetSignIn = false
         )
         if (allAccountsPass is GoogleIdTokenResult.Success) return allAccountsPass
-        if (allAccountsPass is GoogleIdTokenResult.Error && allAccountsPass.isCancelled) return allAccountsPass
+        if (allAccountsPass is GoogleIdTokenResult.Error && allAccountsPass.isCancelled && !allAccountsPass.isTechnicalFailure) {
+            return allAccountsPass
+        }
 
-        return allAccountsPass
+        return if (allAccountsPass is GoogleIdTokenResult.Error &&
+            allAccountsPass.isCancelled &&
+            buttonPass is GoogleIdTokenResult.Error &&
+            !buttonPass.isCancelled
+        ) {
+            buttonPass
+        } else {
+            allAccountsPass
+        }
     }
 
     private suspend fun attemptGetCredential(
@@ -216,7 +236,8 @@ object GoogleSignInHelper {
                 message = AppErrorFormatter.withCode(msg, code),
                 isCancelled = true,
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = technical
             )
         } catch (e: NoCredentialException) {
             val detail = e.errorMessage?.toString().orEmpty()
@@ -228,7 +249,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         } catch (e: GetCredentialUnsupportedException) {
             Log.w(TAG, "CredentialManager unsupported on device: ${e.errorMessage}")
@@ -239,7 +261,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         } catch (e: GetCredentialProviderConfigurationException) {
             Log.e(TAG, "CredentialManager provider configuration missing: ${e.errorMessage}", e)
@@ -250,7 +273,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         } catch (e: GoogleIdTokenParsingException) {
             Log.e(TAG, "Failed to parse Google ID token", e)
@@ -261,7 +285,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         } catch (e: GetCredentialException) {
             val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: "تأكد من خدمات Google Play"
@@ -273,7 +298,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected Google Sign-In failure", e)
@@ -284,7 +310,8 @@ object GoogleSignInHelper {
                     code
                 ),
                 suggestBrowserFallback = true,
-                errorCode = code
+                errorCode = code,
+                isTechnicalFailure = true
             )
         }
     }

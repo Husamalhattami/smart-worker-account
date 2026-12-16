@@ -2,6 +2,7 @@ package com.example.backup
 
 import android.content.Context
 import android.util.Log
+import com.example.sync.SupabaseSession
 import com.example.sync.SyncManager
 import com.example.sync.TransportCallResult
 import com.example.util.AppErrorFormatter
@@ -40,6 +41,7 @@ object CloudBackupManager {
     private const val KEY_OBJECT_PATH = "last_backup_object_path"
     private const val KEY_SIZE_BYTES = "last_backup_size_bytes"
     private const val KEY_WORKERS_COUNT = "last_backup_workers_count"
+    private const val KEY_LAST_USER_ID = "last_backup_user_id"
 
     const val BACKUP_INTERVAL_HOURS = 48L
     private const val MIN_AUTO_INTERVAL_MS = 47L * 60L * 60L * 1000L
@@ -77,17 +79,38 @@ object CloudBackupManager {
         }
     }
 
-    private fun saveStatus(context: Context, status: CloudBackupStatus) {
+    private fun saveStatus(context: Context, status: CloudBackupStatus, ownerUserId: String? = null) {
         loadedFromPrefs = true
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
             .putLong(KEY_LAST_AT, status.lastBackupAtMs ?: 0L)
             .putString(KEY_STATUS, status.status)
             .putString(KEY_ERROR, status.lastError)
             .putString(KEY_OBJECT_PATH, status.lastObjectPath)
             .putLong(KEY_SIZE_BYTES, status.lastSizeBytes)
             .putInt(KEY_WORKERS_COUNT, status.workersCount)
-            .apply()
+        if (!ownerUserId.isNullOrBlank()) {
+            editor.putString(KEY_LAST_USER_ID, ownerUserId.trim())
+        }
+        editor.apply()
         _statusFlow.value = status
+    }
+
+    fun resetStatusForAccountSwitch(context: Context, newUserId: String? = null) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prevUserId = prefs.getString(KEY_LAST_USER_ID, null)?.trim()
+        val targetUserId = newUserId?.trim()?.takeIf { it.isNotBlank() }
+        if (targetUserId == null || (!prevUserId.isNullOrBlank() && prevUserId != targetUserId)) {
+            val editor = prefs.edit().clear()
+            if (targetUserId != null) {
+                editor.putString(KEY_LAST_USER_ID, targetUserId)
+            }
+            editor.commit()
+            loadedFromPrefs = true
+            _statusFlow.value = CloudBackupStatus()
+        } else if (prevUserId.isNullOrBlank()) {
+            prefs.edit().putString(KEY_LAST_USER_ID, targetUserId).apply()
+        }
     }
 
     fun resetStatusForTests(context: Context) {
@@ -100,8 +123,12 @@ object CloudBackupManager {
         context: Context,
         serverLastBackupAtMs: Long?,
         serverStatus: String,
-        serverError: String
+        serverError: String,
+        ownerUserId: String? = null
     ) {
+        if (!ownerUserId.isNullOrBlank()) {
+            resetStatusForAccountSwitch(context, ownerUserId)
+        }
         if (serverLastBackupAtMs == null && serverStatus.isBlank()) return
         val current = getCurrentStatus(context)
         val localAt = current.lastBackupAtMs ?: 0L
@@ -113,9 +140,17 @@ object CloudBackupManager {
                     lastBackupAtMs = serverLastBackupAtMs ?: current.lastBackupAtMs,
                     status = serverStatus.ifBlank { current.status },
                     lastError = serverError
-                )
+                ),
+                ownerUserId = ownerUserId
             )
         }
+    }
+
+    fun isOverdueForAutoBackup(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val current = getCurrentStatus(context)
+        val lastAt = current.lastBackupAtMs ?: return true
+        val intervalMs = BACKUP_INTERVAL_HOURS * 60L * 60L * 1000L
+        return (nowMs - lastAt) >= intervalMs
     }
 
     suspend fun performCloudBackup(
@@ -143,23 +178,25 @@ object CloudBackupManager {
                 )
             )
 
-        saveStatus(context, current.copy(status = "RUNNING", lastError = ""))
+        resetStatusForAccountSwitch(context, session.userId)
+        val activeStatus = getCurrentStatus(context)
+        saveStatus(context, activeStatus.copy(status = "RUNNING", lastError = ""), ownerUserId = session.userId)
 
-        val (summary, zipBytes) = BackupManager.exportCloudBackupZipBytes(context)
-        if (summary == null || zipBytes == null || zipBytes.isEmpty()) {
+        val (summary, gzBytes) = BackupManager.exportCloudBackupJsonGzBytes(context)
+        if (summary == null || gzBytes == null || gzBytes.isEmpty()) {
             val err = AppErrorFormatter.withCode(
-                "تعذر تجهيز أو التحقق من سلامة ملف النسخة الاحتياطية قبل الرفع.",
+                "تعذر تجهيز أو التحقق من سلامة ملف النسخة الاحتياطية المضغوطة قبل الرفع.",
                 "CLOUDBKP-PREP-FAIL"
             )
-            val failed = current.copy(status = "FAILED", lastError = err)
-            saveStatus(context, failed)
+            val failed = activeStatus.copy(status = "FAILED", lastError = err)
+            saveStatus(context, failed, ownerUserId = session.userId)
             return@withLock CloudBackupOutcome.PermanentError(err)
         }
 
-        val objectPath = "${session.userId}/latest_backup.zip"
+        val objectPath = "${session.userId}/latest_backup.json.gz"
         val transport = SyncManager.currentTransport()
 
-        return@withLock when (val uploadRes = transport.uploadCloudBackupBytes(context, session, objectPath, zipBytes)) {
+        return@withLock when (val uploadRes = transport.uploadCloudBackupBytes(context, session, objectPath, gzBytes)) {
             is TransportCallResult.Success -> {
                 val uploadedAt = System.currentTimeMillis()
                 transport.recordCloudBackupMetadata(
@@ -179,11 +216,11 @@ object CloudBackupManager {
                     lastSizeBytes = summary.sizeBytes,
                     workersCount = summary.workersCount
                 )
-                saveStatus(context, successStatus)
+                saveStatus(context, successStatus, ownerUserId = session.userId)
                 Log.d(TAG, "Cloud backup uploaded: path=${uploadRes.data}, size=${summary.sizeBytes}, workers=${summary.workersCount}")
                 CloudBackupOutcome.Success(
                     status = successStatus,
-                    message = "✅ تم رفع النسخة الاحتياطية السحابية بنجاح (${summary.workersCount} عامل، ${BackupManager.formatFileSize(summary.sizeBytes)})."
+                    message = "✅ تم رفع النسخة الاحتياطية السحابية المضغوطة (.json.gz) بنجاح (${summary.workersCount} عامل، ${BackupManager.formatFileSize(summary.sizeBytes)})."
                 )
             }
             is TransportCallResult.HttpError -> {
@@ -192,8 +229,8 @@ object CloudBackupManager {
                     AppErrorFormatter.httpCode("CLOUDBKP-UPLOAD", uploadRes.code, uploadRes.message)
                 )
                 Log.e(TAG, errMsg)
-                val failed = current.copy(status = "FAILED", lastError = errMsg)
-                saveStatus(context, failed)
+                val failed = activeStatus.copy(status = "FAILED", lastError = errMsg)
+                saveStatus(context, failed, ownerUserId = session.userId)
                 transport.recordCloudBackupMetadata(
                     context = context,
                     session = session,
@@ -215,41 +252,50 @@ object CloudBackupManager {
                     AppErrorFormatter.networkCode("CLOUDBKP-UPLOAD", uploadRes.message)
                 )
                 Log.w(TAG, errMsg)
-                val failed = current.copy(status = "FAILED", lastError = errMsg)
-                saveStatus(context, failed)
+                val failed = activeStatus.copy(status = "FAILED", lastError = errMsg)
+                saveStatus(context, failed, ownerUserId = session.userId)
                 CloudBackupOutcome.RetryableError(errMsg)
             }
             TransportCallResult.NotConfigured -> {
                 val errMsg = AppErrorFormatter.withCode("التخزين السحابي غير مهيأ.", "CLOUDBKP-CFG-MISSING")
-                saveStatus(context, current.copy(status = "FAILED", lastError = errMsg))
+                saveStatus(context, activeStatus.copy(status = "FAILED", lastError = errMsg), ownerUserId = session.userId)
                 CloudBackupOutcome.PermanentError(errMsg)
             }
         }
     }
 
-    suspend fun restoreLatestCloudBackup(
+    suspend fun downloadAndRestoreStorageOnly(
         context: Context,
+        session: SupabaseSession,
         mergeWithExisting: Boolean = true
     ): RestoreOutcome {
-        val session = SyncManager.getAuthenticatedOnlineSession(context)
-            ?: return RestoreOutcome.Error(
-                AppErrorFormatter.withCode(
-                    "يرجى تسجيل الدخول بحسابك السحابي والاتصال بالإنترنت لاسترجاع النسخة السحابية.",
-                    "CLOUDBKP-AUTH-REQUIRED"
-                )
-            )
-
         val transport = SyncManager.currentTransport()
         val candidatePath = when (val listRes = transport.listCloudBackupObjects(context, session, session.userId)) {
             is TransportCallResult.Success -> {
-                listRes.data.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
+                listRes.data.firstOrNull { it.endsWith("latest_backup.json.gz", ignoreCase = true) }
+                    ?: listRes.data.firstOrNull { it.endsWith("latest_backup.gz", ignoreCase = true) }
+                    ?: listRes.data.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
                     ?: listRes.data.firstOrNull()
-                    ?: "${session.userId}/latest_backup.zip"
+                    ?: "${session.userId}/latest_backup.json.gz"
             }
-            else -> "${session.userId}/latest_backup.zip"
+            else -> "${session.userId}/latest_backup.json.gz"
         }
 
-        val bytes = when (val dlRes = transport.downloadCloudBackupBytes(context, session, candidatePath)) {
+        var usedPath = candidatePath
+        var dlRes = transport.downloadCloudBackupBytes(context, session, usedPath)
+        if (dlRes is TransportCallResult.HttpError &&
+            dlRes.code == 404 &&
+            usedPath.endsWith("latest_backup.json.gz", ignoreCase = true)
+        ) {
+            val legacyZipPath = "${session.userId}/latest_backup.zip"
+            val legacyRes = transport.downloadCloudBackupBytes(context, session, legacyZipPath)
+            if (legacyRes is TransportCallResult.Success) {
+                usedPath = legacyZipPath
+                dlRes = legacyRes
+            }
+        }
+
+        val bytes = when (dlRes) {
             is TransportCallResult.Success -> dlRes.data
             is TransportCallResult.HttpError -> {
                 val friendly = if (dlRes.code == 404) {
@@ -283,7 +329,7 @@ object CloudBackupManager {
         val (inspected, inspectErr) = BackupManager.inspectBackupFromBytes(
             context = context,
             bytes = bytes,
-            sourceName = candidatePath.substringAfterLast('/')
+            sourceName = usedPath.substringAfterLast('/')
         )
         if (inspected == null) {
             return RestoreOutcome.Error(
@@ -300,5 +346,33 @@ object CloudBackupManager {
             selectedWorkers = null,
             mergeWithExisting = mergeWithExisting
         )
+    }
+
+    suspend fun restoreLatestCloudBackup(
+        context: Context,
+        mergeWithExisting: Boolean = true
+    ): RestoreOutcome {
+        val session = SyncManager.getAuthenticatedOnlineSession(context)
+            ?: return RestoreOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "يتطلب استرجاع النسخة السحابية تسجيل الدخول بحساب سحابي والاتصال بالإنترنت.",
+                    "CLOUDBKP-AUTH-REQUIRED"
+                )
+            )
+        return when (val outcome = SyncManager.recoverCloudDataForAuthenticatedSession(context, session, allowEmptyFoundSuccess = false)) {
+            is com.example.sync.CloudRecoveryOutcome.Success -> {
+                val s = outcome.summary
+                val active = s.activeWorker ?: s.recoveredWorkers.firstOrNull().orEmpty()
+                RestoreOutcome.Success(
+                    restoredWorkers = s.recoveredWorkers,
+                    activeWorker = active,
+                    totalOperations = s.operationsCount,
+                    message = "✅ تم استرجاع ${s.workersCount} عامل و${s.operationsCount} عملية لحسابك السحابي بدون تكرار."
+                )
+            }
+            is com.example.sync.CloudRecoveryOutcome.Error -> {
+                RestoreOutcome.Error(outcome.message)
+            }
+        }
     }
 }

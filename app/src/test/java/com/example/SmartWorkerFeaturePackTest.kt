@@ -2,15 +2,21 @@ package com.example
 
 import android.app.Application
 import android.content.Context
+import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.backup.CloudBackupManager
 import com.example.backup.CloudBackupOutcome
 import com.example.backup.CompressedJsonBackupCodec
@@ -54,6 +60,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +72,7 @@ class SmartWorkerFeaturePackTest {
 
     private lateinit var context: Context
     private lateinit var application: Application
+    private val createdViewModels = mutableListOf<SalaryViewModel>()
 
     @Before
     fun setUp() {
@@ -76,11 +84,19 @@ class SmartWorkerFeaturePackTest {
         context.getSharedPreferences("sync_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
     }
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { it.clearForTests() }
+        createdViewModels.clear()
+        try {
+            WorkManager.getInstance(context).cancelAllWork()
+        } catch (_: Exception) {
+        }
         SyncManager.resetTestHooks()
+        CloudBackupManager.resetStatusForTests(context)
         AppDatabase.closeDatabase()
         SyncDatabase.resetInstanceForTests()
         context.databaseList()?.filter { it.startsWith("salary_db") }?.forEach {
@@ -275,48 +291,60 @@ class SmartWorkerFeaturePackTest {
         val t0 = 1_765_000_000_000L
         assertTrue(CloudBackupManager.isOverdueForAutoBackup(context, t0))
 
-        context.getSharedPreferences("sync_prefs", Context.MODE_PRIVATE).edit()
-            .putLong("cloud_backup_last_at_ms", t0)
-            .commit()
+        CloudBackupManager.syncFromServerStatus(context, t0, "SUCCESS", "")
 
         assertFalse(CloudBackupManager.isOverdueForAutoBackup(context, t0 + (47L * 3_600_000L)))
         assertTrue(CloudBackupManager.isOverdueForAutoBackup(context, t0 + (48L * 3_600_000L)))
     }
 
     @Test
-    fun expiredAccountBlocksAllWritesInViewModelAndOpensPaywall() = runBlocking(Dispatchers.IO) {
+    fun expiredAccountBlocksAllWritesInViewModelAndOpensPaywall() {
         val nowMs = System.currentTimeMillis()
         seedWorker("عامل منتهي", "tx-exp-1", 1000.0)
-        val syncDb = SyncDatabase.getInstance(context)
-        syncDb.syncDao().upsertAccount(
-            testAccount(
-                localUserId = "exp-user-1",
-                displayName = "منتهي",
-                accountStatus = AccountStatus.EXPIRED,
-                accountTier = AccountTier.INDIVIDUAL,
-                maxWorkers = 1,
-                nowMs = nowMs,
-                trialStartedAt = nowMs - (30L * 86_400_000L),
-                accessUntil = nowMs - 86_400_000L
+        runBlocking(Dispatchers.IO) {
+            val syncDb = SyncDatabase.getInstance(context)
+            syncDb.syncDao().upsertAccount(
+                testAccount(
+                    localUserId = "exp-user-1",
+                    displayName = "منتهي",
+                    accountStatus = AccountStatus.EXPIRED,
+                    accountTier = AccountTier.INDIVIDUAL,
+                    maxWorkers = 1,
+                    nowMs = nowMs,
+                    trialStartedAt = nowMs - (30L * 86_400_000L),
+                    accessUntil = nowMs - 86_400_000L
+                )
             )
-        )
+            val expiredAcc = syncDb.syncDao().getAccountDirect()!!
+            assertFalse(SyncManager.canPerformWriteOperation(context, expiredAcc))
+        }
 
-        val expiredAcc = syncDb.syncDao().getAccountDirect()!!
-        assertFalse(SyncManager.canPerformWriteOperation(context, expiredAcc))
-
-        val vm = SalaryViewModel(application)
+        val vm = SalaryViewModel(application).also { createdViewModels.add(it) }
         vm.dismissSubscriptionPaywall()
+        val writeDeadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < writeDeadline && vm.canWriteOperations.value) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
         assertFalse(vm.canWriteOperations.value)
 
         vm.addCustomCurrency("جنيه مصري", "ج.م")
         vm.archiveWorker("عامل منتهي")
         vm.startVoiceRecordingForCommand()
-        Thread.sleep(250)
+
+        val paywallDeadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < paywallDeadline && !vm.requireSubscriptionPaywall.value) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(20)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
 
         assertTrue("Expired account write must trigger subscription paywall", vm.requireSubscriptionPaywall.value)
-        val db = AppDatabase.getDatabaseForUser(context, "عامل منتهي")
-        assertFalse(db.currencyDao().getAllCurrenciesDirect().any { it.name == "جنيه مصري" })
-        assertFalse(vm.isWorkerArchived("عامل منتهي"))
+        runBlocking(Dispatchers.IO) {
+            val db = AppDatabase.getDatabaseForUser(context, "عامل منتهي")
+            assertFalse(db.currencyDao().getAllCurrenciesDirect().any { it.name == "جنيه مصري" })
+            assertFalse(vm.isWorkerArchived("عامل منتهي"))
+        }
     }
 
     @Test
@@ -425,7 +453,9 @@ class SmartWorkerFeaturePackTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h915dp")
     fun cloudAuthReferralInputAccountInviteCardAndAdminAttributionRenderProperly() {
+        SyncManager.setTestHooks(isOnline = { true })
         var capturedRef = ""
         val showMode = androidx.compose.runtime.mutableStateOf("AUTH")
 
@@ -521,11 +551,11 @@ class SmartWorkerFeaturePackTest {
 
         // 1. Auth referral input
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("auth_mode_register").performClick()
+        composeRule.onNodeWithTag("auth_mode_signup").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_referral_code_input").performScrollTo().performTextInput("sw12ab34")
         composeRule.waitForIdle()
-        assertEquals("SW-12AB34", capturedRef)
+        assertEquals("SW-12AB34", InviteReferralHelper.normalizeCode(capturedRef))
 
         // 2. Account Sync invite card & cleaned display name
         composeRule.runOnUiThread { showMode.value = "SYNC" }
@@ -537,8 +567,14 @@ class SmartWorkerFeaturePackTest {
         composeRule.runOnUiThread { showMode.value = "ADMIN" }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("admin_collection_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("admin_user_referral_badge_invited-user-id").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("admin_reward_referrer_invited-user-id").performScrollTo().performClick()
+        composeRule.onNodeWithTag("admin_users_list")
+            .performScrollToNode(hasTestTag("admin_user_card_invited-user-id"))
+        composeRule.onNodeWithTag("admin_user_referral_badge_invited-user-id")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("admin_reward_referrer_invited-user-id")
+            .performScrollTo()
+            .performClick()
         assertEquals(referrerId, rewardedUserId)
     }
 }

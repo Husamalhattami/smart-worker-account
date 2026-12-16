@@ -32,6 +32,7 @@ import com.example.sync.CachedPaymentEntity
 import com.example.sync.CachedPlanEntity
 import com.example.sync.LocalAccountEntity
 import com.example.sync.MoneyUtils
+import com.example.sync.SupabaseClient
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
@@ -211,16 +212,26 @@ fun CloudAuthDialog(
 
                 Button(
                     onClick = {
-                        val contactTrim = emailOrPhone.trim()
+                        val contactTrim = SupabaseClient.normalizeDigitsAndStripBidi(emailOrPhone)
                         if (!isSignInMode && name.trim().isBlank()) {
-                            validationError = "يرجى إدخال الاسم"
+                            validationError = AppErrorFormatter.withCode(
+                                "يرجى إدخال الاسم الكامل",
+                                "AUTH-VAL-NAME"
+                            )
                             return@Button
                         }
-                        if (contactTrim.length < 4) {
-                            validationError = AppErrorFormatter.withCode(
-                                "يرجى إدخال بريد إلكتروني أو رقم هاتف صحيح",
-                                "AUTH-VAL-CONTACT"
-                            )
+                        if (!SupabaseClient.isValidAuthContact(contactTrim)) {
+                            validationError = if (contactTrim.contains("@")) {
+                                AppErrorFormatter.withCode(
+                                    "يرجى إدخال بريد إلكتروني صحيح",
+                                    "AUTH-VAL-EMAIL"
+                                )
+                            } else {
+                                AppErrorFormatter.withCode(
+                                    "يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)",
+                                    "AUTH-VAL-PHONE"
+                                )
+                            }
                             return@Button
                         }
                         if (password.length < 6) {

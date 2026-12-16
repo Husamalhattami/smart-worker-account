@@ -2317,6 +2317,43 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateAppPreferences(
+        voiceEnabled: Boolean,
+        dailyReminderEnabled: Boolean,
+        dailyReminderHour: Int,
+        dailyReminderMinute: Int,
+        themeMode: String,
+        appLanguage: String
+    ) {
+        viewModelScope.launch {
+            val current = repository.getSalarySettingsDirect() ?: SalarySettings()
+            val updated = current.copy(
+                voiceEnabled = voiceEnabled,
+                dailyReminderEnabled = dailyReminderEnabled,
+                dailyReminderHour = dailyReminderHour,
+                dailyReminderMinute = dailyReminderMinute,
+                themeMode = themeMode,
+                appLanguage = appLanguage
+            )
+            repository.insertOrUpdateSalarySettings(updated)
+
+            if (dailyReminderEnabled) {
+                ReminderHelper.scheduleDailyReminder(
+                    getApplication(),
+                    dailyReminderHour,
+                    dailyReminderMinute
+                )
+            } else {
+                ReminderHelper.cancelDailyReminder(getApplication())
+            }
+
+            if (voiceEnabled) {
+                ttsHelper.speak("تم حفظ إعدادات التطبيق بنجاح")
+            }
+            _userNotice.tryEmit("✅ تم حفظ إعدادات التطبيق بنجاح")
+        }
+    }
+
     // Update Salary settings (with custom name, currency, standard spending, historical adjustments, and daily reminder settings)
     fun updateSalarySettings(
         salary: Double,
@@ -2375,7 +2412,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 txList.any { !it.isDeleted && it.type != "OPENING_BALANCE" && it.type != "SETTLEMENT" }
 
             if (resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
-                current.monthlySalary > 0.0 && resolvedSalary != current.monthlySalary &&
+                current.monthlySalary > 0.0 &&
+                kotlin.math.abs(resolvedSalary - current.monthlySalary) > 0.01 &&
                 startDate == current.startWorkDate && hasPriorDaysOrTx
             ) {
                 val leaves = repository.getAllLeavesDirect()
@@ -2474,7 +2512,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
             // Ensure initial OPENING_BALANCE transaction is recorded if non-zero and no prior settlement/opening exists
             val existingTx = repository.getAllTransactionsDirect()
-            val hasOpeningOrSettlement = existingTx.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
+            val hasOpeningOrSettlement = existingTx.any { !it.isDeleted && (it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT") }
             if (!hasOpeningOrSettlement && Math.abs(finalOpeningBalance) > 0.001) {
                 val openingTx = Transaction(
                     type = "OPENING_BALANCE",

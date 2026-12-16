@@ -1558,26 +1558,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onSave = { voiceEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, securityEnabled, securityPin, biometricEnabled, themeMode, appLanguage ->
                 AdMobManager.showInterstitial(activity) {
                     viewModel.updateAppSecurity(securityEnabled, securityPin, biometricEnabled)
-                    val curr = settingsState ?: SalarySettings()
-                    viewModel.updateSalarySettings(
-                        salary = curr.monthlySalary,
-                        startDate = curr.startWorkDate,
-                        currency = curr.currency,
-                        standardSpending = curr.standardSpendingAmount,
-                        priorAbsences = curr.priorAbsenceCount,
-                        priorSpendings = curr.priorSpendingsAmount,
-                        priorDraws = curr.priorDrawsAmount,
+                    viewModel.updateAppPreferences(
+                        voiceEnabled = voiceEnabled,
                         dailyReminderEnabled = dailyReminderEnabled,
                         dailyReminderHour = dailyReminderHour,
                         dailyReminderMinute = dailyReminderMinute,
-                        employeeName = curr.employeeName,
-                        voiceEnabled = voiceEnabled,
-                        openingBalance = curr.openingBalance,
-                        securityEnabled = securityEnabled,
-                        securityPin = "",
-                        biometricEnabled = biometricEnabled,
-                        autoAddDailySpending = curr.autoAddDailySpending,
-                        isSpendingDeductedFromSalary = curr.isSpendingDeductedFromSalary,
                         themeMode = themeMode,
                         appLanguage = appLanguage
                     )
@@ -2022,24 +2007,14 @@ fun WelcomeSection(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberOrange),
                         border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("manage_leaves_button")
                     ) {
                         Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = onPrintPdfClick,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen),
-                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    ) {
-                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("طباعة الكشف 📋", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
@@ -3719,22 +3694,22 @@ fun SettingsDialog(
     val context = LocalContext.current
 
     // Voice State
-    var voiceEnabled by remember { mutableStateOf(currentSettings.voiceEnabled) }
+    var voiceEnabled by remember(currentSettings) { mutableStateOf(currentSettings.voiceEnabled) }
 
     // Reminder States
-    var dailyReminderEnabled by remember { mutableStateOf(currentSettings.dailyReminderEnabled) }
-    var dailyReminderHour by remember { mutableStateOf(currentSettings.dailyReminderHour) }
-    var dailyReminderMinute by remember { mutableStateOf(currentSettings.dailyReminderMinute) }
+    var dailyReminderEnabled by remember(currentSettings) { mutableStateOf(currentSettings.dailyReminderEnabled) }
+    var dailyReminderHour by remember(currentSettings) { mutableStateOf(currentSettings.dailyReminderHour) }
+    var dailyReminderMinute by remember(currentSettings) { mutableStateOf(currentSettings.dailyReminderMinute) }
 
     // Security States (Global App-Level Security)
-    var securityEnabled by remember { mutableStateOf(currentAppSecurity.isEnabled) }
-    var securityPinInput by remember { mutableStateOf("") }
-    var securityPinError by remember { mutableStateOf<String?>(null) }
-    var biometricEnabled by remember { mutableStateOf(currentAppSecurity.isBiometricEnabled) }
+    var securityEnabled by remember(currentAppSecurity) { mutableStateOf(currentAppSecurity.isEnabled) }
+    var securityPinInput by remember(currentAppSecurity) { mutableStateOf("") }
+    var securityPinError by remember(currentAppSecurity) { mutableStateOf<String?>(null) }
+    var biometricEnabled by remember(currentAppSecurity) { mutableStateOf(currentAppSecurity.isBiometricEnabled) }
 
     // Theme & Language Modes State
-    var themeMode by remember { mutableStateOf(currentSettings.themeMode) }
-    var selectedAppLanguage by remember { mutableStateOf(currentSettings.appLanguage) }
+    var themeMode by remember(currentSettings) { mutableStateOf(currentSettings.themeMode) }
+    var selectedAppLanguage by remember(currentSettings) { mutableStateOf(currentSettings.appLanguage) }
 
     val timePickerDialog = remember {
         android.app.TimePickerDialog(
@@ -4480,26 +4455,32 @@ fun UserSettingsDialog(
         confirmCurrencyChangeWithSettlement: Boolean
     ) -> Unit
 ) {
-    var workMode by remember { mutableStateOf(currentSettings.workMode) }
-    var employeeNameInput by remember { mutableStateOf(currentSettings.employeeName) }
-    var salaryInput by remember { mutableStateOf(if (currentSettings.monthlySalary == 0.0) "" else currentSettings.monthlySalary.toInt().toString()) }
-    var currencyInput by remember { mutableStateOf(currentSettings.currency) }
-    var confirmCurrencyChange by remember { mutableStateOf(false) }
-    var currencyWarningError by remember { mutableStateOf<String?>(null) }
+    val formatMoneyInput: (Double) -> String = { amount ->
+        val rounded = com.example.sync.MoneyUtils.roundMoney2(amount)
+        if (rounded % 1.0 == 0.0) rounded.toLong().toString() else rounded.toString()
+    }
+    var workMode by remember(currentSettings) { mutableStateOf(currentSettings.workMode) }
+    var employeeNameInput by remember(currentSettings) { mutableStateOf(currentSettings.employeeName) }
+    var salaryInput by remember(currentSettings) {
+        mutableStateOf(if (currentSettings.monthlySalary == 0.0) "" else formatMoneyInput(currentSettings.monthlySalary))
+    }
+    var currencyInput by remember(currentSettings) { mutableStateOf(currentSettings.currency) }
+    var confirmCurrencyChange by remember(currentSettings) { mutableStateOf(false) }
+    var currencyWarningError by remember(currentSettings) { mutableStateOf<String?>(null) }
     var showCurrencyPicker by remember { mutableStateOf(false) }
-    var standardSpendingInput by remember { mutableStateOf(currentSettings.standardSpendingAmount.toInt().toString()) }
-    var autoAddDailySpending by remember { mutableStateOf(currentSettings.autoAddDailySpending) }
-    var isSpendingDeductedFromSalary by remember { mutableStateOf(currentSettings.isSpendingDeductedFromSalary) }
-    var isWorkPaused by remember { mutableStateOf(currentSettings.isWorkPaused) }
-    var isOpeningBalanceCredit by remember { mutableStateOf(currentSettings.openingBalance >= 0) }
-    var openingBalanceInput by remember { mutableStateOf(Math.abs(currentSettings.openingBalance.toInt()).toString()) }
-    var priorAbsencesInput by remember { mutableStateOf(currentSettings.priorAbsenceCount.toString()) }
-    var priorSpendingsInput by remember { mutableStateOf(currentSettings.priorSpendingsAmount.toInt().toString()) }
-    var priorDrawsInput by remember { mutableStateOf(currentSettings.priorDrawsAmount.toInt().toString()) }
+    var standardSpendingInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.standardSpendingAmount)) }
+    var autoAddDailySpending by remember(currentSettings) { mutableStateOf(currentSettings.autoAddDailySpending) }
+    var isSpendingDeductedFromSalary by remember(currentSettings) { mutableStateOf(currentSettings.isSpendingDeductedFromSalary) }
+    var isWorkPaused by remember(currentSettings) { mutableStateOf(currentSettings.isWorkPaused) }
+    var isOpeningBalanceCredit by remember(currentSettings) { mutableStateOf(currentSettings.openingBalance >= 0) }
+    var openingBalanceInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(Math.abs(currentSettings.openingBalance))) }
+    var priorAbsencesInput by remember(currentSettings) { mutableStateOf(currentSettings.priorAbsenceCount.toString()) }
+    var priorSpendingsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorSpendingsAmount)) }
+    var priorDrawsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorDrawsAmount)) }
 
     val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
     var showDatePicker by remember { mutableStateOf(false) }
-    var selectedDateInMillis by remember { mutableStateOf(currentSettings.startWorkDate) }
+    var selectedDateInMillis by remember(currentSettings) { mutableStateOf(currentSettings.startWorkDate) }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -5084,14 +5065,23 @@ fun UserSettingsDialog(
 
                     Button(
                         onClick = {
-                            val salary = if (workMode == "PIECE") 0.0 else (salaryInput.toDoubleOrNull() ?: 0.0)
-                            val standardSpending = standardSpendingInput.toDoubleOrNull() ?: 2000.0
-                            val priorAbsences = if (workMode == "PIECE") 0 else (priorAbsencesInput.toIntOrNull() ?: 0)
-                            val priorSpendings = priorSpendingsInput.toDoubleOrNull() ?: 0.0
-                            val priorDraws = priorDrawsInput.toDoubleOrNull() ?: 0.0
+                            val parseLocalizedDouble: (String) -> Double? = { raw ->
+                                com.example.sync.SupabaseClient.normalizeDigitsAndStripBidi(raw)
+                                    .replace(',', '.')
+                                    .toDoubleOrNull()
+                            }
+                            val parseLocalizedInt: (String) -> Int? = { raw ->
+                                com.example.sync.SupabaseClient.normalizeDigitsAndStripBidi(raw)
+                                    .toIntOrNull()
+                            }
+                            val salary = if (workMode == "PIECE") 0.0 else (parseLocalizedDouble(salaryInput) ?: currentSettings.monthlySalary)
+                            val standardSpending = parseLocalizedDouble(standardSpendingInput) ?: currentSettings.standardSpendingAmount
+                            val priorAbsences = if (workMode == "PIECE") 0 else (parseLocalizedInt(priorAbsencesInput) ?: currentSettings.priorAbsenceCount)
+                            val priorSpendings = parseLocalizedDouble(priorSpendingsInput) ?: currentSettings.priorSpendingsAmount
+                            val priorDraws = parseLocalizedDouble(priorDrawsInput) ?: currentSettings.priorDrawsAmount
                             val currencyVal = if (currencyInput.isBlank()) "ريال يمني" else currencyInput.trim()
                             val employeeNameVal = if (employeeNameInput.isBlank()) "العامل" else employeeNameInput.trim()
-                            val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
+                            val rawOpBal = parseLocalizedDouble(openingBalanceInput) ?: Math.abs(currentSettings.openingBalance)
                             val openingBalance = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
                             val needsConfirm = hasActiveFinancialTransactions &&

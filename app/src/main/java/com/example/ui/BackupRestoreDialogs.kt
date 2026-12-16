@@ -149,7 +149,6 @@ fun BackupDialog(
                 }
 
                 if (cloudBackupStatus != null) {
-                    val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
                     val cloudColor = when (cloudBackupStatus.status) {
                         "SUCCESS" -> EmeraldGreen
                         "FAILED" -> CrimsonRed
@@ -179,31 +178,6 @@ fun BackupDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.text
                             )
-                            if (onCloudBackupNow != null || onRestoreCloudBackup != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    if (onCloudBackupNow != null) {
-                                        OutlinedButton(
-                                            onClick = onCloudBackupNow,
-                                            enabled = !isBusy && !isCloudBackupRunning,
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                        ) {
-                                            Text("نسخ سحابي الآن", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                    if (onRestoreCloudBackup != null) {
-                                        OutlinedButton(
-                                            onClick = onRestoreCloudBackup,
-                                            enabled = !isBusy && !isCloudBackupRunning,
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                        ) {
-                                            Text("استعادة من السحابة", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }

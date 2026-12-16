@@ -687,14 +687,45 @@ object SupabaseClient : SupabaseTransport {
         context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    fun normalizeAuthEmail(emailOrPhone: String): Pair<String, String> {
-        val trimmed = emailOrPhone.trim()
-        return if (trimmed.contains("@")) {
-            trimmed.lowercase() to ""
+    fun normalizeDigitsAndStripBidi(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                in '٠'..'٩' -> sb.append(('0'.code + (ch.code - '٠'.code)).toChar())
+                in '۰'..'۹' -> sb.append(('0'.code + (ch.code - '۰'.code)).toChar())
+                '\u200E', '\u200F', '\u202A', '\u202B', '\u202C', '\u202D', '\u202E',
+                '\u2066', '\u2067', '\u2068', '\u2069', '\uFEFF', '\u061C' -> Unit
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun isValidAuthContact(emailOrPhone: String): Boolean {
+        val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
+        return if (cleaned.contains("@")) {
+            val compactEmail = cleaned.replace(" ", "")
+            Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(compactEmail)
         } else {
-            val digits = trimmed.replace(Regex("[^0-9+]"), "").ifBlank { trimmed.replace(" ", "") }
-            val safeDigits = digits.replace("+", "plus")
-            "user_${safeDigits}@smartworker.local" to trimmed
+            cleaned.replace(Regex("[^0-9]"), "").length >= 7
+        }
+    }
+
+    fun normalizeAuthEmail(emailOrPhone: String): Pair<String, String> {
+        val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
+        return if (cleaned.contains("@")) {
+            cleaned.replace(" ", "").lowercase() to ""
+        } else {
+            val rawDigits = cleaned.replace(Regex("[^0-9+]"), "")
+            val hasLeadingPlus = rawDigits.startsWith("+")
+            val asciiDigits = rawDigits.replace("+", "")
+            val canonicalPhone = if (hasLeadingPlus && asciiDigits.isNotBlank()) "+$asciiDigits" else asciiDigits
+            val safeDigits = canonicalPhone.replace("+", "plus")
+            if (asciiDigits.isBlank()) {
+                "" to cleaned
+            } else {
+                "user_${safeDigits}@smartworker.local" to canonicalPhone
+            }
         }
     }
 
@@ -872,8 +903,20 @@ object SupabaseClient : SupabaseTransport {
         referredByCode: String
     ): TransportCallResult<SupabaseSession> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (!isValidAuthContact(emailOrPhone)) {
+            return TransportCallResult.HttpError(
+                code = 400,
+                message = if (emailOrPhone.contains("@")) {
+                    "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح"
+                } else {
+                    "INVALID_PHONE_FORMAT: يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)"
+                },
+                isRetryable = false
+            )
+        }
         val (resolvedEmail, extractedPhone) = normalizeAuthEmail(emailOrPhone)
-        val finalPhone = phone.ifBlank { extractedPhone }
+        val normalizedPhoneArg = normalizeDigitsAndStripBidi(phone)
+        val finalPhone = normalizedPhoneArg.ifBlank { extractedPhone }
         val normalizedRef = com.example.util.InviteReferralHelper.normalizeCode(referredByCode)
         val meta = JSONObject()
             .put("display_name", displayName.trim())
@@ -966,6 +1009,17 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) {
             Log.e(TAG_AUTH, "signInWithCredentials aborted: Supabase not configured")
             return TransportCallResult.NotConfigured
+        }
+        if (!isValidAuthContact(emailOrPhone)) {
+            return TransportCallResult.HttpError(
+                code = 400,
+                message = if (emailOrPhone.contains("@")) {
+                    "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح"
+                } else {
+                    "INVALID_PHONE_FORMAT: يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)"
+                },
+                isRetryable = false
+            )
         }
         val (resolvedEmail, _) = normalizeAuthEmail(emailOrPhone)
         Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneAlias=${resolvedEmail.endsWith("@smartworker.local")}")

@@ -90,6 +90,9 @@ object SyncManager {
     private const val KEY_LAST_MONOTONIC_ELAPSED_MS = "last_monotonic_elapsed_ms"
     const val KEY_CLOUD_LINKED_WORKER = "cloud_linked_worker_key"
     const val KEY_PENDING_REFERRAL_CODE = "pending_referred_by_code"
+    const val KEY_CLOUD_OWNER_USER_ID = "cloud_owner_user_id"
+    const val KEY_CLOUD_OWNER_EMAIL = "cloud_owner_email"
+    const val KEY_CLOUD_OWNED_WORKERS = "cloud_owned_workers"
 
     private val initMutex = Mutex()
     private val syncMutex = Mutex()
@@ -790,6 +793,7 @@ object SyncManager {
         ) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "registerCloudCredentials succeeded: userId=${authRes.data.userId}")
+                prepareLocalWorkspaceForAuthenticatedSession(context, authRes.data)
                 val dao = db(context).syncDao()
                 val updatedLocal = account0.copy(
                     displayName = cleanName,
@@ -890,7 +894,6 @@ object SyncManager {
                     isAuthenticatedUser = true,
                     isAdmin = false
                 )
-                dao.upsertAccount(updatedLocal)
 
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 var syncWarning: String? = null
@@ -992,7 +995,7 @@ object SyncManager {
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
                 Log.d(TAG_AUTH, "signInCloudCredentials profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
-                when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, authRes.data, allowEmptyFoundSuccess = true)) {
+                when (val recovery = performUnifiedCloudRestore(context, authRes.data, allowEmptyFoundSuccess = true)) {
                     is CloudRecoveryOutcome.Success -> {
                         if (recovery.summary.workersCount > 0) {
                             recordCloudLinkedPrimaryWorker(context, recovery.summary.activeWorker ?: recovery.summary.recoveredWorkers.firstOrNull())
@@ -1241,7 +1244,6 @@ object SyncManager {
             isAdmin = false,
             accountLinked = true
         )
-        dao.upsertAccount(updatedLocal)
 
         val pendingRef = getPendingReferralCode(context)
         val outboundDisplayName = com.example.util.InviteReferralHelper.encodeDisplayNameWithReferral(
@@ -1352,7 +1354,7 @@ object SyncManager {
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
         Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
-        return when (val recovery = recoverCloudWorkersIntoLocalRoomWithOutcome(context, session, allowEmptyFoundSuccess = true)) {
+        return when (val recovery = performUnifiedCloudRestore(context, session, allowEmptyFoundSuccess = true)) {
             is CloudRecoveryOutcome.Success -> {
                 if (recovery.summary.workersCount > 0) {
                     recordCloudLinkedPrimaryWorker(context, recovery.summary.activeWorker ?: recovery.summary.recoveredWorkers.firstOrNull())
@@ -1457,8 +1459,221 @@ object SyncManager {
             )
         }
 
-        // Unified recovery: 1) Merge canonical Storage (.json.gz / legacy .zip) if present,
-        // 2) Merge SQL cloud tables with LWW zero-duplication. Both cloud buttons converge identically.
+        return@withLock performUnifiedCloudRestore(
+            context = context,
+            session = session,
+            allowEmptyFoundSuccess = false
+        )
+    }
+
+    internal suspend fun recoverCloudDataForAuthenticatedSession(
+        context: Context,
+        session: SupabaseSession,
+        allowEmptyFoundSuccess: Boolean = false
+    ): CloudRecoveryOutcome = recoveryMutex.withLock {
+        ensureInitializedOffline(context)
+        performUnifiedCloudRestore(
+            context = context,
+            session = session,
+            allowEmptyFoundSuccess = allowEmptyFoundSuccess
+        )
+    }
+
+    private suspend fun isUntouchedDefaultPlaceholderWorker(context: Context, workerName: String): Boolean {
+        if (!workerName.trim().equals("حساب_افتراضي", ignoreCase = true)) return false
+        return try {
+            val db = AppDatabase.getDatabaseForUser(context, workerName)
+            val hasTx = db.transactionDao().getAllTransactionsIncludingDeletedDirect().any { !it.isDeleted }
+            val hasLeave = db.leaveDao().getAllLeavesIncludingDeletedDirect().any { !it.isDeleted }
+            val hasPieces = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().any { !it.isDeleted }
+            val hasHist = db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().any { !it.isDeleted }
+            if (hasTx || hasLeave || hasPieces || hasHist) return false
+            val settings = db.salaryDao().getSalarySettingsDirect()
+            settings == null || (
+                kotlin.math.abs(settings.monthlySalary - 150_000.0) < 0.01 &&
+                    kotlin.math.abs(settings.openingBalance) < 0.01 &&
+                    settings.priorSpendingsAmount == 0.0 &&
+                    settings.priorDrawsAmount == 0.0 &&
+                    settings.priorAbsenceCount == 0
+                )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun prepareLocalWorkspaceForAuthenticatedSession(
+        context: Context,
+        session: SupabaseSession
+    ) {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val prevOwnerId = prefs.getString(KEY_CLOUD_OWNER_USER_ID, null)?.trim()
+        val prevOwnerEmail = prefs.getString(KEY_CLOUD_OWNER_EMAIL, null)?.trim()?.lowercase()
+        val sessionEmail = session.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .orEmpty()
+
+        val switchedAccount = (!prevOwnerId.isNullOrBlank() && prevOwnerId != session.userId) ||
+            (prevOwnerId.isNullOrBlank() && !prevOwnerEmail.isNullOrBlank() && sessionEmail.isNotBlank() && prevOwnerEmail != sessionEmail)
+
+        if (switchedAccount) {
+            Log.i(TAG_CLOUD_RECOVERY, "Cloud account switched ($prevOwnerId -> ${session.userId}); isolating local workspace.")
+            com.example.backup.CloudBackupManager.resetStatusForAccountSwitch(context, session.userId)
+            val prevOwned = prefs.getStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+
+            AppDatabase.closeDatabase()
+            prevOwned.forEach { oldWorker ->
+                try {
+                    context.deleteDatabase(AppDatabase.getDatabaseNameForUser(oldWorker))
+                } catch (_: Exception) {
+                }
+            }
+
+            val remainingUsers = (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+                .map { it.trim() }
+                .filter { w -> w.isNotBlank() && prevOwned.none { it.equals(w, ignoreCase = true) } }
+                .toMutableSet()
+            if (remainingUsers.isEmpty()) {
+                remainingUsers.add("حساب_افتراضي")
+            }
+
+            val remainingArchived = (prefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
+                .filter { w -> prevOwned.none { it.equals(w, ignoreCase = true) } }
+                .toSet()
+
+            val currActive = prefs.getString("active_user", null)?.trim()
+            val nextActive = if (currActive.isNullOrBlank() || prevOwned.any { it.equals(currActive, ignoreCase = true) }) {
+                remainingUsers.first()
+            } else {
+                currActive
+            }
+
+            val editor = prefs.edit()
+                .putStringSet("registered_users", remainingUsers)
+                .putString("active_user", nextActive)
+                .putStringSet("archived_workers", remainingArchived)
+                .putStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
+                .remove(KEY_CLOUD_LINKED_WORKER)
+
+            val currDefault = prefs.getString("default_account_name", null)?.trim()
+            if (!currDefault.isNullOrBlank() && prevOwned.any { it.equals(currDefault, ignoreCase = true) }) {
+                editor.remove("default_account_name")
+            }
+            val currLegacyOwner = prefs.getString("legacy_db_owner", null)?.trim()
+            if (!currLegacyOwner.isNullOrBlank() && prevOwned.any { it.equals(currLegacyOwner, ignoreCase = true) }) {
+                editor.putString("legacy_db_owner", nextActive)
+            }
+            editor.commit()
+        } else {
+            com.example.backup.CloudBackupManager.resetStatusForAccountSwitch(context, session.userId)
+        }
+
+        val ownerEditor = prefs.edit().putString(KEY_CLOUD_OWNER_USER_ID, session.userId)
+        if (sessionEmail.isNotBlank()) {
+            ownerEditor.putString(KEY_CLOUD_OWNER_EMAIL, sessionEmail)
+        }
+        ownerEditor.commit()
+    }
+
+    private suspend fun finalizeCloudRecoveredWorkspace(
+        context: Context,
+        session: SupabaseSession,
+        recoveredWorkers: List<String>,
+        preferredPrimary: String?
+    ): String? {
+        if (recoveredWorkers.isEmpty()) return null
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val regMap = linkedMapOf<String, String>()
+        (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .forEach { regMap[it.lowercase()] = it }
+        recoveredWorkers.forEach { w ->
+            val trimmed = w.trim()
+            if (trimmed.isNotBlank()) regMap[trimmed.lowercase()] = trimmed
+        }
+
+        val hasNonDefaultCloudWorker = recoveredWorkers.any { !it.equals("حساب_افتراضي", ignoreCase = true) }
+        val filteredRecovered = if (hasNonDefaultCloudWorker) {
+            recoveredWorkers.filterNot {
+                it.equals("حساب_افتراضي", ignoreCase = true) && isUntouchedDefaultPlaceholderWorker(context, it)
+            }.ifEmpty { recoveredWorkers }
+        } else {
+            recoveredWorkers
+        }
+
+        if (hasNonDefaultCloudWorker &&
+            regMap.containsKey("حساب_افتراضي") &&
+            isUntouchedDefaultPlaceholderWorker(context, "حساب_افتراضي")
+        ) {
+            regMap.remove("حساب_افتراضي")
+            val archived = (prefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
+                .filterNot { it.equals("حساب_افتراضي", ignoreCase = true) }
+                .toSet()
+            prefs.edit().putStringSet("archived_workers", archived).apply()
+            try {
+                AppDatabase.closeDatabaseForUser("حساب_افتراضي")
+            } catch (_: Exception) {
+            }
+        }
+
+        val resolvedActive = preferredPrimary
+            ?.trim()
+            ?.takeIf { pref -> filteredRecovered.any { it.equals(pref, ignoreCase = true) } }
+            ?.let { pref -> filteredRecovered.first { it.equals(pref, ignoreCase = true) } }
+            ?: filteredRecovered.firstOrNull { !it.equals("حساب_افتراضي", ignoreCase = true) }
+            ?: filteredRecovered.first()
+
+        val prevOwned = prefs.getStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val updatedOwned = (prevOwned + filteredRecovered)
+            .distinctBy { it.lowercase() }
+            .toSet()
+
+        val sessionEmail = session.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .orEmpty()
+
+        val editor = prefs.edit()
+            .putStringSet("registered_users", LinkedHashSet(regMap.values))
+            .putString("active_user", resolvedActive)
+            .putString(KEY_CLOUD_LINKED_WORKER, resolvedActive)
+            .putString(KEY_CLOUD_OWNER_USER_ID, session.userId)
+            .putStringSet(KEY_CLOUD_OWNED_WORKERS, updatedOwned)
+        if (sessionEmail.isNotBlank()) {
+            editor.putString(KEY_CLOUD_OWNER_EMAIL, sessionEmail)
+        }
+        val currDefault = prefs.getString("default_account_name", null)?.trim()
+        if (currDefault.isNullOrBlank() ||
+            (currDefault.equals("حساب_افتراضي", ignoreCase = true) && hasNonDefaultCloudWorker)
+        ) {
+            if (prefs.getBoolean("always_open_default_account", false)) {
+                editor.putString("default_account_name", resolvedActive)
+            }
+        }
+        if (prefs.getString("legacy_db_owner", null).isNullOrBlank() ||
+            (prefs.getString("legacy_db_owner", null).equals("حساب_افتراضي", ignoreCase = true) && hasNonDefaultCloudWorker)
+        ) {
+            editor.putString("legacy_db_owner", resolvedActive)
+        }
+        editor.commit()
+        return resolvedActive
+    }
+
+    private suspend fun performUnifiedCloudRestore(
+        context: Context,
+        session: SupabaseSession,
+        allowEmptyFoundSuccess: Boolean
+    ): CloudRecoveryOutcome {
+        prepareLocalWorkspaceForAuthenticatedSession(context, session)
+
+        // Single canonical recovery order:
+        // 1) Compressed JSON (.json.gz) from user's private cloud bucket folder
+        // 2) SQL tables LWW-merge for the exact signed-in user session
         val storageOutcome = com.example.backup.CloudBackupManager.downloadAndRestoreStorageOnly(
             context = context,
             session = session,
@@ -1468,24 +1683,29 @@ object SyncManager {
         val sqlOutcome = recoverCloudWorkersIntoLocalRoomWithOutcome(
             context = context,
             session = session,
-            allowEmptyFoundSuccess = storageSucceeded
+            allowEmptyFoundSuccess = allowEmptyFoundSuccess || storageSucceeded
         )
 
+        val storageSuccess = storageOutcome as? com.example.backup.RestoreOutcome.Success
         if (sqlOutcome is CloudRecoveryOutcome.Success) {
             val s = sqlOutcome.summary
-            val storageWorkers = (storageOutcome as? com.example.backup.RestoreOutcome.Success)?.restoredWorkers.orEmpty()
-            val mergedWorkers = (s.recoveredWorkers + storageWorkers).distinct()
-            val finalActive = s.activeWorker
-                ?: (storageOutcome as? com.example.backup.RestoreOutcome.Success)?.activeWorker
-                ?: mergedWorkers.firstOrNull()
-            if (!finalActive.isNullOrBlank()) {
-                recordCloudLinkedPrimaryWorker(context, finalActive)
-            }
-            val finalOps = maxOf(
-                s.operationsCount,
-                (storageOutcome as? com.example.backup.RestoreOutcome.Success)?.totalOperations ?: 0
-            )
-            return@withLock CloudRecoveryOutcome.Success(
+            val mergedWorkers = (s.recoveredWorkers + storageSuccess?.restoredWorkers.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+            val preferredPrimary = s.activeWorker
+                ?.takeIf { !it.equals("حساب_افتراضي", ignoreCase = true) }
+                ?: storageSuccess?.activeWorker?.takeIf { !it.equals("حساب_افتراضي", ignoreCase = true) }
+                ?: s.activeWorker
+                ?: storageSuccess?.activeWorker
+            val finalActive = finalizeCloudRecoveredWorkspace(
+                context = context,
+                session = session,
+                recoveredWorkers = mergedWorkers,
+                preferredPrimary = preferredPrimary
+            ) ?: preferredPrimary
+            val finalOps = maxOf(s.operationsCount, storageSuccess?.totalOperations ?: 0)
+            return CloudRecoveryOutcome.Success(
                 s.copy(
                     workersCount = mergedWorkers.size,
                     operationsCount = finalOps,
@@ -1495,24 +1715,33 @@ object SyncManager {
             )
         }
 
-        if (storageOutcome is com.example.backup.RestoreOutcome.Success) {
-            recordCloudLinkedPrimaryWorker(context, storageOutcome.activeWorker)
-            return@withLock CloudRecoveryOutcome.Success(
+        if (storageSuccess != null) {
+            val workers = storageSuccess.restoredWorkers
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+            val finalActive = finalizeCloudRecoveredWorkspace(
+                context = context,
+                session = session,
+                recoveredWorkers = workers,
+                preferredPrimary = storageSuccess.activeWorker
+            ) ?: storageSuccess.activeWorker
+            return CloudRecoveryOutcome.Success(
                 CloudRecoverySummary(
-                    workersCount = storageOutcome.restoredWorkers.size,
-                    operationsCount = storageOutcome.totalOperations,
-                    transactionsCount = storageOutcome.totalOperations,
+                    workersCount = workers.size,
+                    operationsCount = storageSuccess.totalOperations,
+                    transactionsCount = storageSuccess.totalOperations,
                     salaryHistoriesCount = 0,
                     leavesCount = 0,
                     pieceTypesCount = 0,
                     currenciesCount = 0,
-                    recoveredWorkers = storageOutcome.restoredWorkers,
-                    activeWorker = storageOutcome.activeWorker
+                    recoveredWorkers = workers,
+                    activeWorker = finalActive
                 )
             )
         }
 
-        return@withLock sqlOutcome
+        return sqlOutcome
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
@@ -1521,6 +1750,7 @@ object SyncManager {
             GoogleSignInHelper.clearCredentialState(context)
         }
         clearCloudLinkedPrimaryWorker(context)
+        com.example.backup.CloudBackupManager.resetStatusForAccountSwitch(context, null)
         val current = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         val updated = current.copy(
@@ -1530,6 +1760,17 @@ object SyncManager {
         )
         dao.upsertAccount(updated)
         return updated
+    }
+
+    internal suspend fun mergeCloudTablesAfterStorageRestore(
+        context: Context,
+        session: SupabaseSession
+    ): CloudRecoveryOutcome = syncMutex.withLock {
+        recoverCloudWorkersIntoLocalRoomWithOutcome(
+            context = context,
+            session = session,
+            allowEmptyFoundSuccess = false
+        )
     }
 
     private suspend fun verifyAndPersistAdminFlag(
@@ -1675,7 +1916,6 @@ object SyncManager {
         return when (err) {
             is TransportCallResult.HttpError -> {
                 val forbidden = err.code == 401 || err.code == 403 || err.message.contains("Forbidden", ignoreCase = true)
-                if (forbidden) clearLocalAdminFlag(context)
                 AdminActionResult.Error(friendlyAdminError(err.code, err.message), isForbidden = forbidden)
             }
             is TransportCallResult.NetworkError -> {
@@ -2655,7 +2895,11 @@ object SyncManager {
             canWrite = server.canWrite,
             serverTimeOffsetMs = offset,
             isAuthenticatedUser = current.isAuthenticatedUser || !session.isAnonymous,
-            isAdmin = !session.isAnonymous && server.isAdmin,
+            isAdmin = if (session.isAnonymous) {
+                false
+            } else {
+                server.isAdmin || (current.isAdmin && current.supabaseUserId == session.userId)
+            },
             lastSyncAt = server.serverNow,
             lastServerVerifiedAt = server.serverNow,
             lastElapsedRealtimeMs = elapsedNow,
@@ -2666,7 +2910,8 @@ object SyncManager {
             context = context,
             serverLastBackupAtMs = server.lastBackupAtMs,
             serverStatus = server.lastBackupStatus,
-            serverError = server.lastBackupError
+            serverError = server.lastBackupError,
+            ownerUserId = session.userId
         )
         if (updated.localUserId.isNotBlank()) {
             DeviceIdentityProvider.persistLocalUserId(context, updated.localUserId)
@@ -2782,6 +3027,13 @@ object SyncManager {
                 combined.contains("too_many_requests", ignoreCase = true) ||
                 combined.contains("rate limit", ignoreCase = true) ->
                 "تم تجاوز عدد المحاولات المسموح بها، يرجى الانتظار دقيقة ثم المحاولة مجدداً." to "AUTH-RATE-LIMIT"
+            combined.contains("INVALID_PHONE_FORMAT", ignoreCase = true) ->
+                "يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)." to "AUTH-PHONE-INVALID"
+            combined.contains("INVALID_EMAIL_FORMAT", ignoreCase = true) ||
+                combined.contains("email_address_invalid", ignoreCase = true) ->
+                "صيغة البريد الإلكتروني أو رقم الهاتف غير صالحة." to "AUTH-EMAIL-INVALID"
+            combined.contains("validation_failed", ignoreCase = true) ->
+                "تحقق من صحة البريد الإلكتروني أو رقم الهاتف وكلمة المرور." to "AUTH-VAL-FAILED"
             combined.contains("signup_disabled", ignoreCase = true) ->
                 "التسجيل الجديد مغلق حالياً على الخادم." to "AUTH-SIGNUP-DISABLED"
             combined.contains("42703", ignoreCase = true) ||
