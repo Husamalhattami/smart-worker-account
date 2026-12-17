@@ -117,6 +117,7 @@ private fun launchGoogleOAuthSheet(
     try {
         val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
         val uri = android.net.Uri.parse(authUrl)
+        val isNonActivity = context !is android.app.Activity
         val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
             val bundle = android.os.Bundle().apply {
                 putBinder("android.support.customtabs.extra.SESSION", null)
@@ -125,6 +126,9 @@ private fun launchGoogleOAuthSheet(
             putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
             putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF0F172A.toInt())
             putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+            if (isNonActivity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         val pm = context.packageManager
         val resolvedView = pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, uri), 0)
@@ -138,11 +142,14 @@ private fun launchGoogleOAuthSheet(
             customTabIntent.setPackage(customTabsPackage)
             context.startActivity(customTabIntent)
         } else {
-            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (isNonActivity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(browserIntent)
         }
     } catch (e: Exception) {
         viewModel.reportCloudAuthError(
-            "تعذر فتح صفحة الدخول الآمن عبر Google.",
+            "تعذر فتح صفحة الدخول الآمن عبر Google. تأكد من وجود متصفح مثبّت على الجهاز.",
             com.example.util.AppErrorFormatter.exceptionCode("OAUTH-BROWSER", e)
         )
     }

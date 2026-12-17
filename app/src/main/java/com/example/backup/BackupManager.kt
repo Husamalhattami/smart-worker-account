@@ -344,7 +344,11 @@ object BackupManager {
         }
     }
 
-    suspend fun exportCloudBackupJsonGzBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> {
+    suspend fun exportCloudBackupJsonGzBytes(
+        context: Context,
+        ownerUserId: String? = null,
+        ownerEmail: String? = null
+    ): Pair<BackupFileSummary?, ByteArray?> {
         if (!operationInProgress.compareAndSet(false, true)) {
             return null to null
         }
@@ -352,8 +356,13 @@ object BackupManager {
         val tempGz = File(context.cacheDir, "cloud_export_${System.currentTimeMillis()}.json.gz")
         return try {
             operationMutex.withLock {
-                val summary = buildFullBackupGzipJsonInternal(context, tempGz, fileName)
-                    ?: return@withLock null to null
+                val summary = buildFullBackupGzipJsonInternal(
+                    context = context,
+                    outputGzFile = tempGz,
+                    explicitDisplayName = fileName,
+                    ownerUserIdOverride = ownerUserId,
+                    ownerEmailOverride = ownerEmail
+                ) ?: return@withLock null to null
                 val bytes = tempGz.readBytes()
                 if (bytes.isEmpty()) null to null else summary to bytes
             }
@@ -368,6 +377,41 @@ object BackupManager {
 
     suspend fun exportCloudBackupZipBytes(context: Context): Pair<BackupFileSummary?, ByteArray?> =
         exportCloudBackupJsonGzBytes(context)
+
+    internal suspend fun resolveActiveCloudOwner(context: Context): Pair<String?, String?> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedSession = try {
+            com.example.sync.SupabaseClient.getSavedSession(context)?.takeIf { !it.isAnonymous }
+        } catch (_: Exception) {
+            null
+        }
+        val prefOwnerId = prefs.getString(com.example.sync.SyncManager.KEY_CLOUD_OWNER_USER_ID, null)
+            ?.trim()?.takeIf { it.isNotBlank() }
+        val prefOwnerEmail = prefs.getString(com.example.sync.SyncManager.KEY_CLOUD_OWNER_EMAIL, null)
+            ?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it.isNotBlank() && !com.example.sync.SupabaseClient.isSyntheticPhoneEmail(it) }
+        val fallbackSyncAcc = if (savedSession == null &&
+            prefOwnerId == null &&
+            context.getDatabasePath("core_sync_database").exists()
+        ) {
+            try {
+                com.example.sync.SyncManager.getAccountDirect(context)?.takeIf { it.isAuthenticatedUser }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val ownerId = savedSession?.userId?.trim()?.takeIf { it.isNotBlank() }
+            ?: prefOwnerId
+            ?: fallbackSyncAcc?.supabaseUserId?.trim()?.takeIf { it.isNotBlank() }
+        val ownerEmail = savedSession?.email?.trim()?.lowercase(Locale.US)
+            ?.takeIf { it.isNotBlank() && !com.example.sync.SupabaseClient.isSyntheticPhoneEmail(it) }
+            ?: prefOwnerEmail
+            ?: fallbackSyncAcc?.email?.trim()?.lowercase(Locale.US)
+                ?.takeIf { it.isNotBlank() && !com.example.sync.SupabaseClient.isSyntheticPhoneEmail(it) }
+        return ownerId to ownerEmail
+    }
 
     fun inspectBackupFromBytes(
         context: Context,
@@ -1280,7 +1324,9 @@ object BackupManager {
         inspected: InspectedBackup,
         selectedWorkers: Set<String>? = null,
         fallbackActiveUser: String? = null,
-        mergeWithExisting: Boolean = true
+        mergeWithExisting: Boolean = true,
+        expectedOwnerUserId: String? = null,
+        expectedOwnerEmail: String? = null
     ): RestoreOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
             Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected: concurrent restore/backup already running")
@@ -1299,6 +1345,64 @@ object BackupManager {
 
         return try {
             operationMutex.withLock {
+                val (activeOwnerId, activeOwnerEmail) = resolveActiveCloudOwner(context)
+                val requiredOwnerId = expectedOwnerUserId?.trim()?.takeIf { it.isNotBlank() } ?: activeOwnerId
+                val requiredOwnerEmail = expectedOwnerEmail?.trim()?.lowercase(Locale.US)
+                    ?.takeIf { it.isNotBlank() && !com.example.sync.SupabaseClient.isSyntheticPhoneEmail(it) }
+                    ?: activeOwnerEmail
+
+                if (requiredOwnerId != null) {
+                    if (inspected !is InspectedBackup.MultiWorkerGzipJsonBackup) {
+                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected non-owned backup format for authenticated user $requiredOwnerId")
+                        return@withLock RestoreOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "تم رفض استعادة هذه النسخة لعدم احتوائها على هوية مالك موثوقة مطابقة لحسابك الحالي.",
+                                "RESTORE-OWNER-MISSING"
+                            )
+                        )
+                    }
+                    val payloadOwner = inspected.payload.ownerUserId?.trim()
+                    if (payloadOwner.isNullOrBlank()) {
+                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected backup missing ownerUserId for user $requiredOwnerId")
+                        return@withLock RestoreOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "تم رفض استعادة هذه النسخة لعدم احتوائها على هوية مالك موثوقة مطابقة لحسابك الحالي.",
+                                "RESTORE-OWNER-MISSING"
+                            )
+                        )
+                    }
+                    if (!payloadOwner.equals(requiredOwnerId, ignoreCase = true)) {
+                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected foreign backup owner=$payloadOwner for currentUser=$requiredOwnerId")
+                        return@withLock RestoreOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "تم رفض استعادة هذه النسخة لأنها تعود لحساب مستخدم آخر ولا تطابق حسابك الحالي.",
+                                "RESTORE-OWNER-MISMATCH"
+                            )
+                        )
+                    }
+                    val payloadEmail = inspected.payload.ownerEmail?.trim()?.lowercase(Locale.US)
+                        ?.takeIf { it.isNotBlank() && !com.example.sync.SupabaseClient.isSyntheticPhoneEmail(it) }
+                    if (requiredOwnerEmail != null && payloadEmail != null && payloadEmail != requiredOwnerEmail) {
+                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected ownerEmail mismatch ($payloadEmail != $requiredOwnerEmail)")
+                        return@withLock RestoreOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "تم رفض استعادة هذه النسخة لأن البريد الإلكتروني للمالك لا يطابق حسابك الحالي.",
+                                "RESTORE-OWNER-MISMATCH"
+                            )
+                        )
+                    }
+                } else if (inspected is InspectedBackup.MultiWorkerGzipJsonBackup &&
+                    !inspected.payload.ownerUserId.isNullOrBlank()
+                ) {
+                    Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected cloud-owned backup (${inspected.payload.ownerUserId}) while no authenticated owner is active")
+                    return@withLock RestoreOutcome.Error(
+                        AppErrorFormatter.withCode(
+                            "هذه النسخة مرتبطة بحساب سحابي. يرجى تسجيل الدخول بنفس الحساب أولاً للتحقق من هوية المالك قبل الاستعادة.",
+                            "RESTORE-OWNER-AUTH-REQUIRED"
+                        )
+                    )
+                }
+
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val prevRegisteredUsers = prefs.getStringSet("registered_users", emptySet())?.toSet() ?: emptySet()
                 val prevActiveUser = prefs.getString("active_user", null)

@@ -47,9 +47,10 @@ class MainActivity : FragmentActivity() {
 
     private fun handleOAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
+        val path = data.path.orEmpty()
         val isOAuthCallback = data.scheme.equals("smartworker", ignoreCase = true) &&
             data.host.equals("auth", ignoreCase = true) &&
-            data.path?.startsWith("/callback") == true
+            (path.isBlank() || path.startsWith("/callback"))
         if (isOAuthCallback) {
             intent.data = null
             viewModel.completeGoogleSignIn(data)
