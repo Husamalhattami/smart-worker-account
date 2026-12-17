@@ -74,7 +74,7 @@ internal fun AdminUserManageModal(
     }
     var maxWorkersText by remember(user.id) { mutableStateOf(user.maxWorkers.coerceAtLeast(1).toString()) }
     var daysFromNowText by remember(user.id) {
-        val remDays = user.accessUntilMs?.let { ((it - System.currentTimeMillis()) / oneDayMs).coerceAtLeast(0L) } ?: 30L
+        val remDays = user.accessUntilMs?.let { ((it - System.currentTimeMillis()) / oneDayMs).coerceAtLeast(0L) } ?: 15L
         mutableStateOf(remDays.toString())
     }
     var opsLimitText by remember(user.id) { mutableStateOf(user.trialOperationsLimit?.toString().orEmpty()) }
@@ -136,6 +136,70 @@ internal fun AdminUserManageModal(
                     }
                 }
 
+                // Trial, License & Linked Devices Info Box
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LocalAppColors.current.bg,
+                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_user_license_details_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "تفاصيل التجربة والترخيص والأجهزة (${user.devices.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = EarnedBlue
+                        )
+                        Text(
+                            text = "بدء التجربة: ${user.trialStartedAtMs?.let { dateFmt.format(Date(it)) } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        Text(
+                            text = "نهاية التجربة: ${user.trialEndsAtMs?.let { dateFmt.format(Date(it)) } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        Text(
+                            text = "الصلاحية الحالية حتى: ${user.accessUntilMs?.let { dateFmt.format(Date(it)) } ?: "—"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = "آخر مزامنة: ${user.lastSyncAtMs?.let { dateFmt.format(Date(it)) } ?: "—"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textMuted
+                        )
+                        if (user.devices.isNotEmpty()) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                color = LocalAppColors.current.border.copy(alpha = 0.4f)
+                            )
+                            user.devices.forEach { dev ->
+                                val model = dev.deviceModel.ifBlank { "جهاز غير مسمى" }
+                                val os = dev.osVersion.ifBlank { "—" }
+                                val seen = dev.lastSeenAtMs?.let { dateFmt.format(Date(it)) } ?: "—"
+                                Text(
+                                    text = "📱 $model • Android $os • ${dev.deviceId.take(12)} • آخر ظهور: $seen",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textSub
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "📱 لا توجد أجهزة مرتبطة مسجلة بعد",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textMuted
+                            )
+                        }
+                    }
+                }
+
                 // Quick manual activation buttons (Monthly / Yearly / Plans)
                 Text(
                     text = "تفعيل اشتراك يدوي سريع",
@@ -184,6 +248,56 @@ internal fun AdminUserManageModal(
                             .testTag("admin_activate_yearly_button")
                     ) {
                         Text("تفعيل سنوي (365 يوم)", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val baseMs = maxOf(System.currentTimeMillis(), user.accessUntilMs ?: 0L)
+                            val opsLimit = opsLimitText.trim().takeIf { it.isNotBlank() }?.toIntOrNull()
+                            val grace = graceDaysText.trim().toIntOrNull() ?: user.graceDays
+                            onUpdateUserAccess(
+                                user.id,
+                                AccountStatus.ACTIVE,
+                                baseMs + 15L * oneDayMs,
+                                opsLimit,
+                                grace,
+                                adminNote.trim(),
+                                reason.trim().ifBlank { "تمديد الترخيص 15 يوماً إضافية" }
+                            )
+                        },
+                        enabled = !isBusy && isOnline,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_extend_15_days_button")
+                    ) {
+                        Text("تمديد +15 يوم", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateUserAccess(
+                                user.id,
+                                AccountStatus.EXPIRED,
+                                System.currentTimeMillis() - 1000L,
+                                0,
+                                0,
+                                adminNote.trim(),
+                                reason.trim().ifBlank { "إلغاء الترخيص فوراً من لوحة الإدارة" }
+                            )
+                        },
+                        enabled = !isBusy && isOnline,
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_revoke_license_button")
+                    ) {
+                        Text("إلغاء الترخيص فوراً", color = CrimsonRed, fontWeight = FontWeight.Bold)
                     }
                 }
 

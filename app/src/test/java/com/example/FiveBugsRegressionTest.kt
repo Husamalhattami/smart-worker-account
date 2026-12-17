@@ -88,6 +88,8 @@ class FiveBugsRegressionTest {
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("supabase_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("app_security_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        com.example.sync.LicenseSecurityManager.clearForTests(context)
+        com.example.data.SalaryRepository.setWriteAccessCheckerForTests(null)
         CloudBackupManager.resetStatusForTests(context)
         SyncManager.resetTestHooks()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
@@ -101,6 +103,8 @@ class FiveBugsRegressionTest {
             WorkManager.getInstance(context).cancelAllWork()
         } catch (_: Exception) {
         }
+        com.example.data.SalaryRepository.setWriteAccessCheckerForTests(null)
+        com.example.sync.LicenseSecurityManager.clearForTests(context)
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -179,10 +183,13 @@ class FiveBugsRegressionTest {
         SyncManager.setTestHooks(testTransport = FakeSupabaseTransport(), isOnline = { false }, wallClock = { nowMs })
         val vm = SalaryViewModel(context.applicationContext as Application).also { createdViewModels.add(it) }
         val initDeadline = System.currentTimeMillis() + 5_000L
-        while (System.currentTimeMillis() < initDeadline && vm.settings.value?.employeeName != workerName) {
+        while (System.currentTimeMillis() < initDeadline &&
+            (vm.settings.value?.employeeName != workerName || (vm.settings.value?.openingBalance ?: -1.0) != 0.0)
+        ) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(20)
         }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         val initialNet = vm.metrics.value.netBalance
         val initialOpening = vm.settings.value?.openingBalance ?: -1.0
 
@@ -300,12 +307,12 @@ class FiveBugsRegressionTest {
     @Test
     fun phoneNumberNormalizationHandlesArabicNumeralsAndRejectsInvalidInputs() {
         val (norm1, phone1) = SupabaseClient.normalizeAuthEmail("\u200F٠٥٥١٢٣٤٥٦٧")
-        assertEquals("user_0551234567@smartworker.local", norm1)
+        assertEquals("user_0551234567@phone.smartworker.app", norm1)
         assertEquals("0551234567", phone1)
         assertTrue(SupabaseClient.isValidAuthContact("٠٥٥١٢٣٤٥٦٧"))
 
         val (norm2, phone2) = SupabaseClient.normalizeAuthEmail("+٩٦٧ ٧٧٠ ٣١٥ ١٧٣")
-        assertEquals("user_plus967770315173@smartworker.local", norm2)
+        assertEquals("user_967770315173@phone.smartworker.app", norm2)
         assertEquals("+967770315173", phone2)
         assertTrue(SupabaseClient.isValidAuthContact("+٩٦٧٧٧٠٣١٥١٧٣"))
 

@@ -110,6 +110,44 @@ data class AppColors(
 
 val LocalAppColors = staticCompositionLocalOf { AppColors() }
 
+private fun launchGoogleOAuthSheet(
+    context: Context,
+    viewModel: SalaryViewModel
+) {
+    try {
+        val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
+        val uri = android.net.Uri.parse(authUrl)
+        val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            val bundle = android.os.Bundle().apply {
+                putBinder("android.support.customtabs.extra.SESSION", null)
+            }
+            putExtras(bundle)
+            putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
+            putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF0F172A.toInt())
+            putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+        }
+        val pm = context.packageManager
+        val resolvedView = pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, uri), 0)
+        val customTabsPackage = resolvedView
+            .mapNotNull { it.activityInfo?.packageName }
+            .firstOrNull { pkg ->
+                val serviceIntent = Intent("android.support.customtabs.action.CustomTabsService").setPackage(pkg)
+                pm.resolveService(serviceIntent, 0) != null
+            }
+        if (!customTabsPackage.isNullOrBlank()) {
+            customTabIntent.setPackage(customTabsPackage)
+            context.startActivity(customTabIntent)
+        } else {
+            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }
+    } catch (e: Exception) {
+        viewModel.reportCloudAuthError(
+            "تعذر فتح صفحة الدخول الآمن عبر Google.",
+            com.example.util.AppErrorFormatter.exceptionCode("OAUTH-BROWSER", e)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SalaryApp(viewModel: SalaryViewModel) {
@@ -649,13 +687,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "🔒 انتهت صلاحية التجربة / الاشتراك — وضع القراءة فقط",
+                                    text = "🔒 وضع القراءة فقط — الاشتراك مطلوب",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = CrimsonRed
                                 )
                                 Text(
-                                    text = "بياناتك محفوظة بأمان، لكن إضافة العمليات وتعديلها وحذفها متوقفة حتى تفعيل الاشتراك.",
+                                    text = com.example.sync.SyncManager.TRIAL_EXPIRED_MESSAGE,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.text
                                 )
@@ -801,13 +839,24 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         ) {
                             if (activeLeave.endDate == null) {
                                 Button(
-                                    onClick = { viewModel.endOngoingLeave(activeLeave.id, System.currentTimeMillis()) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    onClick = {
+                                        if (!canWriteOperations) {
+                                            viewModel.openSubscriptionPaywall()
+                                        } else {
+                                            viewModel.endOngoingLeave(activeLeave.id, System.currentTimeMillis())
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1.2f)
                                 ) {
-                                    Text("إنهاء الإجازة والعودة ◀️", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = if (canWriteOperations) "إنهاء الإجازة والعودة ◀️" else "مغلق — اشترك للتعديل 🔒",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
                                 }
                             }
                             OutlinedButton(
@@ -862,12 +911,23 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             )
                         }
                         Button(
-                            onClick = { viewModel.toggleWorkPause(false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            onClick = {
+                                if (!canWriteOperations) {
+                                    viewModel.openSubscriptionPaywall()
+                                } else {
+                                    viewModel.toggleWorkPause(false)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("استئناف ◀️", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = if (canWriteOperations) "استئناف ◀️" else "اشترك للتعديل 🔒",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
@@ -892,7 +952,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 speechInput = speechInputText,
                 isPieceMode = settingsState?.workMode == "PIECE",
                 onRecordClick = {
-                    if (hasRecordPermission) {
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else if (hasRecordPermission) {
                         if (isRecordingVoice) {
                             viewModel.stopVoiceRecordingForCommand()
                         } else {
@@ -1112,6 +1174,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         LeaveManagementDialog(
             leaves = leavesState,
             currency = (settingsState ?: SalarySettings()).currency,
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showLeaveManagementDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onDismiss = { showLeaveManagementDialog = false },
             onAddLeave = { startDate, endDate, reason ->
                 viewModel.addLeavePeriod(startDate, endDate, reason)
@@ -1139,6 +1206,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             archivedWorkers = archivedWorkers,
             cloudLinkedWorker = cloudLinkedWorkerName,
             isIndividualSwitchLocked = isIndividualCloudSwitchLocked,
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showWorkerAccountsDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onArchiveWorker = { name -> viewModel.archiveWorker(name) },
             onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
             onUpgradeEnterprise = {
@@ -1303,14 +1375,22 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 Button(
                     onClick = {
                         showSettleConfirmDialog = false
-                        AdMobManager.showInterstitial(activity) {
-                            viewModel.settleAndLockAccount(cutOffDateMs)
+                        if (!canWriteOperations) {
+                            viewModel.openSubscriptionPaywall()
+                        } else {
+                            AdMobManager.showInterstitial(activity) {
+                                viewModel.settleAndLockAccount(cutOffDateMs)
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("تأكيد التصفية والإقفال 🔒", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canWriteOperations) "تأكيد التصفية والإقفال 🔒" else "اشترك لتأكيد التصفية 🔒",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
@@ -1487,6 +1567,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             currentSettings = settingsState ?: SalarySettings(),
             currencies = currenciesState,
             hasActiveFinancialTransactions = hasActiveFinancialTransactions,
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showUserSettingsDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onAddCustomCurrency = { name, symbol, flag ->
                 viewModel.addCustomCurrency(name, symbol, flag)
             },
@@ -1539,6 +1624,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         SalaryHistoryDialog(
             salaryHistories = salaryHistoriesState,
             currency = settingsState?.currency ?: "ريال",
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showSalaryHistoryDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onAddHistory = { monthlySalary, effectiveStartDate, note ->
                 viewModel.addSalaryHistory(monthlySalary, effectiveStartDate, note)
             },
@@ -1605,6 +1695,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         PieceTypesDialog(
             pieceTypes = pieceTypesState,
             currency = (settingsState ?: SalarySettings()).currency,
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showPieceTypesDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
             onDismiss = { showPieceTypesDialog = false },
             onAddPieceType = { name, unitPrice ->
                 viewModel.addPieceType(name, unitPrice)
@@ -1742,20 +1837,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
             },
             onGoogleSignIn = {
-                viewModel.signInWithGoogleNative(activity ?: context)
+                viewModel.signInWithGoogleNative(activity ?: context) {
+                    launchGoogleOAuthSheet(activity ?: context, viewModel)
+                }
             },
             showGoogleBrowserFallback = offerGoogleBrowserFallback,
             onGoogleBrowserSignIn = {
-                try {
-                    val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl()
-                    val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl))
-                    context.startActivity(browserIntent)
-                } catch (e: Exception) {
-                    viewModel.reportCloudAuthError(
-                        "تعذر فتح المتصفح لإتمام الدخول عبر صفحة Google.",
-                        AppErrorFormatter.exceptionCode("OAUTH-BROWSER", e)
-                    )
-                }
+                launchGoogleOAuthSheet(activity ?: context, viewModel)
             },
             onDismiss = { showCloudAuthDialog = false }
         )
@@ -4433,6 +4521,8 @@ fun UserSettingsDialog(
     currentSettings: SalarySettings,
     currencies: List<CurrencyItem> = emptyList(),
     hasActiveFinancialTransactions: Boolean = false,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
     onAddCustomCurrency: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteCurrency: ((CurrencyItem) -> Unit)? = null,
     onOpenSalaryHistory: (() -> Unit)? = null,
@@ -4508,6 +4598,23 @@ fun UserSettingsDialog(
                 )
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                if (!canWriteOperations) {
+                    Surface(
+                        color = CrimsonRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🔒 وضع القراءة فقط: لا يمكن تعديل البيانات المالية أو الإعدادات إلا بعد تفعيل الاشتراك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
 
                 // Work Mode Selection
                 Text(
@@ -5065,6 +5172,10 @@ fun UserSettingsDialog(
 
                     Button(
                         onClick = {
+                            if (!canWriteOperations) {
+                                onRequireSubscription()
+                                return@Button
+                            }
                             val parseLocalizedDouble: (String) -> Double? = { raw ->
                                 com.example.sync.SupabaseClient.normalizeDigitsAndStripBidi(raw)
                                     .replace(',', '.')
@@ -5109,12 +5220,17 @@ fun UserSettingsDialog(
                                 confirmCurrencyChange
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("save_user_settings_button")
                     ) {
-                        Text("حفظ البيانات", color = Color.White)
+                        Text(
+                            text = if (canWriteOperations) "حفظ البيانات" else "اشترك للحفظ 🔒",
+                            color = Color.White
+                        )
                     }
                 }
             }
@@ -5144,8 +5260,24 @@ fun UserSettingsDialog(
             currencies = currencies,
             selectedCurrency = currencyInput,
             onSelectCurrency = { selected -> currencyInput = selected },
-            onAddCustomCurrency = onAddCustomCurrency,
-            onDeleteCurrency = onDeleteCurrency,
+            onAddCustomCurrency = { name, sym, flag ->
+                if (!canWriteOperations) {
+                    showCurrencyPicker = false
+                    onRequireSubscription()
+                } else {
+                    onAddCustomCurrency(name, sym, flag)
+                }
+            },
+            onDeleteCurrency = onDeleteCurrency?.let { del ->
+                { item ->
+                    if (!canWriteOperations) {
+                        showCurrencyPicker = false
+                        onRequireSubscription()
+                    } else {
+                        del(item)
+                    }
+                }
+            },
             onDismiss = { showCurrencyPicker = false }
         )
     }
@@ -6088,6 +6220,8 @@ fun WorkerAccountsDialog(
     archivedWorkers: Set<String> = emptySet(),
     cloudLinkedWorker: String? = null,
     isIndividualSwitchLocked: Boolean = false,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
     onUpgradeEnterprise: () -> Unit = {}
@@ -6095,8 +6229,8 @@ fun WorkerAccountsDialog(
     val context = LocalContext.current
     val activeWorkersList = registeredUsers.filterNot { w -> archivedWorkers.any { it.equals(w, ignoreCase = true) } }
     val archivedWorkersList = registeredUsers.filter { w -> archivedWorkers.any { it.equals(w, ignoreCase = true) } }
-    val canAddMoreWorkers = activeWorkersList.size < maxAllowedWorkers
-    var showCreateForm by remember { mutableStateOf(registeredUsers.isEmpty()) }
+    val canAddMoreWorkers = canWriteOperations && activeWorkersList.size < maxAllowedWorkers
+    var showCreateForm by remember { mutableStateOf(canWriteOperations && registeredUsers.isEmpty()) }
     var userToDelete by remember { mutableStateOf<String?>(null) }
 
     var nameInput by remember { mutableStateOf("") }
@@ -6172,12 +6306,20 @@ fun WorkerAccountsDialog(
                     onClick = {
                         val name = userToDelete!!
                         userToDelete = null
-                        onDeleteUser(name)
-                        Toast.makeText(context, "تم حذف حساب $name", Toast.LENGTH_SHORT).show()
+                        if (!canWriteOperations) {
+                            onRequireSubscription()
+                        } else {
+                            onDeleteUser(name)
+                            Toast.makeText(context, "تم حذف حساب $name", Toast.LENGTH_SHORT).show()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed)
                 ) {
-                    Text("نعم، حذف الحساب", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canWriteOperations) "نعم، حذف الحساب" else "اشترك للحذف 🔒",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
@@ -6536,12 +6678,16 @@ fun WorkerAccountsDialog(
                                         }
 
                                         if (activeWorkersList.size > 1 && !isLockedForSwitch) {
-                                            IconButton(onClick = { onArchiveWorker(user) }) {
+                                            IconButton(onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else onArchiveWorker(user)
+                                            }) {
                                                 Icon(imageVector = Icons.Default.Archive, contentDescription = "أرشفة العامل", tint = AmberOrange)
                                             }
                                         }
 
-                                        IconButton(onClick = { userToDelete = user }) {
+                                        IconButton(onClick = {
+                                            if (!canWriteOperations) onRequireSubscription() else userToDelete = user
+                                        }) {
                                             Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
                                         }
                                     }
@@ -6577,10 +6723,14 @@ fun WorkerAccountsDialog(
                                             modifier = Modifier.weight(1f)
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = { onUnarchiveWorker(archivedUser) }) {
+                                            TextButton(onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
+                                            }) {
                                                 Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
                                             }
-                                            IconButton(onClick = { userToDelete = archivedUser }) {
+                                            IconButton(onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
+                                            }) {
                                                 Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
                                             }
                                         }
@@ -6683,6 +6833,27 @@ fun WorkerAccountsDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (showCreateForm) "إخفاء نموذج الإضافة" else "عمل / إضافة حساب عامل جديد",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else if (!canWriteOperations) {
+                    Button(
+                        onClick = onRequireSubscription,
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("readonly_add_worker_subscribe_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "وضع القراءة فقط • اشترك لإضافة أو حذف عمال",
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -6968,6 +7139,10 @@ fun WorkerAccountsDialog(
 
                             Button(
                                 onClick = {
+                                    if (!canWriteOperations) {
+                                        onRequireSubscription()
+                                        return@Button
+                                    }
                                     if (nameInput.isBlank()) {
                                         Toast.makeText(context, "الرجاء إدخال اسم العامل", Toast.LENGTH_SHORT).show()
                                         return@Button
@@ -9175,6 +9350,8 @@ fun DeveloperInfoDialog(
 fun SalaryHistoryDialog(
     salaryHistories: List<SalaryHistory>,
     currency: String,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
     onAddHistory: (monthlySalary: Double, effectiveStartDate: Long, note: String) -> Unit,
     onDeleteHistory: (id: Int) -> Unit,
     onDismiss: () -> Unit
@@ -9218,6 +9395,23 @@ fun SalaryHistoryDialog(
                 )
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                if (!canWriteOperations) {
+                    Surface(
+                        color = CrimsonRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🔒 وضع القراءة فقط: يمكنك استعراض سجل الرواتب، أما الإضافة والحذف فيتطلبان تفعيل الاشتراك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
 
                 // Input section for new rate
                 Column(
@@ -9281,6 +9475,10 @@ fun SalaryHistoryDialog(
 
                     Button(
                         onClick = {
+                            if (!canWriteOperations) {
+                                onRequireSubscription()
+                                return@Button
+                            }
                             val sal = monthlySalaryInput.toDoubleOrNull()
                             if (sal != null && sal > 0) {
                                 onAddHistory(sal, selectedDateMs, noteInput)
@@ -9289,10 +9487,16 @@ fun SalaryHistoryDialog(
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
+                        ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("➕ حفظ وتطبيق الراتب", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            text = if (canWriteOperations) "➕ حفظ وتطبيق الراتب" else "اشترك للإضافة 🔒",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
                     }
                 }
 
@@ -9335,7 +9539,9 @@ fun SalaryHistoryDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     if (salaryHistories.size > 1) {
-                                        IconButton(onClick = { onDeleteHistory(hist.id) }) {
+                                        IconButton(onClick = {
+                                            if (!canWriteOperations) onRequireSubscription() else onDeleteHistory(hist.id)
+                                        }) {
                                             Text("🗑️")
                                         }
                                     }
@@ -9397,6 +9603,8 @@ fun SalaryHistoryDialog(
 fun LeaveManagementDialog(
     leaves: List<LeaveRecord>,
     currency: String,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
     onAddLeave: (startDate: Long, endDate: Long?, reason: String) -> Unit,
     onEndOngoingLeave: (leaveId: Int, endDate: Long) -> Unit,
     onDeleteLeave: (leaveId: Int) -> Unit,
@@ -9431,7 +9639,7 @@ fun LeaveManagementDialog(
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
     var leaveToDeleteId by remember { mutableStateOf<Int?>(null) }
-    var activeTab by remember { mutableStateOf(0) } // 0 = Add new leave, 1 = History
+    var activeTab by remember { mutableStateOf(if (canWriteOperations) 0 else 1) } // 0 = Add new leave, 1 = History
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -9708,6 +9916,10 @@ fun LeaveManagementDialog(
                         // Save Button
                         Button(
                             onClick = {
+                                if (!canWriteOperations) {
+                                    onRequireSubscription()
+                                    return@Button
+                                }
                                 if (!isOngoing && endDateMs < startDateMs) {
                                     Toast.makeText(context, "تاريخ الانتهاء يجب أن يكون بعد تاريخ البدء", Toast.LENGTH_SHORT).show()
                                     return@Button
@@ -9719,12 +9931,14 @@ fun LeaveManagementDialog(
                                 )
                                 activeTab = 1
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "حفظ وتسجيل الإجازة 💾",
+                                text = if (canWriteOperations) "حفظ وتسجيل الإجازة 💾" else "اشترك لإضافة إجازة 🔒",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodyMedium
@@ -9807,7 +10021,9 @@ fun LeaveManagementDialog(
                                             }
 
                                             IconButton(
-                                                onClick = { leaveToDeleteId = leave.id },
+                                                onClick = {
+                                                    if (!canWriteOperations) onRequireSubscription() else leaveToDeleteId = leave.id
+                                                },
                                                 modifier = Modifier.size(28.dp)
                                             ) {
                                                 Icon(
@@ -9842,10 +10058,16 @@ fun LeaveManagementDialog(
                                         if (isCurrentlyOpen) {
                                             Button(
                                                 onClick = {
-                                                    onEndOngoingLeave(leave.id, System.currentTimeMillis())
-                                                    Toast.makeText(context, "تم إنهاء الإجازة واعتماد تاريخ اليوم كآخر يوم", Toast.LENGTH_SHORT).show()
+                                                    if (!canWriteOperations) {
+                                                        onRequireSubscription()
+                                                    } else {
+                                                        onEndOngoingLeave(leave.id, System.currentTimeMillis())
+                                                        Toast.makeText(context, "تم إنهاء الإجازة واعتماد تاريخ اليوم كآخر يوم", Toast.LENGTH_SHORT).show()
+                                                    }
                                                 },
-                                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
+                                                ),
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier.fillMaxWidth(),
                                                 contentPadding = PaddingValues(vertical = 6.dp)
@@ -9853,7 +10075,7 @@ fun LeaveManagementDialog(
                                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = "إنهاء الإجازة والعودة للعمل اليوم ◀️",
+                                                    text = if (canWriteOperations) "إنهاء الإجازة والعودة للعمل اليوم ◀️" else "اشترك لتعديل الإجازة 🔒",
                                                     color = Color.White,
                                                     fontWeight = FontWeight.Bold,
                                                     style = MaterialTheme.typography.bodySmall
@@ -9954,6 +10176,8 @@ fun LeaveManagementDialog(
 fun PieceTypesDialog(
     pieceTypes: List<PieceType>,
     currency: String,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
     onDismiss: () -> Unit,
     onAddPieceType: (name: String, unitPrice: Double) -> Unit,
     onUpdatePieceType: (PieceType) -> Unit,
@@ -9997,6 +10221,11 @@ fun PieceTypesDialog(
             confirmButton = {
                 Button(
                     onClick = {
+                        if (!canWriteOperations) {
+                            editingPiece = null
+                            onRequireSubscription()
+                            return@Button
+                        }
                         val parsed = editPrice.toDoubleOrNull() ?: 0.0
                         if (editName.isNotBlank() && parsed > 0.0) {
                             onUpdatePieceType(target.copy(name = editName.trim(), unitPrice = parsed))
@@ -10053,6 +10282,23 @@ fun PieceTypesDialog(
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
 
+                if (!canWriteOperations) {
+                    Surface(
+                        color = CrimsonRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🔒 وضع القراءة فقط: يمكنك استعراض أصناف القطع، أما الإضافة والتعديل والحذف فتتطلب الاشتراك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 Text(
                     text = "إضافة قطعة جديدة للنظام:",
                     style = MaterialTheme.typography.titleSmall,
@@ -10085,6 +10331,10 @@ fun PieceTypesDialog(
 
                 Button(
                     onClick = {
+                        if (!canWriteOperations) {
+                            onRequireSubscription()
+                            return@Button
+                        }
                         val priceVal = newPrice.toDoubleOrNull() ?: 0.0
                         if (newName.isBlank() || priceVal <= 0.0) {
                             Toast.makeText(context, "أدخل اسم القطعة وسعرها بشكل صحيح", Toast.LENGTH_SHORT).show()
@@ -10094,13 +10344,19 @@ fun PieceTypesDialog(
                             newPrice = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
+                    Icon(if (canWriteOperations) Icons.Default.Add else Icons.Default.Lock, contentDescription = null, tint = Color.White)
                     Spacer(Modifier.width(6.dp))
-                    Text("إضافة الصنف للقائمة", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (canWriteOperations) "إضافة الصنف للقائمة" else "اشترك لإضافة أصناف 🔒",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
@@ -10138,16 +10394,22 @@ fun PieceTypesDialog(
                                 ) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         IconButton(
-                                            onClick = { onDeletePieceType(piece.id) },
+                                            onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else onDeletePieceType(piece.id)
+                                            },
                                             modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Default.Delete, contentDescription = "حذف الصنف", tint = CrimsonRed)
                                         }
                                         IconButton(
                                             onClick = {
-                                                editingPiece = piece
-                                                editName = piece.name
-                                                editPrice = if (piece.unitPrice % 1.0 == 0.0) piece.unitPrice.toInt().toString() else piece.unitPrice.toString()
+                                                if (!canWriteOperations) {
+                                                    onRequireSubscription()
+                                                } else {
+                                                    editingPiece = piece
+                                                    editName = piece.name
+                                                    editPrice = if (piece.unitPrice % 1.0 == 0.0) piece.unitPrice.toInt().toString() else piece.unitPrice.toString()
+                                                }
                                             },
                                             modifier = Modifier.size(48.dp)
                                         ) {

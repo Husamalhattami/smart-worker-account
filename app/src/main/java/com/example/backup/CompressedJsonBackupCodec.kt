@@ -51,7 +51,9 @@ data class GzipJsonBackupPayload(
     val defaultAccountName: String? = null,
     val registeredUsers: List<String>,
     val archivedWorkers: List<String> = emptyList(),
-    val workers: List<GzipJsonWorkerPayload>
+    val workers: List<GzipJsonWorkerPayload>,
+    val ownerUserId: String? = null,
+    val ownerEmail: String? = null
 )
 
 object CompressedJsonBackupCodec {
@@ -100,6 +102,8 @@ object CompressedJsonBackupCodec {
             put("defaultAccountName", payload.defaultAccountName ?: "")
             put("registeredUsers", JSONArray(payload.registeredUsers))
             put("archivedWorkers", JSONArray(payload.archivedWorkers))
+            payload.ownerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
+            payload.ownerEmail?.trim()?.takeIf { it.isNotBlank() }?.let { put("ownerEmail", it) }
 
             val workersArr = JSONArray()
             payload.workers.forEach { w ->
@@ -285,7 +289,7 @@ object CompressedJsonBackupCodec {
                 autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                 isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
                 isWorkPaused = sObj.optBoolean("isWorkPaused", false),
-                themeMode = sObj.optString("themeMode", "DARK").ifBlank { "DARK" },
+                themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
                 appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
                 workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" },
                 updatedAt = sObj.optLong("updatedAt", root.optLong("createdAtMs", System.currentTimeMillis())),
@@ -435,7 +439,9 @@ object CompressedJsonBackupCodec {
             defaultAccountName = root.optString("defaultAccountName", "").trim().takeIf { it.isNotBlank() },
             registeredUsers = resolvedRegUsers,
             archivedWorkers = archivedWorkers,
-            workers = workers
+            workers = workers,
+            ownerUserId = root.optString("ownerUserId", "").trim().takeIf { it.isNotBlank() },
+            ownerEmail = root.optString("ownerEmail", "").trim().takeIf { it.isNotBlank() }
         )
     }
 

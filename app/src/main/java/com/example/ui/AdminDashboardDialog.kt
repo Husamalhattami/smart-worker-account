@@ -480,12 +480,17 @@ fun AdminDashboardDialog(
                                 isOnline = isOnline,
                                 onManageUser = { editingUser = it },
                                 onQuickStatusChange = { user, targetStatus, reason ->
+                                    val targetAccessMs = if (targetStatus == AccountStatus.EXPIRED) {
+                                        System.currentTimeMillis() - 1000L
+                                    } else {
+                                        user.accessUntilMs ?: (System.currentTimeMillis() + 15L * 86_400_000L)
+                                    }
                                     onUpdateUserAccess(
                                         user.id,
                                         targetStatus,
-                                        user.accessUntilMs ?: (System.currentTimeMillis() + 30L * 86_400_000L),
-                                        user.trialOperationsLimit,
-                                        user.graceDays,
+                                        targetAccessMs,
+                                        if (targetStatus == AccountStatus.EXPIRED) 0 else user.trialOperationsLimit,
+                                        if (targetStatus == AccountStatus.EXPIRED) 0 else user.graceDays,
                                         user.adminNote,
                                         reason
                                     ) {}
@@ -1005,6 +1010,31 @@ private fun AdminUsersTab(
                                 )
                             }
 
+                            if (user.trialStartedAtMs != null || user.trialEndsAtMs != null) {
+                                val tStart = user.trialStartedAtMs?.let { dayFmt.format(Date(it)) } ?: "—"
+                                val tEnd = user.trialEndsAtMs?.let { dayFmt.format(Date(it)) } ?: "—"
+                                Text(
+                                    text = "التجربة: من $tStart إلى $tEnd",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textMuted
+                                )
+                            }
+
+                            if (user.devices.isNotEmpty()) {
+                                val deviceSummary = user.devices.take(2).joinToString(" | ") { d ->
+                                    val model = d.deviceModel.ifBlank { d.deviceId.take(10) }
+                                    val os = d.osVersion.takeIf { it.isNotBlank() }?.let { " (Android $it)" }.orEmpty()
+                                    "$model$os"
+                                }
+                                Text(
+                                    text = "📱 $deviceSummary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalAppColors.current.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
                             val isEnt = user.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)
                             val tierLabel = if (isEnt) "مؤسسة (${user.maxWorkers} عمال)" else "فردي (عامل واحد)"
                             Row(
@@ -1181,6 +1211,19 @@ private fun AdminUsersTab(
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Text("حظر", color = CrimsonRed)
+                                        }
+                                    }
+                                }
+                                if (user.accountStatus != AccountStatus.EXPIRED) {
+                                    item {
+                                        OutlinedButton(
+                                            onClick = { onQuickStatusChange(user, AccountStatus.EXPIRED, "إلغاء الترخيص من الإدارة") },
+                                            enabled = !isBusy && isOnline,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_quick_revoke_${user.id}")
+                                        ) {
+                                            Text("إلغاء الترخيص", color = CrimsonRed)
                                         }
                                     }
                                 }
@@ -1469,6 +1512,11 @@ private fun AdminTrialConfigTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("نظام الفترة المجانية", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+        Text(
+            text = "المدة الافتراضية القياسية للمستخدمين الجدد هي 15 يوماً ويمكنك تعديلها هنا في أي وقت.",
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalAppColors.current.textMuted
+        )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 "BOTH_FIRST_EXPIRES" to "الأيام + العمليات (أيهما ينتهي أولاً)",

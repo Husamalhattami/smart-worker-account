@@ -6,6 +6,7 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.AppDatabase
+import com.example.data.SalaryRepository
 import com.example.data.Transaction
 import com.example.sync.*
 import kotlinx.coroutines.test.runTest
@@ -34,6 +35,8 @@ class SubscriptionAccessControlTest {
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("supabase_auth_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+        LicenseSecurityManager.clearForTests(context)
+        SalaryRepository.setWriteAccessCheckerForTests(null)
         SyncManager.resetTestHooks()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().build())
         WorkManager.getInstance(context).cancelAllWork()
@@ -42,6 +45,8 @@ class SubscriptionAccessControlTest {
     @After
     fun tearDown() {
         WorkManager.getInstance(context).cancelAllWork()
+        SalaryRepository.setWriteAccessCheckerForTests(null)
+        LicenseSecurityManager.clearForTests(context)
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -64,13 +69,13 @@ class SubscriptionAccessControlTest {
         assertEquals(AccountStatus.TRIAL, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 31 -> inside 3-day grace period
-        fakeWallMs += 31L * oneDayMs
-        fakeElapsedMs += 31L * oneDayMs
+        // Day 16 -> inside 3-day grace period after 15-day trial
+        fakeWallMs += 16L * oneDayMs
+        fakeElapsedMs += 16L * oneDayMs
         assertEquals(AccountStatus.GRACE_PERIOD, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 35 -> expired completely
+        // Day 20 -> expired completely
         fakeWallMs += 4L * oneDayMs
         fakeElapsedMs += 4L * oneDayMs
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
@@ -85,13 +90,13 @@ class SubscriptionAccessControlTest {
 
         val account = SyncManager.ensureInitializedOffline(context)
 
-        // Advance past trial + grace period
-        fakeWallMs += 35L * oneDayMs
-        fakeElapsedMs += 35L * oneDayMs
+        // Advance past 15-day trial + grace period
+        fakeWallMs += 20L * oneDayMs
+        fakeElapsedMs += 20L * oneDayMs
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
 
-        // User rewinds phone clock backward by 30 days offline!
-        fakeWallMs -= 30L * oneDayMs
+        // User rewinds phone clock backward by 15 days offline!
+        fakeWallMs -= 15L * oneDayMs
         // elapsedRealtime did not move backward -> monotonic guard catches tampering
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertFalse(SyncManager.canPerformWriteOperation(context, account))
@@ -111,8 +116,8 @@ class SubscriptionAccessControlTest {
             deviceId = "d-1",
             accountStatus = AccountStatus.TRIAL,
             trialStartedAt = now,
-            trialEndsAt = now + 30L * oneDayMs,
-            accessUntil = now + 30L * oneDayMs,
+            trialEndsAt = now + 15L * oneDayMs,
+            accessUntil = now + 15L * oneDayMs,
             trialOperationsLimit = 3,
             trialOperationsUsed = 0,
             graceDays = 0,
@@ -388,7 +393,8 @@ class SubscriptionAccessControlTest {
         assertEquals(AccountStatus.TRIAL, SyncManager.evaluateEffectiveLocalAccess(context, initAccount))
         SyncManager.updateProfileIdentity(context, "علي الوصابي", "777000111")
         SyncManager.enqueueTransaction(context, "علي الوصابي", Transaction(type = "SPENDING", amount = 2000.0))
-        assertTrue(SyncManager.canPerformWriteOperation(context, initAccount))
+        val activeAfterOp = SyncManager.getAccountDirect(context)!!
+        assertTrue(SyncManager.canPerformWriteOperation(context, activeAfterOp))
 
         // 3-4. Trial expires -> write blocked while data stays intact
         fakeWallMs += 35L * oneDayMs

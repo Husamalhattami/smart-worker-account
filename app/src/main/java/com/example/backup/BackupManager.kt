@@ -462,6 +462,11 @@ object BackupManager {
 
             if (workerPayloads.isEmpty()) return null
 
+            val syncAcc = try {
+                com.example.sync.SyncManager.getAccountDirect(context)
+            } catch (_: Exception) {
+                null
+            }
             val createdAtMs = System.currentTimeMillis()
             val payload = GzipJsonBackupPayload(
                 createdAtMs = createdAtMs,
@@ -470,7 +475,9 @@ object BackupManager {
                 defaultAccountName = prefs.getString("default_account_name", null)?.trim()?.takeIf { it.isNotBlank() },
                 registeredUsers = workerPayloads.map { it.workerName },
                 archivedWorkers = archivedList,
-                workers = workerPayloads
+                workers = workerPayloads,
+                ownerUserId = syncAcc?.supabaseUserId?.trim()?.takeIf { it.isNotBlank() },
+                ownerEmail = syncAcc?.email?.trim()?.takeIf { it.isNotBlank() }
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->
@@ -1770,7 +1777,7 @@ object BackupManager {
                                 autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                                 isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
                                 isWorkPaused = sObj.optBoolean("isWorkPaused", false),
-                                themeMode = sObj.optString("themeMode", "DARK").ifBlank { "DARK" },
+                                themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
                                 appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
                                 workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" }
                             )

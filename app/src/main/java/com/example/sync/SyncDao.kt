@@ -74,6 +74,9 @@ interface SyncDao {
     @Query("DELETE FROM sync_queue WHERE status = 'SYNCED' AND syncedAt IS NOT NULL AND syncedAt < :olderThanMs")
     suspend fun pruneOldSyncedItems(olderThanMs: Long)
 
+    @Query("DELETE FROM sync_queue")
+    suspend fun clearAllSyncQueue()
+
     // --- Cached Subscription Plans & Payments ---
     @Query("SELECT * FROM cached_subscription_plans ORDER BY price ASC")
     fun observePlans(): Flow<List<CachedPlanEntity>>

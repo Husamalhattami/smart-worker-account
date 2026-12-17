@@ -1,8 +1,20 @@
 package com.example.data
 
+import android.content.Context
 import android.util.Log
+import com.example.sync.SyncDatabase
+import com.example.sync.SyncManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
+
+class WriteAccessBlockedException(
+    message: String = SyncManager.TRIAL_EXPIRED_MESSAGE
+) : IllegalStateException(message)
 
 class SalaryRepository(
     private val salaryDao: SalaryDao,
@@ -12,7 +24,28 @@ class SalaryRepository(
     private val leaveDao: LeaveDao,
     private val pieceTypeDao: PieceTypeDao
 ) {
+    private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
+        object Key : CoroutineContext.Key<SystemWriteElement>
+    }
+
     companion object {
+        private val appContextRef = AtomicReference<Context?>(null)
+        private val writeAccessCheckerRef = AtomicReference<(suspend () -> String?)?>(null)
+
+        fun bindAppContext(context: Context) {
+            appContextRef.compareAndSet(null, context.applicationContext)
+        }
+
+        internal fun setWriteAccessCheckerForTests(checker: (suspend () -> String?)?) {
+            writeAccessCheckerRef.set(checker)
+        }
+
+        suspend fun <T> withSystemWriteAccess(block: suspend () -> T): T {
+            return withContext(SystemWriteElement) {
+                block()
+            }
+        }
+
         val DEFAULT_CURRENCIES: List<CurrencyItem> = listOf(
             CurrencyItem("YER", "ريال يمني", "ر.ي", "🇾🇪"),
             CurrencyItem("SAR", "ريال سعودي", "ر.س", "🇸🇦"),
@@ -31,6 +64,24 @@ class SalaryRepository(
             CurrencyItem("EUR", "يورو", "€", "🇪🇺")
         )
     }
+
+    private suspend fun checkWriteAllowed() {
+        if (coroutineContext[SystemWriteElement.Key] != null) return
+        val customChecker = writeAccessCheckerRef.get()
+        if (customChecker != null) {
+            val blockedMsg = customChecker()
+            if (blockedMsg != null) {
+                throw WriteAccessBlockedException(blockedMsg)
+            }
+            return
+        }
+        val ctx = appContextRef.get() ?: return
+        val acc = SyncDatabase.getInstance(ctx).syncDao().getAccountDirect() ?: return
+        if (!SyncManager.canPerformWriteOperation(ctx, acc)) {
+            throw WriteAccessBlockedException(SyncManager.TRIAL_EXPIRED_MESSAGE)
+        }
+    }
+
     val salarySettings: Flow<SalarySettings?> = salaryDao.getSalarySettings()
         .catch { e ->
             Log.e("SalaryRepository", "Error reading salary settings", e)
@@ -77,10 +128,12 @@ class SalaryRepository(
     }
 
     suspend fun insertPieceType(pieceType: PieceType) {
+        checkWriteAllowed()
         pieceTypeDao.insertPieceType(pieceType)
     }
 
     suspend fun updatePieceType(pieceType: PieceType) {
+        checkWriteAllowed()
         pieceTypeDao.updatePieceType(pieceType)
     }
 
@@ -88,10 +141,12 @@ class SalaryRepository(
         pieceTypeDao.getPieceTypeByIdDirect(id)
 
     suspend fun deletePieceTypeById(id: Int) {
+        checkWriteAllowed()
         pieceTypeDao.softDeletePieceTypeById(id)
     }
 
     suspend fun deleteAllPieceTypes() {
+        checkWriteAllowed()
         pieceTypeDao.deleteAllPieceTypes()
     }
 
@@ -105,10 +160,12 @@ class SalaryRepository(
     }
 
     suspend fun insertLeave(leave: LeaveRecord) {
+        checkWriteAllowed()
         leaveDao.insertLeave(leave)
     }
 
     suspend fun updateLeave(leave: LeaveRecord) {
+        checkWriteAllowed()
         leaveDao.updateLeave(leave)
     }
 
@@ -116,10 +173,12 @@ class SalaryRepository(
         leaveDao.getLeaveByIdDirect(id)
 
     suspend fun deleteLeaveById(id: Int) {
+        checkWriteAllowed()
         leaveDao.softDeleteLeaveById(id)
     }
 
     suspend fun deleteAllLeaves() {
+        checkWriteAllowed()
         leaveDao.deleteAllLeaves()
     }
 
@@ -127,6 +186,7 @@ class SalaryRepository(
         salaryHistoryDao.getAllSalaryHistoriesDirect()
 
     suspend fun insertSalaryHistory(history: SalaryHistory) {
+        checkWriteAllowed()
         salaryHistoryDao.insertSalaryHistory(history)
     }
 
@@ -134,10 +194,12 @@ class SalaryRepository(
         salaryHistoryDao.getSalaryHistoryByIdDirect(id)
 
     suspend fun deleteSalaryHistoryById(id: Int) {
+        checkWriteAllowed()
         salaryHistoryDao.softDeleteSalaryHistoryById(id)
     }
 
     suspend fun deleteAllSalaryHistories() {
+        checkWriteAllowed()
         salaryHistoryDao.deleteAllSalaryHistories()
     }
 
@@ -156,10 +218,12 @@ class SalaryRepository(
     }
 
     suspend fun insertCurrency(currency: CurrencyItem) {
+        checkWriteAllowed()
         currencyDao.insertCurrency(currency)
     }
 
     suspend fun deleteCurrency(currency: CurrencyItem) {
+        checkWriteAllowed()
         currencyDao.deleteCurrency(currency)
     }
 
@@ -172,22 +236,27 @@ class SalaryRepository(
     }
 
     suspend fun insertOrUpdateSalarySettings(settings: SalarySettings) {
+        checkWriteAllowed()
         salaryDao.insertOrUpdateSalarySettings(settings)
     }
 
     suspend fun insertTransaction(transaction: Transaction) {
+        checkWriteAllowed()
         transactionDao.insertTransaction(transaction)
     }
 
     suspend fun deleteTransaction(transaction: Transaction) {
+        checkWriteAllowed()
         transactionDao.softDeleteTransactionById(transaction.id)
     }
 
     suspend fun deleteTransactionById(id: Int) {
+        checkWriteAllowed()
         transactionDao.softDeleteTransactionById(id)
     }
 
     suspend fun deleteAllTransactions() {
+        checkWriteAllowed()
         transactionDao.deleteAllTransactions()
     }
 }

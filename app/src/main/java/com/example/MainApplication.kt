@@ -15,6 +15,7 @@ class MainApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.data.SalaryRepository.bindAppContext(this)
         Log.d("MainApplication", "========================================")
         Log.d("MainApplication", "🚀 Initializing Application, AdMob SDK & Offline Sync...")
         Log.d("MainApplication", "========================================")

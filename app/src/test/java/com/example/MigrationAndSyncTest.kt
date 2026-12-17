@@ -9,6 +9,7 @@ import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.example.data.AppDatabase
+import com.example.data.SalaryRepository
 import com.example.data.Transaction
 import com.example.sync.*
 import kotlinx.coroutines.test.runTest
@@ -33,6 +34,8 @@ class MigrationAndSyncTest {
         context.deleteDatabase("core_sync_database")
         context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+        LicenseSecurityManager.clearForTests(context)
+        SalaryRepository.setWriteAccessCheckerForTests(null)
         SyncManager.resetTestHooks()
         val config = Configuration.Builder().build()
         WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
@@ -40,6 +43,8 @@ class MigrationAndSyncTest {
 
     @After
     fun tearDown() {
+        SalaryRepository.setWriteAccessCheckerForTests(null)
+        LicenseSecurityManager.clearForTests(context)
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -133,7 +138,7 @@ class MigrationAndSyncTest {
         assertTrue(account.localUserId.isNotBlank())
         assertTrue(account.deviceId.isNotBlank())
         assertEquals(AccountStatus.TRIAL, account.accountStatus)
-        assertEquals(30L, SyncManager.remainingTrialOrAccessDays(context, account))
+        assertEquals(15L, SyncManager.remainingTrialOrAccessDays(context, account))
 
         // Enqueue operations offline
         SyncManager.enqueueTransaction(context, "عامل_1", Transaction(type = "SPENDING", amount = 2500.0))

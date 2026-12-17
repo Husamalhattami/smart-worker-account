@@ -270,12 +270,18 @@ object CloudBackupManager {
         mergeWithExisting: Boolean = true
     ): RestoreOutcome {
         val transport = SyncManager.currentTransport()
+        val ownerPrefix = "${session.userId}/"
         val candidatePath = when (val listRes = transport.listCloudBackupObjects(context, session, session.userId)) {
             is TransportCallResult.Success -> {
-                listRes.data.firstOrNull { it.endsWith("latest_backup.json.gz", ignoreCase = true) }
-                    ?: listRes.data.firstOrNull { it.endsWith("latest_backup.gz", ignoreCase = true) }
-                    ?: listRes.data.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
-                    ?: listRes.data.firstOrNull()
+                val ownedObjects = listRes.data.filter { path ->
+                    path.startsWith(ownerPrefix) || !path.contains('/')
+                }.map { path ->
+                    if (path.startsWith(ownerPrefix)) path else "$ownerPrefix$path"
+                }
+                ownedObjects.firstOrNull { it.endsWith("latest_backup.json.gz", ignoreCase = true) }
+                    ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.gz", ignoreCase = true) }
+                    ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
+                    ?: ownedObjects.firstOrNull()
                     ?: "${session.userId}/latest_backup.json.gz"
             }
             else -> "${session.userId}/latest_backup.json.gz"
@@ -338,6 +344,19 @@ object CloudBackupManager {
                     "CLOUDBKP-CORRUPT"
                 )
             )
+        }
+
+        if (inspected is InspectedBackup.MultiWorkerGzipJsonBackup) {
+            val payloadOwner = inspected.payload.ownerUserId?.trim()
+            if (!payloadOwner.isNullOrBlank() && payloadOwner != session.userId) {
+                BackupManager.cleanupInspectedBackup(inspected)
+                return RestoreOutcome.Error(
+                    AppErrorFormatter.withCode(
+                        "تم رفض النسخة الاحتياطية السحابية لأنها تعود لحساب آخر ولا تطابق هذا الحساب.",
+                        "CLOUDBKP-OWNER-MISMATCH"
+                    )
+                )
+            }
         }
 
         return BackupManager.executeRestore(

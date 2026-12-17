@@ -98,7 +98,7 @@ data class ServerAccountStatus(
 
 data class AdminTrialConfigDto(
     val trialMode: String = "BOTH_FIRST_EXPIRES",
-    val defaultTrialDays: Int = 30,
+    val defaultTrialDays: Int = 15,
     val defaultOperationsLimit: Int = 150,
     val startTrigger: String = "REGISTRATION",
     val defaultGraceDays: Int = 3,
@@ -353,6 +353,12 @@ interface SupabaseTransport {
         expiresInSeconds: Long = 3600L
     ): TransportCallResult<ResolvedOAuthSession> = TransportCallResult.NotConfigured
 
+    suspend fun exchangeOAuthCodeForSession(
+        context: Context,
+        authCode: String,
+        codeVerifier: String
+    ): TransportCallResult<ResolvedOAuthSession> = TransportCallResult.NotConfigured
+
     suspend fun signInWithGoogleIdToken(
         context: Context,
         idToken: String,
@@ -570,7 +576,10 @@ object SupabaseClient : SupabaseTransport {
     private const val KEY_USER_EMAIL = "user_email"
     private const val KEY_EXPIRES_AT = "expires_at"
     private const val KEY_IS_ANON = "is_anonymous"
+    private const val KEY_OAUTH_PKCE_VERIFIER = "oauth_pkce_verifier"
     private const val PLACEHOLDER_KEY = "YOUR_SUPABASE_PUBLISHABLE_KEY"
+    const val PHONE_ALIAS_DOMAIN = "@phone.smartworker.app"
+    private const val LEGACY_PHONE_ALIAS_DOMAIN = "@smartworker.local"
     const val DEFAULT_OAUTH_REDIRECT_URI = "smartworker://auth/callback"
     const val ANONYMOUS_SIGNIN_DISABLED_CODE = "ANONYMOUS_PROVIDER_DISABLED"
 
@@ -603,7 +612,42 @@ object SupabaseClient : SupabaseTransport {
     fun buildGoogleOAuthAuthorizeUrl(redirectUri: String = DEFAULT_OAUTH_REDIRECT_URI): String {
         val base = baseUrl()
         val encodedRedirect = android.net.Uri.encode(redirectUri)
-        return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect"
+        return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect&prompt=select_account"
+    }
+
+    fun buildGoogleOAuthAuthorizeUrl(
+        context: Context,
+        redirectUri: String = DEFAULT_OAUTH_REDIRECT_URI
+    ): String {
+        val verifierBytes = ByteArray(48)
+        java.security.SecureRandom().nextBytes(verifierBytes)
+        val codeVerifier = android.util.Base64.encodeToString(
+            verifierBytes,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(codeVerifier.toByteArray(Charsets.US_ASCII))
+        val codeChallenge = android.util.Base64.encodeToString(
+            digest,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+        val encVerifier = SecurePrefsHelper.encryptSecret(codeVerifier)
+        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
+            .commit()
+        val base = baseUrl()
+        val encodedRedirect = android.net.Uri.encode(redirectUri)
+        return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect" +
+            "&code_challenge=$codeChallenge&code_challenge_method=s256&prompt=select_account"
+    }
+
+    internal fun consumePkceCodeVerifier(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_OAUTH_PKCE_VERIFIER, null)?.trim().orEmpty()
+        prefs.edit().remove(KEY_OAUTH_PKCE_VERIFIER).apply()
+        if (raw.isBlank()) return ""
+        return SecurePrefsHelper.decryptSecret(raw).trim()
     }
 
     override fun isConfigured(): Boolean {
@@ -701,13 +745,20 @@ object SupabaseClient : SupabaseTransport {
         return sb.toString().trim()
     }
 
+    fun isSyntheticPhoneEmail(email: String?): Boolean {
+        val lower = email.orEmpty().trim().lowercase()
+        return lower.endsWith(PHONE_ALIAS_DOMAIN) || lower.endsWith(LEGACY_PHONE_ALIAS_DOMAIN)
+    }
+
     fun isValidAuthContact(emailOrPhone: String): Boolean {
         val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
         return if (cleaned.contains("@")) {
             val compactEmail = cleaned.replace(" ", "")
             Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(compactEmail)
         } else {
-            cleaned.replace(Regex("[^0-9]"), "").length >= 7
+            val hasLetters = cleaned.any { it.isLetter() }
+            val digitsCount = cleaned.replace(Regex("[^0-9]"), "").length
+            !hasLetters && digitsCount in 7..15
         }
     }
 
@@ -719,14 +770,45 @@ object SupabaseClient : SupabaseTransport {
             val rawDigits = cleaned.replace(Regex("[^0-9+]"), "")
             val hasLeadingPlus = rawDigits.startsWith("+")
             val asciiDigits = rawDigits.replace("+", "")
-            val canonicalPhone = if (hasLeadingPlus && asciiDigits.isNotBlank()) "+$asciiDigits" else asciiDigits
-            val safeDigits = canonicalPhone.replace("+", "plus")
             if (asciiDigits.isBlank()) {
-                "" to cleaned
-            } else {
-                "user_${safeDigits}@smartworker.local" to canonicalPhone
+                return "" to cleaned
             }
+            val withoutDoubleZero = if (!hasLeadingPlus && asciiDigits.startsWith("00") && asciiDigits.length >= 9) {
+                asciiDigits.drop(2)
+            } else {
+                asciiDigits
+            }
+            val canonicalPhone = when {
+                withoutDoubleZero.length == 9 && withoutDoubleZero.startsWith("7") -> "+967$withoutDoubleZero"
+                withoutDoubleZero.length == 10 && withoutDoubleZero.startsWith("07") -> "+967${withoutDoubleZero.drop(1)}"
+                withoutDoubleZero.length == 12 && withoutDoubleZero.startsWith("9677") -> "+$withoutDoubleZero"
+                hasLeadingPlus || (!hasLeadingPlus && asciiDigits.startsWith("00") && asciiDigits.length >= 9) -> "+$withoutDoubleZero"
+                else -> asciiDigits
+            }
+            val safeDigits = canonicalPhone.replace("+", "")
+            "user_${safeDigits}$PHONE_ALIAS_DOMAIN" to canonicalPhone
         }
+    }
+
+    internal fun buildLegacyPhoneSignInAliases(emailOrPhone: String, primaryEmail: String): List<String> {
+        val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
+        if (cleaned.contains("@")) return emptyList()
+        val rawDigits = cleaned.replace(Regex("[^0-9+]"), "")
+        val hasLeadingPlus = rawDigits.startsWith("+")
+        val asciiDigits = rawDigits.replace("+", "")
+        if (asciiDigits.isBlank()) return emptyList()
+        val (_, canonicalPhone) = normalizeAuthEmail(emailOrPhone)
+        val canonicalDigits = canonicalPhone.removePrefix("+")
+        val rawWithPlusTag = if (hasLeadingPlus) "plus$asciiDigits" else asciiDigits
+        val candidates = linkedSetOf(
+            "user_${asciiDigits}$PHONE_ALIAS_DOMAIN",
+            "user_${rawWithPlusTag}$LEGACY_PHONE_ALIAS_DOMAIN",
+            "user_${asciiDigits}$LEGACY_PHONE_ALIAS_DOMAIN",
+            "user_${canonicalDigits}$LEGACY_PHONE_ALIAS_DOMAIN",
+            "user_plus${canonicalDigits}$LEGACY_PHONE_ALIAS_DOMAIN"
+        )
+        candidates.remove(primaryEmail.lowercase())
+        return candidates.toList()
     }
 
     override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> {
@@ -929,8 +1011,13 @@ object SupabaseClient : SupabaseTransport {
 
         return try {
             val existing = getSavedSession(context)
-            // If currently on an anonymous trial session, upgrade it cleanly via PUT /auth/v1/user so all local->cloud links persist
-            if (existing != null && existing.isAnonymous) {
+            val appPrefs = context.applicationContext.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+            val recordedOwnerId = appPrefs.getString(SyncManager.KEY_CLOUD_OWNER_USER_ID, null)?.trim()
+            val canUpgradeExistingAnon = existing != null &&
+                existing.isAnonymous &&
+                (recordedOwnerId.isNullOrBlank() || recordedOwnerId == existing.userId)
+            // Only upgrade an active anonymous trial session belonging to the current fresh device owner.
+            if (canUpgradeExistingAnon) {
                 val upgradePayload = JSONObject()
                     .put("email", resolvedEmail)
                     .put("password", password)
@@ -1022,10 +1109,29 @@ object SupabaseClient : SupabaseTransport {
             )
         }
         val (resolvedEmail, _) = normalizeAuthEmail(emailOrPhone)
-        Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneAlias=${resolvedEmail.endsWith("@smartworker.local")}")
+        val isPhoneAlias = isSyntheticPhoneEmail(resolvedEmail)
+        Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneAlias=$isPhoneAlias")
+        val primary = executePasswordGrantSignIn(context, resolvedEmail, password)
+        if (primary is TransportCallResult.HttpError && isPhoneAlias && primary.code == 400) {
+            for (legacyAlias in buildLegacyPhoneSignInAliases(emailOrPhone, resolvedEmail)) {
+                val retry = executePasswordGrantSignIn(context, legacyAlias, password)
+                if (retry is TransportCallResult.Success) {
+                    Log.i(TAG_AUTH, "signInWithCredentials matched legacy phone alias cleanly")
+                    return retry
+                }
+            }
+        }
+        return primary
+    }
+
+    private fun executePasswordGrantSignIn(
+        context: Context,
+        loginEmail: String,
+        password: String
+    ): TransportCallResult<SupabaseSession> {
         return try {
             val payload = JSONObject()
-                .put("email", resolvedEmail)
+                .put("email", loginEmail)
                 .put("password", password)
                 .toString()
                 .toRequestBody(jsonMediaType)
@@ -1115,6 +1221,62 @@ object SupabaseClient : SupabaseTransport {
             }
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "resolveOAuthSessionFromTokens NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun exchangeOAuthCodeForSession(
+        context: Context,
+        authCode: String,
+        codeVerifier: String
+    ): TransportCallResult<ResolvedOAuthSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanCode = authCode.trim()
+        val cleanVerifier = codeVerifier.trim()
+        if (cleanCode.isBlank() || cleanVerifier.isBlank()) {
+            return TransportCallResult.HttpError(400, "رمز التفويض أو محقق PKCE غير موجود", false)
+        }
+        return try {
+            Log.d(TAG_AUTH, "exchangeOAuthCodeForSession start (pkce)")
+            val bodyJson = JSONObject()
+                .put("auth_code", cleanCode)
+                .put("code_verifier", cleanVerifier)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/token?grant_type=pkce")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "exchangeOAuthCodeForSession HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(
+                        resp.code,
+                        text.ifBlank { "HTTP ${resp.code}" },
+                        resp.code >= 500 || resp.code == 429
+                    )
+                }
+                val session = parseAuthSession(text, defaultAnon = false)
+                if (session == null) {
+                    Log.e(TAG_AUTH, "exchangeOAuthCodeForSession parseAuthSession returned null")
+                    return TransportCallResult.HttpError(401, "تعذر إنشاء جلسة Google بعد تبادل الرمز", false)
+                }
+                saveSession(context, session)
+                val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                val meta = obj.optJSONObject("user")?.optJSONObject("user_metadata")
+                val claims = decodeJwtClaims(session.accessToken)
+                val claimMeta = claims?.optJSONObject("user_metadata")
+                val displayName = meta?.optString("full_name", "")?.trim()
+                    ?.ifBlank { meta.optString("name", "").trim() }
+                    ?.ifBlank { meta.optString("display_name", "").trim() }
+                    ?.ifBlank { claimMeta?.optString("full_name", "")?.trim().orEmpty() }
+                    .orEmpty()
+                Log.d(TAG_AUTH, "exchangeOAuthCodeForSession succeeded: userId=${session.userId}")
+                TransportCallResult.Success(ResolvedOAuthSession(session = session, displayName = displayName))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "exchangeOAuthCodeForSession NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -1817,7 +1979,7 @@ object SupabaseClient : SupabaseTransport {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
-            defaultTrialDays = tcObj.optInt("default_trial_days", 30),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 15),
             defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
             startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
             defaultGraceDays = tcObj.optInt("default_grace_days", 3),

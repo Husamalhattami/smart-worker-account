@@ -569,7 +569,14 @@ abstract class AppDatabase : RoomDatabase() {
                                             }
                                         }
                                     }
-                                    if (copyFileAtomic(defaultDb, targetDb, verifySqliteHeader = true)) {
+                                    val defaultPreview = readWorkerPreviewFromSqlite(defaultDb)
+                                    val defaultOpsCount = defaultPreview.transactionsCount +
+                                        defaultPreview.salaryHistoriesCount +
+                                        defaultPreview.leavesCount +
+                                        defaultPreview.pieceTypesCount
+                                    val hasMeaningfulDefaultData = defaultOpsCount > 0 ||
+                                        (!defaultPreview.employeeName.isNullOrBlank() && !defaultPreview.employeeName.equals("حساب_افتراضي", ignoreCase = true))
+                                    if (hasMeaningfulDefaultData && copyFileAtomic(defaultDb, targetDb, verifySqliteHeader = true)) {
                                         val defaultWal = java.io.File(defaultDb.path + "-wal")
                                         if (defaultWal.exists() && defaultWal.length() > 0L) {
                                             copyFileAtomic(defaultWal, java.io.File(targetDb.path + "-wal"), verifySqliteHeader = false)

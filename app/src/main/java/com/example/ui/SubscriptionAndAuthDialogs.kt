@@ -445,8 +445,8 @@ fun SubscriptionPaywallDialog(
         )
         else -> Triple(
             CrimsonRed,
-            "انتهت الفترة المجانية / الاشتراك",
-            "بياناتك وتقاريرك محفوظة بالكامل ولن تُحذف. اختر باقة وأرسل إيصال التحويل للمتابعة."
+            "انتهت الفترة التجريبية المجانية / الاشتراك",
+            SyncManager.TRIAL_EXPIRED_MESSAGE
         )
     }
 

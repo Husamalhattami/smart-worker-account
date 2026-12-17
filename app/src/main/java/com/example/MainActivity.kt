@@ -21,13 +21,13 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         setContent {
             val settingsState by viewModel.settings.collectAsState()
-            val themeMode = settingsState?.themeMode ?: "DARK"
+            val themeMode = settingsState?.themeMode ?: "SYSTEM"
             val systemInDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
                 "LIGHT" -> false
                 "DARK" -> true
                 "SYSTEM" -> systemInDark
-                else -> true
+                else -> systemInDark
             }
             MyApplicationTheme(darkTheme = isDark) {
                 SalaryApp(viewModel)

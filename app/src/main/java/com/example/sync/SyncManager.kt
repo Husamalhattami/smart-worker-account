@@ -78,10 +78,12 @@ object SyncManager {
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
-    const val DEFAULT_TRIAL_DAYS = 30L
+    const val DEFAULT_TRIAL_DAYS = 15L
     const val DEFAULT_TRIAL_OPS_LIMIT = 150
     const val DEFAULT_GRACE_DAYS = 3
     const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
+    const val TRIAL_EXPIRED_MESSAGE =
+        "انتهت الفترة التجريبية المجانية.\nللاستمرار في استخدام جميع وظائف التطبيق، يرجى الاشتراك وتفعيل حسابك."
     const val DEFAULT_TRANSFER_INSTRUCTIONS =
         "التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن."
     private const val ONE_DAY_MS = 86_400_000L
@@ -161,10 +163,20 @@ object SyncManager {
 
     suspend fun getAccountDirect(context: Context): LocalAccountEntity? = db(context).syncDao().getAccountDirect()
 
+    private suspend fun upsertSealedAccount(
+        context: Context,
+        dao: SyncDao,
+        account: LocalAccountEntity
+    ) {
+        dao.upsertAccount(account)
+        LicenseSecurityManager.sealLicense(context, account)
+    }
+
     /**
      * Computes a tamper-resistant timestamp:
-     * Combines last verified server time + monotonic elapsed delta, preventing users from
-     * bypassing expiration by rewinding the Android system clock offline.
+     * Combines last verified server time, Keystore HMAC-sealed monotonic wall/elapsed floor,
+     * and standard monotonic elapsed delta, preventing users from bypassing expiration
+     * by rewinding the Android system clock offline.
      */
     fun currentVerifiedUtcMs(context: Context, account: LocalAccountEntity?): Long {
         val rawWallNow = wallClockProvider()
@@ -172,6 +184,8 @@ object SyncManager {
         val prefs = context.applicationContext.getSharedPreferences(PREF_TIME_GUARD, Context.MODE_PRIVATE)
         val savedWall = prefs.getLong(KEY_LAST_MONOTONIC_WALL_MS, 0L)
         val savedElapsed = prefs.getLong(KEY_LAST_MONOTONIC_ELAPSED_MS, 0L)
+        val guardDeviceId = account?.deviceId?.takeIf { it.isNotBlank() }
+            ?: DeviceIdentityProvider.getOrCreateDeviceId(context)
 
         var bestNow = rawWallNow
         if (savedWall > 0L && elapsedNow >= savedElapsed) {
@@ -179,6 +193,15 @@ object SyncManager {
             if (monotonicAdvanced > bestNow) {
                 bestNow = monotonicAdvanced
             }
+        }
+        val (sealedWall, _) = LicenseSecurityManager.recordMonotonicClockAnchor(
+            context = context,
+            deviceId = guardDeviceId,
+            wallMs = bestNow,
+            elapsedMs = elapsedNow
+        )
+        if (sealedWall > bestNow) {
+            bestNow = sealedWall
         }
         if (account != null) {
             val serverAnchor = account.lastServerVerifiedAt
@@ -196,8 +219,31 @@ object SyncManager {
                 .putLong(KEY_LAST_MONOTONIC_WALL_MS, bestNow)
                 .putLong(KEY_LAST_MONOTONIC_ELAPSED_MS, elapsedNow)
                 .apply()
+            LicenseSecurityManager.recordMonotonicClockAnchor(
+                context = context,
+                deviceId = guardDeviceId,
+                wallMs = bestNow,
+                elapsedMs = elapsedNow
+            )
         }
         return bestNow
+    }
+
+    fun getAccountSecurityReport(context: Context, account: LocalAccountEntity?): AppIntegrityReport {
+        val guardDeviceId = account?.deviceId?.takeIf { it.isNotBlank() }
+            ?: DeviceIdentityProvider.getOrCreateDeviceId(context)
+        val clockRewind = LicenseSecurityManager.isClockRewindDetected(
+            context = context,
+            deviceId = guardDeviceId,
+            rawWallNow = wallClockProvider(),
+            elapsedNow = elapsedRealtimeProvider()
+        )
+        val tampered = LicenseSecurityManager.isLicenseTampered(context, account)
+        return AppIntegrityHelper.evaluate(
+            context = context,
+            isClockRewindDetected = clockRewind,
+            isLicenseTampered = tampered
+        )
     }
 
     suspend fun ensureInitializedOffline(context: Context): LocalAccountEntity = initMutex.withLock {
@@ -227,7 +273,7 @@ object SyncManager {
                 appVersion = meta.appVersion,
                 createdAt = now
             )
-            dao.upsertAccount(created)
+            upsertSealedAccount(context, dao, created)
             dao.insertInstallEvent(
                 LocalInstallEventEntity(
                     installId = UUID.randomUUID().toString(),
@@ -256,7 +302,7 @@ object SyncManager {
                     )
                 )
                 val updated = existing.copy(appVersion = meta.appVersion)
-                dao.upsertAccount(updated)
+                upsertSealedAccount(context, dao, updated)
                 updated
             } else {
                 existing
@@ -267,6 +313,44 @@ object SyncManager {
             backfillExistingWorkersToQueue(context, dao, account)
         }
         account
+    }
+
+    private suspend fun isDefaultSqliteDbUntouchedOrEmpty(context: Context): Boolean {
+        val defaultDbFile = context.getDatabasePath(AppDatabase.getDatabaseNameForUser(null))
+        if (!defaultDbFile.exists()) return true
+        return try {
+            val workerDb = AppDatabase.getDatabaseForUser(context, null)
+            val hasTx = workerDb.transactionDao().getAllTransactionsIncludingDeletedDirect().any { !it.isDeleted }
+            val hasLeave = workerDb.leaveDao().getAllLeavesIncludingDeletedDirect().any { !it.isDeleted }
+            val hasPieces = workerDb.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().any { !it.isDeleted }
+            val hasHist = workerDb.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().any { !it.isDeleted }
+            if (hasTx || hasLeave || hasPieces || hasHist) return false
+            val settings = workerDb.salaryDao().getSalarySettingsDirect()
+            val empName = settings?.employeeName?.trim().orEmpty()
+            settings == null || (
+                (empName.isBlank() || empName.equals("حساب_افتراضي", ignoreCase = true)) &&
+                    kotlin.math.abs(settings.monthlySalary - 150_000.0) < 0.01 &&
+                    kotlin.math.abs(settings.openingBalance) < 0.01 &&
+                    settings.priorSpendingsAmount == 0.0 &&
+                    settings.priorDrawsAmount == 0.0 &&
+                    settings.priorAbsenceCount == 0
+                )
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private suspend fun hasRealLocalWorkerData(context: Context): Boolean {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val users = (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        prefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }?.let { users.add(it) }
+        if (users.isEmpty()) {
+            return !isDefaultSqliteDbUntouchedOrEmpty(context)
+        }
+        return users.any { !isUntouchedDefaultPlaceholderWorker(context, it) }
     }
 
     private suspend fun backfillExistingWorkersToQueue(
@@ -280,7 +364,11 @@ object SyncManager {
             val active = prefs.getString("active_user", null)
             if (!active.isNullOrBlank()) users.add(active)
 
-            val workerKeys: List<String?> = if (users.isEmpty()) listOf(null) else users.toList()
+            val workerKeys: List<String?> = if (users.isEmpty()) {
+                if (isDefaultSqliteDbUntouchedOrEmpty(context)) emptyList() else listOf(null)
+            } else {
+                users.filterNot { isUntouchedDefaultPlaceholderWorker(context, it) }
+            }
             for (workerKey in workerKeys) {
                 val workerDb = AppDatabase.getDatabaseForUser(context, workerKey)
                 val settings = workerDb.salaryDao().getSalarySettingsDirect()
@@ -350,7 +438,7 @@ object SyncManager {
                         )
                     }
             }
-            dao.upsertAccount(account.copy(initialBackfillDone = true))
+            upsertSealedAccount(context, dao, account.copy(initialBackfillDone = true))
         } catch (e: Exception) {
             Log.e(TAG, "Error during initial backfill", e)
         }
@@ -546,7 +634,7 @@ object SyncManager {
                     Log.i(TAG_PLANS_SYNC, "Anonymous sign-in disabled; loading public plans & config without auth session")
                     return@withLock when (val pubRes = transport.fetchPublicPlansAndConfig(context)) {
                         is TransportCallResult.Success -> {
-                            val updatedAcc = applyPublicPlansAndConfig(dao, account, pubRes.data)
+                            val updatedAcc = applyPublicPlansAndConfig(context, dao, account, pubRes.data)
                             val cachedCount = dao.getPlansDirect().size
                             Log.d(TAG_PLANS_SYNC, "Public plans refresh completed: totalCachedPlans=$cachedCount")
                             PlansRefreshOutcome.Success(updatedAcc, cachedCount)
@@ -793,23 +881,33 @@ object SyncManager {
         ) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "registerCloudCredentials succeeded: userId=${authRes.data.userId}")
-                prepareLocalWorkspaceForAuthenticatedSession(context, authRes.data)
+                val switched = prepareLocalWorkspaceForAuthenticatedSession(context, authRes.data)
                 val dao = db(context).syncDao()
-                val updatedLocal = account0.copy(
+                val baseAcc = dao.getAccountDirect() ?: account0
+                if (switched || !hasRealLocalWorkerData(context)) {
+                    dao.clearAllSyncQueue()
+                }
+                val resolvedPhone = if (emailOrPhone.contains("@")) {
+                    baseAcc.phone
+                } else {
+                    phoneExtracted.ifBlank { phoneField }.ifBlank { baseAcc.phone }
+                }
+                val updatedLocal = baseAcc.copy(
                     displayName = cleanName,
-                    email = emailField.ifBlank { account0.email },
-                    phone = phoneField.ifBlank { phoneExtracted }.ifBlank { account0.phone },
-                    contactInfo = emailOrPhone.trim(),
+                    email = if (emailOrPhone.contains("@")) emailField else "",
+                    phone = resolvedPhone,
+                    contactInfo = if (emailOrPhone.contains("@")) emailField else resolvedPhone,
                     supabaseUserId = authRes.data.userId,
                     isAuthenticatedUser = true,
-                    isAdmin = false
+                    isAdmin = false,
+                    initialBackfillDone = true
                 )
-                dao.upsertAccount(updatedLocal)
+                upsertSealedAccount(context, dao, updatedLocal)
 
                 val outboundDisplayName = com.example.util.InviteReferralHelper.encodeDisplayNameWithReferral(
                     displayName = cleanName,
                     referredByCode = normalizedRef,
-                    ownInviteCode = com.example.util.InviteReferralHelper.codeForUser(account0.localUserId)
+                    ownInviteCode = com.example.util.InviteReferralHelper.codeForUser(updatedLocal.localUserId)
                 )
                 val outboundAccount = updatedLocal.copy(displayName = outboundDisplayName)
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
@@ -878,19 +976,26 @@ object SyncManager {
         when (val authRes = transport.signInWithCredentials(context, emailOrPhone, password)) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "signInCloudCredentials auth succeeded: userId=${authRes.data.userId}, isAnon=${authRes.data.isAnonymous}")
+                val switched = prepareLocalWorkspaceForAuthenticatedSession(context, authRes.data)
                 val dao = db(context).syncDao()
+                val baseAcc = if (switched) (dao.getAccountDirect() ?: account0) else account0
                 val sessionEmail = authRes.data.email.trim().lowercase()
-                    .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+                    .takeIf { it.isNotBlank() && !SupabaseClient.isSyntheticPhoneEmail(it) }
                     .orEmpty()
                 val emailField = sessionEmail.ifBlank {
-                    if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else account0.email
+                    if (emailOrPhone.contains("@")) emailOrPhone.trim().lowercase() else baseAcc.email
                 }
-                val phoneField = if (!emailOrPhone.contains("@")) emailOrPhone.trim() else account0.phone
-                val updatedLocal = account0.copy(
+                val (_, phoneExtracted) = SupabaseClient.normalizeAuthEmail(emailOrPhone)
+                val phoneField = if (!emailOrPhone.contains("@")) {
+                    phoneExtracted.ifBlank { emailOrPhone.trim() }
+                } else {
+                    baseAcc.phone
+                }
+                val updatedLocal = baseAcc.copy(
                     supabaseUserId = authRes.data.userId,
                     email = emailField,
                     phone = phoneField,
-                    contactInfo = emailOrPhone.trim(),
+                    contactInfo = if (!emailOrPhone.contains("@")) phoneField else emailOrPhone.trim(),
                     isAuthenticatedUser = true,
                     isAdmin = false
                 )
@@ -1113,6 +1218,41 @@ object SyncManager {
 
         if (accessToken.isBlank()) {
             val authCode = params["code"].orEmpty().trim()
+            if (authCode.isNotBlank()) {
+                val pkceVerifier = SupabaseClient.consumePkceCodeVerifier(context)
+                if (pkceVerifier.isNotBlank()) {
+                    when (val pkceRes = transport.exchangeOAuthCodeForSession(context, authCode, pkceVerifier)) {
+                        is TransportCallResult.Success -> {
+                            return@withLock completeResolvedGoogleSignIn(
+                                context = context,
+                                account0 = account0,
+                                resolved = pkceRes.data,
+                                sourceTag = "completeGoogleSignIn(PKCE)"
+                            )
+                        }
+                        is TransportCallResult.HttpError -> {
+                            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange HttpError ${pkceRes.code}: ${pkceRes.message}")
+                            return@withLock AuthActionResult.Error(
+                                AppErrorFormatter.withCode(
+                                    "تعذر استكمال دخول Google من المتصفح (HTTP ${pkceRes.code}): ${friendlyAuthError(pkceRes.message)}",
+                                    AppErrorFormatter.httpCode("OAUTH-PKCE", pkceRes.code, pkceRes.message),
+                                    replaceExisting = true
+                                )
+                            )
+                        }
+                        is TransportCallResult.NetworkError -> {
+                            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange NetworkError: ${pkceRes.message}")
+                            return@withLock AuthActionResult.Error(
+                                AppErrorFormatter.withCode(
+                                    "تعذر الاتصال بالخادم أثناء استكمال دخول Google: ${pkceRes.message}",
+                                    AppErrorFormatter.networkCode("OAUTH-PKCE", pkceRes.message)
+                                )
+                            )
+                        }
+                        TransportCallResult.NotConfigured -> Unit
+                    }
+                }
+            }
             val errMsg = if (authCode.isNotBlank()) {
                 "تم استلام رمز تفويض غير مكتمل من Google دون رمز الجلسة (access_token). يرجى مراجعة إعدادات التحويل في Supabase."
             } else {
@@ -1227,19 +1367,21 @@ object SyncManager {
         sourceTag: String
     ): AuthActionResult {
         val session = resolved.session
+        val switched = prepareLocalWorkspaceForAuthenticatedSession(context, session)
         val dao = db(context).syncDao()
+        val baseAcc = if (switched) (dao.getAccountDirect() ?: account0) else account0
         val resolvedEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
-            ?: account0.email
+            .takeIf { it.isNotBlank() && !SupabaseClient.isSyntheticPhoneEmail(it) }
+            ?: baseAcc.email
         val resolvedName = com.example.util.InviteReferralHelper.cleanDisplayName(
-            account0.displayName.ifBlank { resolved.displayName }
+            baseAcc.displayName.ifBlank { resolved.displayName }
         )
 
-        val updatedLocal = account0.copy(
+        val updatedLocal = baseAcc.copy(
             supabaseUserId = session.userId,
             displayName = resolvedName,
             email = resolvedEmail,
-            contactInfo = resolvedEmail.ifBlank { account0.contactInfo },
+            contactInfo = resolvedEmail.ifBlank { baseAcc.contactInfo },
             isAuthenticatedUser = true,
             isAdmin = false,
             accountLinked = true
@@ -1249,7 +1391,7 @@ object SyncManager {
         val outboundDisplayName = com.example.util.InviteReferralHelper.encodeDisplayNameWithReferral(
             displayName = resolvedName,
             referredByCode = pendingRef,
-            ownInviteCode = com.example.util.InviteReferralHelper.codeForUser(account0.localUserId)
+            ownInviteCode = com.example.util.InviteReferralHelper.codeForUser(updatedLocal.localUserId)
         )
         val outboundAccount = updatedLocal.copy(displayName = outboundDisplayName)
 
@@ -1504,67 +1646,84 @@ object SyncManager {
     private suspend fun prepareLocalWorkspaceForAuthenticatedSession(
         context: Context,
         session: SupabaseSession
-    ) {
+    ): Boolean {
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
         val prevOwnerId = prefs.getString(KEY_CLOUD_OWNER_USER_ID, null)?.trim()
         val prevOwnerEmail = prefs.getString(KEY_CLOUD_OWNER_EMAIL, null)?.trim()?.lowercase()
         val sessionEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .takeIf { it.isNotBlank() && !SupabaseClient.isSyntheticPhoneEmail(it) }
             .orEmpty()
 
         val switchedAccount = (!prevOwnerId.isNullOrBlank() && prevOwnerId != session.userId) ||
             (prevOwnerId.isNullOrBlank() && !prevOwnerEmail.isNullOrBlank() && sessionEmail.isNotBlank() && prevOwnerEmail != sessionEmail)
 
         if (switchedAccount) {
-            Log.i(TAG_CLOUD_RECOVERY, "Cloud account switched ($prevOwnerId -> ${session.userId}); isolating local workspace.")
+            Log.i(TAG_CLOUD_RECOVERY, "Cloud account switched ($prevOwnerId -> ${session.userId}); performing full local workspace isolation.")
             com.example.backup.CloudBackupManager.resetStatusForAccountSwitch(context, session.userId)
-            val prevOwned = prefs.getStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
-                ?.map { it.trim() }
-                ?.filter { it.isNotBlank() }
-                .orEmpty()
 
             AppDatabase.closeDatabase()
-            prevOwned.forEach { oldWorker ->
-                try {
-                    context.deleteDatabase(AppDatabase.getDatabaseNameForUser(oldWorker))
-                } catch (_: Exception) {
+            context.databaseList()
+                .filter { dbName ->
+                    dbName == "salary_friend_database" || dbName.startsWith("salary_worker_")
                 }
-            }
+                .forEach { dbName ->
+                    try {
+                        val dbFile = context.getDatabasePath(dbName)
+                        AppDatabase.cleanupJournalSidecars(dbFile)
+                        context.deleteDatabase(dbName)
+                    } catch (_: Exception) {
+                    }
+                }
 
-            val remainingUsers = (prefs.getStringSet("registered_users", emptySet()) ?: emptySet())
-                .map { it.trim() }
-                .filter { w -> w.isNotBlank() && prevOwned.none { it.equals(w, ignoreCase = true) } }
-                .toMutableSet()
-            if (remainingUsers.isEmpty()) {
-                remainingUsers.add("حساب_افتراضي")
-            }
-
-            val remainingArchived = (prefs.getStringSet("archived_workers", emptySet()) ?: emptySet())
-                .filter { w -> prevOwned.none { it.equals(w, ignoreCase = true) } }
-                .toSet()
-
-            val currActive = prefs.getString("active_user", null)?.trim()
-            val nextActive = if (currActive.isNullOrBlank() || prevOwned.any { it.equals(currActive, ignoreCase = true) }) {
-                remainingUsers.first()
-            } else {
-                currActive
-            }
+            val dao = db(context).syncDao()
+            dao.clearAllSyncQueue()
+            val freshLocalUserId = UUID.randomUUID().toString()
+            DeviceIdentityProvider.persistLocalUserId(context, freshLocalUserId)
+            val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+            val now = wallClockProvider()
+            val trialEnd = now + DEFAULT_TRIAL_DAYS * ONE_DAY_MS
+            val graceEnd = trialEnd + DEFAULT_GRACE_DAYS * ONE_DAY_MS
+            upsertSealedAccount(
+                context,
+                dao,
+                LocalAccountEntity(
+                    localUserId = freshLocalUserId,
+                    deviceId = meta.deviceId,
+                    supabaseUserId = session.userId,
+                    displayName = "",
+                    phone = "",
+                    email = sessionEmail,
+                    contactInfo = sessionEmail,
+                    accountStatus = AccountStatus.TRIAL,
+                    trialStartedAt = now,
+                    trialEndsAt = trialEnd,
+                    accessUntil = trialEnd,
+                    trialOperationsLimit = DEFAULT_TRIAL_OPS_LIMIT,
+                    trialOperationsUsed = 0,
+                    graceDays = DEFAULT_GRACE_DAYS,
+                    graceUntil = graceEnd,
+                    canWrite = true,
+                    isAuthenticatedUser = true,
+                    isAdmin = false,
+                    lastElapsedRealtimeMs = elapsedRealtimeProvider(),
+                    appVersion = meta.appVersion,
+                    initialBackfillDone = true,
+                    createdAt = now
+                )
+            )
 
             val editor = prefs.edit()
-                .putStringSet("registered_users", remainingUsers)
-                .putString("active_user", nextActive)
-                .putStringSet("archived_workers", remainingArchived)
+                .putStringSet("registered_users", emptySet())
+                .remove("active_user")
+                .putStringSet("archived_workers", emptySet())
                 .putStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
                 .remove(KEY_CLOUD_LINKED_WORKER)
-
-            val currDefault = prefs.getString("default_account_name", null)?.trim()
-            if (!currDefault.isNullOrBlank() && prevOwned.any { it.equals(currDefault, ignoreCase = true) }) {
-                editor.remove("default_account_name")
-            }
-            val currLegacyOwner = prefs.getString("legacy_db_owner", null)?.trim()
-            if (!currLegacyOwner.isNullOrBlank() && prevOwned.any { it.equals(currLegacyOwner, ignoreCase = true) }) {
-                editor.putString("legacy_db_owner", nextActive)
-            }
+                .remove("default_account_name")
+                .remove("always_open_default_account")
+                .remove("legacy_db_owner")
+            prefs.all.keys
+                .filter { it.startsWith("deleted_spending_dates_") }
+                .forEach { editor.remove(it) }
             editor.commit()
         } else {
             com.example.backup.CloudBackupManager.resetStatusForAccountSwitch(context, session.userId)
@@ -1573,8 +1732,11 @@ object SyncManager {
         val ownerEditor = prefs.edit().putString(KEY_CLOUD_OWNER_USER_ID, session.userId)
         if (sessionEmail.isNotBlank()) {
             ownerEditor.putString(KEY_CLOUD_OWNER_EMAIL, sessionEmail)
+        } else if (switchedAccount) {
+            ownerEditor.remove(KEY_CLOUD_OWNER_EMAIL)
         }
         ownerEditor.commit()
+        return switchedAccount
     }
 
     private suspend fun finalizeCloudRecoveredWorkspace(
@@ -1635,7 +1797,7 @@ object SyncManager {
             .toSet()
 
         val sessionEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .takeIf { it.isNotBlank() && !SupabaseClient.isSyntheticPhoneEmail(it) }
             .orEmpty()
 
         val editor = prefs.edit()
@@ -1758,7 +1920,7 @@ object SyncManager {
             isAuthenticatedUser = false,
             isAdmin = false
         )
-        dao.upsertAccount(updated)
+        upsertSealedAccount(context, dao, updated)
         return updated
     }
 
@@ -1781,7 +1943,7 @@ object SyncManager {
     ): LocalAccountEntity {
         if (session.isAnonymous || !account.isAuthenticatedUser) {
             return if (account.isAdmin) {
-                account.copy(isAdmin = false).also { dao.upsertAccount(it) }
+                account.copy(isAdmin = false).also { upsertSealedAccount(context, dao, it) }
             } else {
                 account
             }
@@ -1791,7 +1953,7 @@ object SyncManager {
                 val resolvedAdmin = check.data
                 Log.d(TAG_AUTH, "verifyAndPersistAdminFlag: userId=${session.userId}, isAdmin=$resolvedAdmin")
                 if (resolvedAdmin != account.isAdmin) {
-                    account.copy(isAdmin = resolvedAdmin).also { dao.upsertAccount(it) }
+                    account.copy(isAdmin = resolvedAdmin).also { upsertSealedAccount(context, dao, it) }
                 } else {
                     account
                 }
@@ -1799,7 +1961,7 @@ object SyncManager {
             is TransportCallResult.HttpError -> {
                 Log.w(TAG_AUTH, "verifyAndPersistAdminFlag HttpError: code=${check.code}, detail=${check.message}")
                 if ((check.code == 401 || check.code == 403) && account.isAdmin) {
-                    account.copy(isAdmin = false).also { dao.upsertAccount(it) }
+                    account.copy(isAdmin = false).also { upsertSealedAccount(context, dao, it) }
                 } else {
                     account
                 }
@@ -1861,7 +2023,7 @@ object SyncManager {
                     )
                 }
                 db(context).syncDao().getAccountDirect()?.let { acc ->
-                    if (!acc.isAdmin) db(context).syncDao().upsertAccount(acc.copy(isAdmin = true))
+                    if (!acc.isAdmin) upsertSealedAccount(context, db(context).syncDao(), acc.copy(isAdmin = true))
                 }
             }
             is TransportCallResult.HttpError -> {
@@ -1899,7 +2061,7 @@ object SyncManager {
         val dao = db(context).syncDao()
         val acc = dao.getAccountDirect() ?: return
         if (acc.isAdmin) {
-            dao.upsertAccount(acc.copy(isAdmin = false))
+            upsertSealedAccount(context, dao, acc.copy(isAdmin = false))
         }
     }
 
@@ -2117,13 +2279,13 @@ object SyncManager {
         context: Context,
         session: SupabaseSession,
         allowEmptyFoundSuccess: Boolean
-    ): CloudRecoveryOutcome {
+    ): CloudRecoveryOutcome = SalaryRepository.withSystemWriteAccess {
         Log.d(TAG_CLOUD_RECOVERY, "recoverCloudWorkersIntoLocalRoom start: allowEmptyFoundSuccess=$allowEmptyFoundSuccess")
         val cloud = when (val res = transport.pullUserCloudData(context, session)) {
             is TransportCallResult.Success -> res.data
             is TransportCallResult.HttpError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData failed HTTP ${res.code}: ${res.message}")
-                return CloudRecoveryOutcome.Error(
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                     AppErrorFormatter.withCode(
                         "فشل استدعاء الخادم لاسترجاع البيانات (HTTP ${res.code}): ${res.message.take(120)}",
                         AppErrorFormatter.httpCode("RECOVER", res.code, res.message)
@@ -2132,7 +2294,7 @@ object SyncManager {
             }
             is TransportCallResult.NetworkError -> {
                 Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData failed network: ${res.message}")
-                return CloudRecoveryOutcome.Error(
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                     AppErrorFormatter.withCode(
                         "تعذر الاتصال بالخادم أثناء استرجاع البيانات: ${res.message}",
                         AppErrorFormatter.networkCode("RECOVER", res.message)
@@ -2140,7 +2302,7 @@ object SyncManager {
                 )
             }
             TransportCallResult.NotConfigured -> {
-                return CloudRecoveryOutcome.Error(
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                     AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة.", "RECOVER-CFG-MISSING")
                 )
             }
@@ -2149,7 +2311,7 @@ object SyncManager {
         if (!cloud.found) {
             if (cloud.errorMessage.isNotBlank()) {
                 Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData returned found=false with error: ${cloud.errorMessage}")
-                return CloudRecoveryOutcome.Error(
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                     AppErrorFormatter.withCode(
                         "رفض الخادم استرجاع البيانات: ${cloud.errorMessage}",
                         AppErrorFormatter.extractServerCode(cloud.errorMessage)?.let { "RECOVER-DENIED-$it" } ?: "RECOVER-DENIED"
@@ -2158,12 +2320,40 @@ object SyncManager {
             }
             if (!allowEmptyFoundSuccess) {
                 Log.w(TAG_CLOUD_RECOVERY, "pullUserCloudData returned found=false (no cloud records for user)")
-                return CloudRecoveryOutcome.Error(
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                     AppErrorFormatter.withCode("لم يتم العثور على بيانات عمال محفوظة لهذا الحساب في السحابة.", "RECOVER-EMPTY")
                 )
             }
             Log.d(TAG_CLOUD_RECOVERY, "pullUserCloudData found=false (new/empty cloud account), continuing sign-in cleanly")
-            return CloudRecoveryOutcome.Success(
+            return@withSystemWriteAccess CloudRecoveryOutcome.Success(
+                CloudRecoverySummary(
+                    workersCount = 0,
+                    operationsCount = 0,
+                    transactionsCount = 0,
+                    salaryHistoriesCount = 0,
+                    leavesCount = 0,
+                    pieceTypesCount = 0,
+                    currenciesCount = 0,
+                    recoveredWorkers = emptyList(),
+                    activeWorker = null
+                )
+            )
+        }
+
+        val cloudHasAnyRecords = cloud.workers.isNotEmpty() ||
+            cloud.transactions.isNotEmpty() ||
+            cloud.salaryHistories.isNotEmpty() ||
+            cloud.leaves.isNotEmpty() ||
+            cloud.pieceTypes.isNotEmpty() ||
+            cloud.currencies.isNotEmpty()
+        if (!cloudHasAnyRecords) {
+            if (!allowEmptyFoundSuccess) {
+                Log.w(TAG_CLOUD_RECOVERY, "pullUserCloudData returned 0 workers and 0 operations for user=${session.userId}")
+                return@withSystemWriteAccess CloudRecoveryOutcome.Error(
+                    AppErrorFormatter.withCode("لم يتم العثور على بيانات عمال محفوظة لهذا الحساب في السحابة.", "RECOVER-EMPTY")
+                )
+            }
+            return@withSystemWriteAccess CloudRecoveryOutcome.Success(
                 CloudRecoverySummary(
                     workersCount = 0,
                     operationsCount = 0,
@@ -2184,6 +2374,9 @@ object SyncManager {
             ?.map { it.trim() }
             ?.filter { it.isNotBlank() }
             ?.forEach { existing ->
+                if (existing.equals("حساب_افتراضي", ignoreCase = true) && isUntouchedDefaultPlaceholderWorker(context, existing)) {
+                    return@forEach
+                }
                 val norm = existing.lowercase()
                 if (!registeredByLower.containsKey(norm)) {
                     registeredByLower[norm] = existing
@@ -2542,7 +2735,7 @@ object SyncManager {
             }
         } catch (e: Exception) {
             Log.e(TAG_ROOM_DB, "Room write failed during cloud recovery: ${e.message}", e)
-            return CloudRecoveryOutcome.Error(
+            return@withSystemWriteAccess CloudRecoveryOutcome.Error(
                 AppErrorFormatter.withCode(
                     "تعذر حفظ البيانات المسترجعة في قاعدة البيانات المحلية: ${e.localizedMessage ?: "خطأ غير معروف"}",
                     AppErrorFormatter.exceptionCode("RECOVER-ROOM", e)
@@ -2571,7 +2764,7 @@ object SyncManager {
             TAG_CLOUD_RECOVERY,
             "recoverCloudWorkersIntoLocalRoom completed: workers=${recoveredKeys.size}, active=$activeResolved, tx=$txCount, sh=$shCount, leaves=$lvCount, pieces=$ptCount, currencies=$curCount"
         )
-        return CloudRecoveryOutcome.Success(
+        CloudRecoveryOutcome.Success(
             CloudRecoverySummary(
                 workersCount = recoveredKeys.size,
                 operationsCount = opsCount,
@@ -2602,45 +2795,64 @@ object SyncManager {
         userNote: String,
         timestampMs: Long = wallClockProvider(),
         currencyName: String = "",
-        currencySymbol: String = ""
+        currencySymbol: String = "",
+        accountTier: String = account?.accountTier.orEmpty(),
+        maxWorkers: Int = account?.maxWorkers ?: 1
     ): String {
         val waNumber = normalizeWhatsappDigits(account?.adminWhatsappNumber)
-        val userName = account?.displayName?.ifBlank { "مستخدم جديد" } ?: "مستخدم جديد"
-        val accountRef = buildString {
-            val contact = account?.phone?.ifBlank { account.email }?.ifBlank { account.contactInfo }.orEmpty()
-            if (contact.isNotBlank()) {
-                append(contact)
-                append(" | ID: ")
-            }
-            append(account?.localUserId ?: "غير محدد")
-        }
+        val userName = com.example.util.InviteReferralHelper
+            .cleanDisplayName(account?.displayName.orEmpty())
+            .ifBlank { "مستخدم جديد" }
+        val emailVal = account?.email?.trim().orEmpty()
+        val phoneVal = account?.phone?.trim().orEmpty()
+        val fallbackContact = account?.contactInfo?.trim().orEmpty()
+        val contactParts = listOfNotNull(
+            phoneVal.takeIf { it.isNotBlank() },
+            emailVal.takeIf { it.isNotBlank() },
+            fallbackContact.takeIf { it.isNotBlank() && it != phoneVal && it != emailVal }
+        ).distinct()
+        val contactDisplay = contactParts.joinToString(" | ").ifBlank { "غير متوفر" }
+        val accountId = account?.localUserId?.ifBlank { "غير محدد" } ?: "غير محدد"
+
         val periodLabel = when (billingPeriod.uppercase()) {
             "YEARLY" -> "سنوي"
             "MONTHLY" -> "شهري"
             else -> billingPeriod
+        }
+        val resolvedTierLabel = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            "مؤسسة (حتى ${maxWorkers.coerceAtLeast(1)} عمال)"
+        } else {
+            "فردي (عامل واحد)"
         }
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
         val formattedTime = sdf.format(java.util.Date(timestampMs))
         val safeCurrency = MoneyUtils.normalizePlanCurrency(currency)
         val currMeta = MoneyUtils.getCurrencyMetadata(safeCurrency, currencyName, currencySymbol)
         val formattedAmount = "${MoneyUtils.formatMoney2(amount, safeCurrency)} (${currMeta.symbol} - ${currMeta.name})"
+        val refDisplay = if (transferReference.isNotBlank()) transferReference.trim() else "(سيتم إرفاقه مع صورة الإيصال)"
 
         val message = buildString {
-            appendLine("السلام عليكم، أرجو تفعيل اشتراكي في تطبيق حساب العامل الذكي:")
-            appendLine("• اسم المستخدم: $userName")
-            appendLine("• رقم/معرف الحساب: $accountRef")
-            appendLine("• نوع الاشتراك: $periodLabel ($planName)")
-            appendLine("• قيمة المبلغ: $formattedAmount")
-            if (transferReference.isNotBlank()) {
-                appendLine("• رقم الحوالة: ${transferReference.trim()}")
-            } else {
-                appendLine("• رقم الحوالة: (سيتم إرفاقه بالصورة)")
-            }
+            appendLine("✨ *طلب تفعيل اشتراك جديد* ✨")
+            appendLine("━━━━━━━━━━━━━━━━━━━━")
+            appendLine("👤 *بيانات المشترك:*")
+            appendLine("• الاسم: $userName")
+            appendLine("• البريد / الجوال: $contactDisplay")
+            appendLine("• معرف الحساب: $accountId")
+            appendLine("━━━━━━━━━━━━━━━━━━━━")
+            appendLine("📦 *تفاصيل الباقة والاشتراك:*")
+            appendLine("• نوع الحساب: $resolvedTierLabel")
+            appendLine("• الباقة: $planName ($periodLabel)")
+            appendLine("• المبلغ: $formattedAmount")
+            appendLine("━━━━━━━━━━━━━━━━━━━━")
+            appendLine("💳 *تفاصيل الدفع والتحويل:*")
+            appendLine("• رقم الحوالة / المرجع: $refDisplay")
             if (userNote.isNotBlank()) {
-                appendLine("• ملاحظة: ${userNote.trim()}")
+                appendLine("• ملاحظة المشترك: ${userNote.trim()}")
             }
             appendLine("• تاريخ ووقت الطلب: $formattedTime")
-            append("• مرفق لكم صورة إيصال الدفع في هذه المحادثة لتأكيد وتفعيل الاشتراك من الإدارة.")
+            appendLine("━━━━━━━━━━━━━━━━━━━━")
+            appendLine("📎 صورة إيصال الدفع مرفقة في هذه المحادثة.")
+            append("⏳ الطلب بانتظار مراجعة الإدارة وتفعيل الاشتراك.")
         }
         return "https://wa.me/$waNumber?text=${android.net.Uri.encode(message)}"
     }
@@ -2766,7 +2978,9 @@ object SyncManager {
             userNote = cleanNote,
             timestampMs = nowMs,
             currencyName = currMeta.name,
-            currencySymbol = currMeta.symbol
+            currencySymbol = currMeta.symbol,
+            accountTier = plan.accountTier,
+            maxWorkers = plan.maxWorkers
         )
         return ManualPaymentSubmission(
             payment = localPayment,
@@ -2807,6 +3021,7 @@ object SyncManager {
     }
 
     private suspend fun applyPublicPlansAndConfig(
+        context: Context,
         dao: SyncDao,
         current: LocalAccountEntity,
         server: ServerAccountStatus
@@ -2825,7 +3040,7 @@ object SyncManager {
             lastServerVerifiedAt = server.serverNow,
             lastElapsedRealtimeMs = elapsedNow
         )
-        dao.upsertAccount(updated)
+        upsertSealedAccount(context, dao, updated)
 
         if (server.plans.isNotEmpty()) {
             dao.clearPlans()
@@ -2868,7 +3083,7 @@ object SyncManager {
         val offset = server.serverNow - nowWall
 
         val sessionRealEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !it.endsWith("@smartworker.local") }
+            .takeIf { it.isNotBlank() && !SupabaseClient.isSyntheticPhoneEmail(it) }
             .orEmpty()
         val cleanServerName = com.example.util.InviteReferralHelper.cleanDisplayName(server.displayName)
         val updated = current.copy(
@@ -2905,7 +3120,7 @@ object SyncManager {
             lastElapsedRealtimeMs = elapsedNow,
             accountLinked = true
         )
-        dao.upsertAccount(updated)
+        upsertSealedAccount(context, dao, updated)
         com.example.backup.CloudBackupManager.syncFromServerStatus(
             context = context,
             serverLastBackupAtMs = server.lastBackupAtMs,
@@ -3053,7 +3268,9 @@ object SyncManager {
         val dao = db(context).syncDao()
         val emailVal = if (contactInfo.contains("@")) contactInfo.trim().lowercase() else current.email
         val phoneVal = if (!contactInfo.contains("@")) contactInfo.trim() else current.phone
-        dao.upsertAccount(
+        upsertSealedAccount(
+            context,
+            dao,
             current.copy(
                 displayName = displayName.trim(),
                 contactInfo = contactInfo.trim(),
@@ -3088,7 +3305,9 @@ object SyncManager {
         } else {
             account.accountStatus
         }
-        dao.upsertAccount(
+        upsertSealedAccount(
+            context,
+            dao,
             account.copy(
                 trialOperationsUsed = newUsed,
                 accountStatus = nextStatus,
@@ -3168,6 +3387,9 @@ object SyncManager {
 
     fun evaluateEffectiveLocalAccess(context: Context, account: LocalAccountEntity?): String {
         if (account == null) return AccountStatus.TRIAL
+        if (LicenseSecurityManager.isLicenseTampered(context, account)) {
+            return AccountStatus.EXPIRED
+        }
         return evaluateEffectiveLocalAccessWithClock(account, currentVerifiedUtcMs(context, account))
     }
 

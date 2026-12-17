@@ -15,6 +15,8 @@ import androidx.credentials.exceptions.GetCredentialProviderConfigurationExcepti
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -114,7 +116,31 @@ object GoogleSignInHelper {
         }
 
         val credentialContext = resolveCredentialContext(context)
+        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            val gmsAvailability = GoogleApiAvailability.getInstance()
+            val gmsStatus = try {
+                gmsAvailability.isGooglePlayServicesAvailable(credentialContext)
+            } catch (_: Exception) {
+                ConnectionResult.SUCCESS
+            }
+            if (gmsStatus != ConnectionResult.SUCCESS && gmsStatus != ConnectionResult.SERVICE_UPDATING) {
+                val statusName = gmsAvailability.getErrorString(gmsStatus)
+                Log.w(TAG, "Play Services unavailable for CredentialManager: status=$gmsStatus ($statusName), pkg=${credentialContext.packageName}")
+                val code = "GSI-GMS-$gmsStatus"
+                return GoogleIdTokenResult.Error(
+                    message = AppErrorFormatter.withCode(
+                        "خدمات Google Play غير جاهزة على الجهاز ($statusName)؛ جاري التحويل للدخول الآمن عبر صفحة Google.",
+                        code
+                    ),
+                    suggestBrowserFallback = true,
+                    errorCode = code,
+                    isTechnicalFailure = true
+                )
+            }
+        }
+
         val credentialManager = CredentialManager.create(credentialContext)
+        Log.d(TAG, "Initiating CredentialManager Google Sign-In for pkg=${credentialContext.packageName}")
 
         // 1) Official button-tap flow: GetSignInWithGoogleOption avoids One-Tap suppression & multi-account TransactionTooLargeException.
         val buttonPass = attemptGetCredential(
@@ -141,6 +167,13 @@ object GoogleSignInHelper {
         }
 
         return if (allAccountsPass is GoogleIdTokenResult.Error &&
+            buttonPass is GoogleIdTokenResult.Error &&
+            buttonPass.isTechnicalFailure &&
+            !buttonPass.errorCode.startsWith("GSI-NO-CRED") &&
+            (allAccountsPass.isCancelled || allAccountsPass.errorCode.startsWith("GSI-NO-CRED"))
+        ) {
+            buttonPass
+        } else if (allAccountsPass is GoogleIdTokenResult.Error &&
             allAccountsPass.isCancelled &&
             buttonPass is GoogleIdTokenResult.Error &&
             !buttonPass.isCancelled

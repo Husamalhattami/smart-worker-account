@@ -498,7 +498,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 AccountStatus.SUSPENDED -> "⛔ تم إيقاف حسابك مؤقتاً من قِبل الإدارة" to "ACCESS-SUSPENDED"
                 AccountStatus.BLOCKED -> "🚫 هذا الحساب محظور من التعديل" to "ACCESS-BLOCKED"
                 AccountStatus.PENDING_PAYMENT -> "⏳ اشتراكك بانتظار تأكيد الدفع من الخادم" to "ACCESS-PENDING"
-                else -> "⚠️ انتهت الفترة المجانية أو الاشتراك. بياناتك محفوظة؛ يرجى الاشتراك للمتابعة." to "ACCESS-EXPIRED"
+                else -> SyncManager.TRIAL_EXPIRED_MESSAGE to "ACCESS-EXPIRED"
             }
             _userNotice.tryEmit(AppErrorFormatter.withCode(msg, code))
             _requireSubscriptionPaywall.value = true
@@ -564,20 +564,25 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val resolvedActive = sharedPrefs.getString("active_user", null)?.trim()
         if (resolvedActive.isNullOrBlank()) return
         try {
-            val repo = getRepoForUser(resolvedActive)
-            repo.seedDefaultCurrenciesIfEmpty()
-            val existingSettings = repo.getSalarySettingsDirect()
-            if (existingSettings == null) {
-                repo.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = resolvedActive))
-            } else if (existingSettings.employeeName.isBlank()) {
-                repo.insertOrUpdateSalarySettings(existingSettings.copy(employeeName = resolvedActive))
+            SalaryRepository.withSystemWriteAccess {
+                val repo = getRepoForUser(resolvedActive)
+                repo.seedDefaultCurrenciesIfEmpty()
+                val existingSettings = repo.getSalarySettingsDirect()
+                if (existingSettings == null) {
+                    repo.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = resolvedActive))
+                } else if (existingSettings.employeeName.isBlank()) {
+                    repo.insertOrUpdateSalarySettings(existingSettings.copy(employeeName = resolvedActive))
+                }
             }
         } catch (e: Exception) {
             Log.e("SalaryViewModel", "Error ensuring Room settings after sign-in for $resolvedActive", e)
         }
     }
 
-    fun signInWithGoogleNative(hostContext: android.content.Context) {
+    fun signInWithGoogleNative(
+        hostContext: android.content.Context,
+        onTechnicalFallback: ((String) -> Unit)? = null
+    ) {
         if (_cloudAuthBusy.value) return
         viewModelScope.launch {
             _cloudAuthBusy.value = true
@@ -623,8 +628,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is GoogleIdTokenResult.Error -> {
                         _cloudAuthError.value = tokenRes.message
                         _offerGoogleBrowserFallback.value = tokenRes.suggestBrowserFallback
-                        val prefix = if (tokenRes.isCancelled) "⚠️ " else "❌ "
-                        _userNotice.tryEmit("$prefix${tokenRes.message}")
+                        if (tokenRes.isTechnicalFailure && onTechnicalFallback != null) {
+                            _isCloudRecoveryBusy.value = false
+                            _cloudAuthBusy.value = false
+                            onTechnicalFallback(tokenRes.message)
+                        } else {
+                            val prefix = if (tokenRes.isCancelled) "⚠️ " else "❌ "
+                            _userNotice.tryEmit("$prefix${tokenRes.message}")
+                        }
                     }
                 }
             } finally {
@@ -1394,6 +1405,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var success = false
             var message = ""
             try {
+                if (!enforceWriteAccess()) {
+                    BackupManager.cleanupInspectedBackup(inspected)
+                    success = false
+                    message = AppErrorFormatter.withCode(SyncManager.TRIAL_EXPIRED_MESSAGE, "ACCESS-EXPIRED")
+                } else {
                 when (
                     val outcome = BackupManager.executeRestore(
                         context = getApplication(),
@@ -1410,6 +1426,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         success = false
                         message = AppErrorFormatter.withCode(outcome.reason, "RESTORE-EXEC-ERR")
                     }
+                }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "confirmPendingBackupRestore failed", t)
@@ -1572,6 +1589,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private var temporaryAudioPath: String? = null
 
     init {
+        SalaryRepository.bindAppContext(application)
         val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
         val initialActive = sharedPrefs.getString("active_user", null)
         if (!initialActive.isNullOrBlank()) {
@@ -1593,57 +1611,59 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         // Ensure default settings and currencies exist in the database if empty
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                repository.seedDefaultCurrenciesIfEmpty()
-                val current = repository.getSalarySettingsDirect()
-                if (current == null) {
-                    repository.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetStartupUser ?: initialActive ?: ""))
-                    Log.d("SalaryViewModel", "Initialized default empty salary settings row in database.")
-                } else {
-                    if (!targetStartupUser.isNullOrBlank() && current.employeeName != targetStartupUser) {
-                        repository.insertOrUpdateSalarySettings(current.copy(employeeName = targetStartupUser))
-                    } else if (targetStartupUser.isNullOrBlank() && usersSet.isEmpty() && current.employeeName.isNotBlank()) {
-                        val existingName = current.employeeName.trim()
-                        usersSet.add(existingName)
-                        sharedPrefs.edit().putStringSet("registered_users", usersSet).apply()
-                        registeredUsers.value = usersSet.toList().sorted()
-                        loginUser(existingName)
-                    }
-                }
-
-                // Migrate legacy per-worker PINs to salted hash and scrub plaintext from worker SQLite tables
-                val needsGlobalSecurityMigration = !securityPrefs.contains("security_enabled")
-                if (current != null && current.securityPin.isNotBlank()) {
-                    if (needsGlobalSecurityMigration && current.securityEnabled) {
-                        updateAppSecurity(
-                            enabled = true,
-                            pin = current.securityPin,
-                            biometricEnabled = current.biometricEnabled
-                        )
-                        Log.d("SalaryViewModel", "Migrated legacy PIN from active worker to hashed global app security.")
-                    }
-                    repository.insertOrUpdateSalarySettings(current.copy(securityPin = ""))
-                }
-                for (uName in usersSet) {
-                    try {
-                        val uDb = AppDatabase.getDatabaseForUser(getApplication(), uName)
-                        val uSettings = uDb.salaryDao().getSalarySettingsDirect()
-                        if (uSettings != null && uSettings.securityPin.isNotBlank()) {
-                            if (needsGlobalSecurityMigration && !securityPrefs.getBoolean("security_enabled", false) && uSettings.securityEnabled) {
-                                updateAppSecurity(
-                                    enabled = true,
-                                    pin = uSettings.securityPin,
-                                    biometricEnabled = uSettings.biometricEnabled
-                                )
-                                Log.d("SalaryViewModel", "Migrated legacy PIN from user $uName to hashed global app security.")
-                            }
-                            uDb.salaryDao().insertOrUpdateSalarySettings(uSettings.copy(securityPin = ""))
+                SalaryRepository.withSystemWriteAccess {
+                    repository.seedDefaultCurrenciesIfEmpty()
+                    val current = repository.getSalarySettingsDirect()
+                    if (current == null) {
+                        repository.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetStartupUser ?: initialActive ?: ""))
+                        Log.d("SalaryViewModel", "Initialized default empty salary settings row in database.")
+                    } else {
+                        if (!targetStartupUser.isNullOrBlank() && current.employeeName != targetStartupUser) {
+                            repository.insertOrUpdateSalarySettings(current.copy(employeeName = targetStartupUser))
+                        } else if (targetStartupUser.isNullOrBlank() && usersSet.isEmpty() && current.employeeName.isNotBlank()) {
+                            val existingName = current.employeeName.trim()
+                            usersSet.add(existingName)
+                            sharedPrefs.edit().putStringSet("registered_users", usersSet).apply()
+                            registeredUsers.value = usersSet.toList().sorted()
+                            loginUser(existingName)
                         }
-                    } catch (e: Exception) {
-                        Log.w("SalaryViewModel", "Failed to migrate/scrub legacy security for $uName", e)
                     }
-                }
 
-                repairSettlementBalancesIfNeeded(repository)
+                    // Migrate legacy per-worker PINs to salted hash and scrub plaintext from worker SQLite tables
+                    val needsGlobalSecurityMigration = !securityPrefs.contains("security_enabled")
+                    if (current != null && current.securityPin.isNotBlank()) {
+                        if (needsGlobalSecurityMigration && current.securityEnabled) {
+                            updateAppSecurity(
+                                enabled = true,
+                                pin = current.securityPin,
+                                biometricEnabled = current.biometricEnabled
+                            )
+                            Log.d("SalaryViewModel", "Migrated legacy PIN from active worker to hashed global app security.")
+                        }
+                        repository.insertOrUpdateSalarySettings(current.copy(securityPin = ""))
+                    }
+                    for (uName in usersSet) {
+                        try {
+                            val uDb = AppDatabase.getDatabaseForUser(getApplication(), uName)
+                            val uSettings = uDb.salaryDao().getSalarySettingsDirect()
+                            if (uSettings != null && uSettings.securityPin.isNotBlank()) {
+                                if (needsGlobalSecurityMigration && !securityPrefs.getBoolean("security_enabled", false) && uSettings.securityEnabled) {
+                                    updateAppSecurity(
+                                        enabled = true,
+                                        pin = uSettings.securityPin,
+                                        biometricEnabled = uSettings.biometricEnabled
+                                    )
+                                    Log.d("SalaryViewModel", "Migrated legacy PIN from user $uName to hashed global app security.")
+                                }
+                                uDb.salaryDao().insertOrUpdateSalarySettings(uSettings.copy(securityPin = ""))
+                            }
+                        } catch (e: Exception) {
+                            Log.w("SalaryViewModel", "Failed to migrate/scrub legacy security for $uName", e)
+                        }
+                    }
+
+                    repairSettlementBalancesIfNeeded(repository)
+                }
                 SyncManager.ensureInitializedOffline(getApplication())
                 SyncScheduler.scheduleOneTimeSync(getApplication())
                 SyncScheduler.schedulePeriodicCloudBackup(getApplication())
@@ -1752,7 +1772,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     if (curr.isNotBlank()) usersSet.add(curr.trim())
                 }
                 val isBrandNew = usersSet.none { it.equals(trimmedName, ignoreCase = true) }
-                if (usersSet.isNotEmpty() && !enforceWriteAccess()) {
+                if (!enforceWriteAccess()) {
                     return@launch
                 }
                 if (isBrandNew) {
@@ -1868,12 +1888,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                newRepo.seedDefaultCurrenciesIfEmpty()
-                val current = newRepo.getSalarySettingsDirect()
-                if (current == null) {
-                    newRepo.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = trimmedName))
-                } else if (current.employeeName != trimmedName) {
-                    newRepo.insertOrUpdateSalarySettings(current.copy(employeeName = trimmedName))
+                SalaryRepository.withSystemWriteAccess {
+                    newRepo.seedDefaultCurrenciesIfEmpty()
+                    val current = newRepo.getSalarySettingsDirect()
+                    if (current == null) {
+                        newRepo.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = trimmedName))
+                    } else if (current.employeeName != trimmedName) {
+                        newRepo.insertOrUpdateSalarySettings(current.copy(employeeName = trimmedName))
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error initializing repo for user $trimmedName", e)
@@ -2326,16 +2348,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         appLanguage: String
     ) {
         viewModelScope.launch {
-            val current = repository.getSalarySettingsDirect() ?: SalarySettings()
-            val updated = current.copy(
-                voiceEnabled = voiceEnabled,
-                dailyReminderEnabled = dailyReminderEnabled,
-                dailyReminderHour = dailyReminderHour,
-                dailyReminderMinute = dailyReminderMinute,
-                themeMode = themeMode,
-                appLanguage = appLanguage
-            )
-            repository.insertOrUpdateSalarySettings(updated)
+            SalaryRepository.withSystemWriteAccess {
+                val current = repository.getSalarySettingsDirect() ?: SalarySettings()
+                val updated = current.copy(
+                    voiceEnabled = voiceEnabled,
+                    dailyReminderEnabled = dailyReminderEnabled,
+                    dailyReminderHour = dailyReminderHour,
+                    dailyReminderMinute = dailyReminderMinute,
+                    themeMode = themeMode,
+                    appLanguage = appLanguage
+                )
+                repository.insertOrUpdateSalarySettings(updated)
+            }
 
             if (dailyReminderEnabled) {
                 ReminderHelper.scheduleDailyReminder(
@@ -2375,7 +2399,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         autoAddDailySpending: Boolean = false,
         isSpendingDeductedFromSalary: Boolean = true,
         isWorkPaused: Boolean = false,
-        themeMode: String = "DARK",
+        themeMode: String = "SYSTEM",
         appLanguage: String = "ar",
         workMode: String? = null,
         confirmCurrencyChangeWithSettlement: Boolean = false
@@ -2915,7 +2939,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 employeeName = currentSettings?.employeeName?.takeIf { it.isNotBlank() } ?: user.orEmpty(),
                 currency = currentSettings?.currency?.takeIf { it.isNotBlank() } ?: "ريال يمني",
                 workMode = currentSettings?.workMode ?: "MONTHLY",
-                themeMode = currentSettings?.themeMode ?: "DARK",
+                themeMode = currentSettings?.themeMode ?: "SYSTEM",
                 appLanguage = currentSettings?.appLanguage ?: "ar",
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
@@ -3016,6 +3040,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         settings: SalarySettings
     ) = withContext(Dispatchers.IO) {
         if (!settings.autoAddDailySpending || settings.standardSpendingAmount <= 0) return@withContext
+        val acc = SyncManager.getAccountDirect(getApplication())
+        if (acc != null && !SyncManager.canPerformWriteOperation(getApplication(), acc)) return@withContext
         autoAddMutex.withLock {
             try {
                 val allTxIncludingDeleted = uDb.transactionDao().getAllTransactionsIncludingDeletedDirect()
@@ -3319,6 +3345,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun restoreBackupJson(jsonString: String): Boolean = withContext(Dispatchers.IO) {
         try {
+            if (!enforceWriteAccess()) return@withContext false
             val root = JSONObject(jsonString)
             var targetName = activeUser.value ?: ""
 
@@ -3368,7 +3395,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     biometricEnabled = importedBioEnabled,
                     autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                     isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
-                    themeMode = sObj.optString("themeMode", "DARK"),
+                    themeMode = sObj.optString("themeMode", "SYSTEM"),
                     appLanguage = sObj.optString("appLanguage", "ar"),
                     workMode = sObj.optString("workMode", "MONTHLY")
                 )

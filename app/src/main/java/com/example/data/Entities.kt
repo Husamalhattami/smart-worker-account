@@ -28,7 +28,7 @@ data class SalarySettings(
     val autoAddDailySpending: Boolean = false,
     val isSpendingDeductedFromSalary: Boolean = true,
     val isWorkPaused: Boolean = false,
-    val themeMode: String = "DARK",
+    val themeMode: String = "SYSTEM",
     val appLanguage: String = "ar",
     val workMode: String = "MONTHLY", // "MONTHLY" (بالشهر) or "PIECE" (بالقطعة)
     val updatedAt: Long = System.currentTimeMillis(),
