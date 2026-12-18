@@ -83,12 +83,16 @@ object AdMobManager {
     private var isLoadingInterstitial = false
     private val isInitialized = AtomicBoolean(false)
     private val adsDisabled = AtomicBoolean(false)
+    @Volatile
+    private var appContextRef: Context? = null
 
     fun setAdsDisabled(disabled: Boolean) {
         adsDisabled.set(disabled)
         if (disabled) {
             interstitialAd = null
             isLoadingInterstitial = false
+        } else if (!isInitialized.get()) {
+            appContextRef?.let { init(it) }
         }
     }
 
@@ -108,13 +112,17 @@ object AdMobManager {
      * يتم استدعاء هذه الدالة في دالة onCreate داخل MainApplication.
      */
     fun init(context: Context) {
+        val appContext = context.applicationContext ?: context
+        appContextRef = appContext
+        if (adsDisabled.get()) {
+            return
+        }
         if (!isInitialized.compareAndSet(false, true)) {
             return
         }
         if (android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
             return
         }
-        val appContext = context.applicationContext ?: context
         try {
             // تسجيل معرفات أجهزة الاختبار لضمان توفير إعلانات الاختبار في المحاكي ومنع خطأ No Fill
             val requestConfiguration = RequestConfiguration.Builder()
