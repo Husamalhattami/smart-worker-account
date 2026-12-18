@@ -33,7 +33,7 @@ class SalaryRepository(
         private val writeAccessCheckerRef = AtomicReference<(suspend () -> String?)?>(null)
 
         fun bindAppContext(context: Context) {
-            appContextRef.compareAndSet(null, context.applicationContext)
+            appContextRef.set(context.applicationContext)
         }
 
         internal fun setWriteAccessCheckerForTests(checker: (suspend () -> String?)?) {

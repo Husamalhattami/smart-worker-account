@@ -150,8 +150,14 @@ object GoogleSignInHelper {
             useBottomSheetSignIn = true
         )
         if (buttonPass is GoogleIdTokenResult.Success) return buttonPass
-        if (buttonPass is GoogleIdTokenResult.Error && buttonPass.isCancelled && !buttonPass.isTechnicalFailure) {
-            return buttonPass
+        if (buttonPass is GoogleIdTokenResult.Error) {
+            if (buttonPass.isCancelled && !buttonPass.isTechnicalFailure) {
+                return buttonPass
+            }
+            // Do not trigger a second CredentialManager popup on technical Play Services / SHA-1 errors (e.g. [16]).
+            if (buttonPass.isTechnicalFailure && !buttonPass.errorCode.startsWith("GSI-NO-CRED")) {
+                return buttonPass
+            }
         }
 
         // 2) Fallback to general Google ID sheet when button pass failed technically or lacked credentials

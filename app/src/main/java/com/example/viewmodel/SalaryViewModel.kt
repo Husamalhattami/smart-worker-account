@@ -15,7 +15,9 @@ import com.example.data.*
 import com.example.sync.*
 import com.example.util.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -89,6 +91,21 @@ data class UpdateInfo(
 data class SubscriptionActivatedNotice(
     val planName: String,
     val expiryLabel: String
+)
+
+enum class PhoneOtpStep {
+    ENTER_PHONE,
+    VERIFY_OTP,
+    CREATE_PASSWORD
+}
+
+data class PhoneOtpUiState(
+    val step: PhoneOtpStep = PhoneOtpStep.ENTER_PHONE,
+    val selectedCountry: PhoneCountryOption = PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
+    val localDigits: String = "",
+    val verifiedPhoneE164: String = "",
+    val verifiedSession: SupabaseSession? = null,
+    val resendCooldownSeconds: Int = 0
 )
 
 class SalaryViewModel(application: Application) : AndroidViewModel(application) {
@@ -294,11 +311,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _cloudAuthBusy = MutableStateFlow(false)
     val cloudAuthBusy: StateFlow<Boolean> = _cloudAuthBusy.asStateFlow()
 
+    private val _activeAuthMethod = MutableStateFlow<String?>(null)
+    val activeAuthMethod: StateFlow<String?> = _activeAuthMethod.asStateFlow()
+
     private val _cloudAuthError = MutableStateFlow<String?>(null)
     val cloudAuthError: StateFlow<String?> = _cloudAuthError.asStateFlow()
 
     private val _offerGoogleBrowserFallback = MutableStateFlow(false)
     val offerGoogleBrowserFallback: StateFlow<Boolean> = _offerGoogleBrowserFallback.asStateFlow()
+
+    private val _phoneOtpState = MutableStateFlow(PhoneOtpUiState())
+    val phoneOtpState: StateFlow<PhoneOtpUiState> = _phoneOtpState.asStateFlow()
+    private var phoneOtpCooldownJob: Job? = null
 
     private val _cloudAuthCompleted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val cloudAuthCompleted: SharedFlow<Unit> = _cloudAuthCompleted.asSharedFlow()
@@ -454,6 +478,230 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun clearCloudAuthError() {
         _cloudAuthError.value = null
         _offerGoogleBrowserFallback.value = false
+        if (!_cloudAuthBusy.value) {
+            _activeAuthMethod.value = null
+        }
+    }
+
+    fun selectPhoneCountry(country: PhoneCountryOption) {
+        _phoneOtpState.update { it.copy(selectedCountry = country) }
+        if (!country.isEnabled || country.dialCode != PhoneCountryAndCarrierHelper.YEMEN_DIAL_CODE) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                PhoneCountryAndCarrierHelper.UNSUPPORTED_COUNTRY_MESSAGE,
+                "PHONE-COUNTRY-DISABLED"
+            )
+        } else {
+            _cloudAuthError.value = null
+        }
+    }
+
+    fun updatePhoneLocalDigits(raw: String) {
+        val sanitized = PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput(raw)
+        _phoneOtpState.update { it.copy(localDigits = sanitized) }
+        _cloudAuthError.value = null
+    }
+
+    fun resetPhoneOtpFlow(keepPhoneDigits: Boolean = true) {
+        phoneOtpCooldownJob?.cancel()
+        _cloudAuthError.value = null
+        _phoneOtpState.update { curr ->
+            PhoneOtpUiState(
+                step = PhoneOtpStep.ENTER_PHONE,
+                selectedCountry = curr.selectedCountry,
+                localDigits = if (keepPhoneDigits) curr.localDigits else "",
+                verifiedPhoneE164 = "",
+                verifiedSession = null,
+                resendCooldownSeconds = 0
+            )
+        }
+    }
+
+    private fun startOtpResendCooldown(seconds: Int = 60) {
+        phoneOtpCooldownJob?.cancel()
+        phoneOtpCooldownJob = viewModelScope.launch {
+            for (rem in seconds downTo 0) {
+                _phoneOtpState.update { it.copy(resendCooldownSeconds = rem) }
+                if (rem > 0) delay(1000L)
+            }
+        }
+    }
+
+    fun sendPhoneSignupOtp() {
+        if (_cloudAuthBusy.value) return
+        val current = _phoneOtpState.value
+        val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
+            current.selectedCountry,
+            current.localDigits
+        )
+        if (validationMsg != null) {
+            _cloudAuthError.value = validationMsg
+            return
+        }
+        val phoneE164 = PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PHONE_OTP"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            _offerGoogleBrowserFallback.value = false
+            try {
+                when (val res = SyncManager.sendPhoneSignupOtp(getApplication(), phoneE164)) {
+                    is SyncManager.PhoneOtpSendResult.Sent -> {
+                        withContext(Dispatchers.Main) {
+                            _phoneOtpState.update {
+                                it.copy(
+                                    step = PhoneOtpStep.VERIFY_OTP,
+                                    verifiedPhoneE164 = res.phoneE164
+                                )
+                            }
+                            startOtpResendCooldown(60)
+                            _userNotice.tryEmit("📩 تم إرسال رمز التحقق إلى ${res.phoneE164}")
+                        }
+                    }
+                    is SyncManager.PhoneOtpSendResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun verifyPhoneSignupOtp(otpCode: String) {
+        if (_cloudAuthBusy.value) return
+        val current = _phoneOtpState.value
+        val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
+        if (cleanOtp.length < 4) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى إدخال رمز التحقق المكون من 6 أرقام",
+                "AUTH-OTP-LEN"
+            )
+            return
+        }
+        val phoneE164 = current.verifiedPhoneE164.ifBlank {
+            PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PHONE_OTP"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.verifyPhoneSignupOtp(getApplication(), phoneE164, cleanOtp)) {
+                    is SyncManager.PhoneOtpVerifyResult.Verified -> {
+                        withContext(Dispatchers.Main) {
+                            phoneOtpCooldownJob?.cancel()
+                            _phoneOtpState.update {
+                                it.copy(
+                                    step = PhoneOtpStep.CREATE_PASSWORD,
+                                    verifiedPhoneE164 = res.phoneE164,
+                                    verifiedSession = res.session,
+                                    resendCooldownSeconds = 0
+                                )
+                            }
+                            _userNotice.tryEmit("✅ تم التحقق من رقم الهاتف؛ قم بإنشاء كلمة المرور الآن")
+                        }
+                    }
+                    is SyncManager.PhoneOtpVerifyResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun completePhoneOtpSignup(
+        displayName: String,
+        password: String,
+        confirmPassword: String,
+        referredByCode: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_cloudAuthBusy.value) return
+        val current = _phoneOtpState.value
+        val session = current.verifiedSession
+        if (session == null) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى إتمام التحقق من رمز SMS أولاً",
+                "AUTH-OTP-SESSION-MISSING"
+            )
+            return
+        }
+        if (displayName.trim().isBlank()) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى إدخال الاسم الكامل",
+                "AUTH-VAL-NAME"
+            )
+            return
+        }
+        if (password.length < 6) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
+                "AUTH-VAL-PASSWORD"
+            )
+            return
+        }
+        if (password != confirmPassword) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "كلمة المرور وتأكيد كلمة المرور غير متطابقتين",
+                "AUTH-VAL-PASSWORD-MATCH"
+            )
+            return
+        }
+        val phoneE164 = current.verifiedPhoneE164.ifBlank {
+            PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PHONE_OTP"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (
+                    val res = SyncManager.completePhoneOtpSignup(
+                        context = getApplication(),
+                        verifiedSession = session,
+                        phoneE164 = phoneE164,
+                        displayName = displayName.trim(),
+                        password = password,
+                        referredByCode = referredByCode
+                    )
+                ) {
+                    is AuthActionResult.Success -> {
+                        ensureRecoveredActiveWorkerRoomSettings()
+                        val baseMsg = "✅ تم إنشاء الحساب برقم الهاتف وتفعيله بنجاح"
+                        val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            if (res.account.canWrite) {
+                                _requireSubscriptionPaywall.value = false
+                            }
+                            resetPhoneOtpFlow(keepPhoneDigits = false)
+                            _userNotice.tryEmit(msg)
+                            _cloudAuthCompleted.tryEmit(Unit)
+                            onSuccess()
+                        }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
     }
 
     fun refreshSubscriptionStatus(isManual: Boolean = false) {
@@ -515,6 +763,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (_cloudAuthBusy.value) return
         viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "EMAIL"
             _cloudAuthBusy.value = true
             _cloudAuthError.value = null
             _offerGoogleBrowserFallback.value = false
@@ -550,6 +799,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
             }
         }
     }
@@ -579,15 +829,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun launchGoogleBrowserSignIn(onLaunchBrowser: () -> Unit) {
+        _cloudAuthError.value = null
+        _offerGoogleBrowserFallback.value = false
+        _activeAuthMethod.value = "GOOGLE"
+        onLaunchBrowser()
+    }
+
     fun signInWithGoogleNative(
         hostContext: android.content.Context,
         onTechnicalFallback: ((String) -> Unit)? = null
     ) {
         if (_cloudAuthBusy.value) return
         viewModelScope.launch {
+            _activeAuthMethod.value = "GOOGLE"
             _cloudAuthBusy.value = true
             _cloudAuthError.value = null
             _offerGoogleBrowserFallback.value = false
+            var handedOffToBrowser = false
             try {
                 when (val tokenRes = GoogleSignInHelper.signIn(hostContext)) {
                     is GoogleIdTokenResult.Success -> {
@@ -626,13 +885,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     is GoogleIdTokenResult.Error -> {
-                        _cloudAuthError.value = tokenRes.message
-                        _offerGoogleBrowserFallback.value = tokenRes.suggestBrowserFallback
                         if (tokenRes.isTechnicalFailure && onTechnicalFallback != null) {
+                            // Hand off seamlessly to Chrome Custom Tabs PKCE with zero error banner flash
+                            handedOffToBrowser = true
+                            _cloudAuthError.value = null
+                            _offerGoogleBrowserFallback.value = false
                             _isCloudRecoveryBusy.value = false
                             _cloudAuthBusy.value = false
                             onTechnicalFallback(tokenRes.message)
                         } else {
+                            _cloudAuthError.value = tokenRes.message
+                            _offerGoogleBrowserFallback.value = tokenRes.suggestBrowserFallback
                             val prefix = if (tokenRes.isCancelled) "⚠️ " else "❌ "
                             _userNotice.tryEmit("$prefix${tokenRes.message}")
                         }
@@ -641,12 +904,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _isCloudRecoveryBusy.value = false
                 _cloudAuthBusy.value = false
+                if (!handedOffToBrowser) {
+                    _activeAuthMethod.value = null
+                }
             }
         }
     }
 
     fun completeGoogleSignIn(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "GOOGLE"
             _cloudAuthBusy.value = true
             _isCloudRecoveryBusy.value = true
             _cloudAuthError.value = null
@@ -672,6 +939,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     is AuthActionResult.Error -> {
                         _cloudAuthError.value = res.message
+                        _offerGoogleBrowserFallback.value = true
                         withContext(Dispatchers.Main) {
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
@@ -680,13 +948,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _isCloudRecoveryBusy.value = false
                 _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
             }
         }
     }
 
     fun signInCloudAccount(emailOrPhone: String, password: String, onSuccess: () -> Unit = {}) {
         if (_cloudAuthBusy.value) return
+        val methodTag = if (emailOrPhone.contains("@")) "EMAIL" else "PHONE"
         viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = methodTag
             _cloudAuthBusy.value = true
             _isCloudRecoveryBusy.value = true
             _cloudAuthError.value = null
@@ -721,6 +992,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } finally {
                 _isCloudRecoveryBusy.value = false
                 _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
             }
         }
     }

@@ -428,7 +428,9 @@ object BackupManager {
     private suspend fun buildFullBackupGzipJsonInternal(
         context: Context,
         outputGzFile: File,
-        explicitDisplayName: String? = null
+        explicitDisplayName: String? = null,
+        ownerUserIdOverride: String? = null,
+        ownerEmailOverride: String? = null
     ): BackupFileSummary? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val registeredSet = linkedMapOf<String, String>()
@@ -506,11 +508,9 @@ object BackupManager {
 
             if (workerPayloads.isEmpty()) return null
 
-            val syncAcc = try {
-                com.example.sync.SyncManager.getAccountDirect(context)
-            } catch (_: Exception) {
-                null
-            }
+            val (resolvedOwnerId, resolvedOwnerEmail) = resolveActiveCloudOwner(context)
+            val finalOwnerId = ownerUserIdOverride?.trim()?.takeIf { it.isNotBlank() } ?: resolvedOwnerId
+            val finalOwnerEmail = ownerEmailOverride?.trim()?.takeIf { it.isNotBlank() } ?: resolvedOwnerEmail
             val createdAtMs = System.currentTimeMillis()
             val payload = GzipJsonBackupPayload(
                 createdAtMs = createdAtMs,
@@ -520,8 +520,8 @@ object BackupManager {
                 registeredUsers = workerPayloads.map { it.workerName },
                 archivedWorkers = archivedList,
                 workers = workerPayloads,
-                ownerUserId = syncAcc?.supabaseUserId?.trim()?.takeIf { it.isNotBlank() },
-                ownerEmail = syncAcc?.email?.trim()?.takeIf { it.isNotBlank() }
+                ownerUserId = finalOwnerId,
+                ownerEmail = finalOwnerEmail
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->

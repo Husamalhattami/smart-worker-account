@@ -209,7 +209,7 @@ object LicenseSecurityManager {
 
     @Synchronized
     fun clearForTests(context: Context) {
-        prefs(context).edit().clear().apply()
+        prefs(context).edit().clear().commit()
     }
 
     private fun privilegeRank(status: String): Int = when (status) {

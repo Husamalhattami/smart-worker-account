@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class TrialReadOnlyAndSecurityTest {
 
     private lateinit var context: Context
@@ -32,10 +32,10 @@ class TrialReadOnlyAndSecurityTest {
         context.deleteDatabase("core_sync_database")
         AppDatabase.closeDatabase()
         context.deleteDatabase("salary_database")
-        context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().apply()
-        context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().apply()
-        context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().apply()
-        context.getSharedPreferences("supabase_auth_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+        context.getSharedPreferences("sync_identity_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("sync_time_guard_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("supabase_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         LicenseSecurityManager.clearForTests(context)
         SalaryRepository.setWriteAccessCheckerForTests(null)
         SyncManager.resetTestHooks()

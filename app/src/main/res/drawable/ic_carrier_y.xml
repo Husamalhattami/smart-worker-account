@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <!-- Y Telecom branded badge: royal purple circle with crisp glowing Y -->
+    <path
+        android:fillColor="#6A1B9A"
+        android:pathData="M20,2 C29.94,2 38,10.06 38,20 C38,29.94 29.94,38 20,38 C10.06,38 2,29.94 2,20 C2,10.06 10.06,2 20,2 Z" />
+    <path
+        android:fillColor="#CE93D8"
+        android:pathData="M20,5 C28.28,5 35,11.72 35,20 C35,28.28 28.28,35 20,35 C11.72,35 5,28.28 5,20 C5,11.72 11.72,5 20,5 Z M20,7.4 C13.04,7.4 7.4,13.04 7.4,20 C7.4,26.96 13.04,32.6 20,32.6 C26.96,32.6 32.6,26.96 32.6,20 C32.6,13.04 26.96,7.4 20,7.4 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12.5,12.5 L16.8,12.5 L20.0,19.2 L23.2,12.5 L27.5,12.5 L22.0,22.8 L22.0,29.0 L18.0,29.0 L18.0,22.8 Z" />
+</vector>

@@ -838,6 +838,235 @@ object SyncManager {
         return targetWorker.trim().equals(linked, ignoreCase = true)
     }
 
+    sealed class PhoneOtpSendResult {
+        data class Sent(val phoneE164: String) : PhoneOtpSendResult()
+        data class Error(val message: String) : PhoneOtpSendResult()
+    }
+
+    sealed class PhoneOtpVerifyResult {
+        data class Verified(val phoneE164: String, val session: SupabaseSession) : PhoneOtpVerifyResult()
+        data class Error(val message: String) : PhoneOtpVerifyResult()
+    }
+
+    suspend fun sendPhoneSignupOtp(
+        context: Context,
+        phoneE164: String
+    ): PhoneOtpSendResult {
+        if (!transport.isConfigured()) {
+            return PhoneOtpSendResult.Error(
+                AppErrorFormatter.withCode("يرجى إعداد مفتاح Supabase في الإعدادات السحابية أولاً", "AUTH-CFG-MISSING")
+            )
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return PhoneOtpSendResult.Error(
+                AppErrorFormatter.withCode("لا يوجد اتصال بالإنترنت لإرسال رمز التحقق SMS.", "AUTH-OTP-OFFLINE")
+            )
+        }
+        val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        return when (val res = transport.sendPhoneOtp(context, cleanPhone, createUser = true)) {
+            is TransportCallResult.Success -> {
+                Log.d(TAG_AUTH, "sendPhoneSignupOtp succeeded for $cleanPhone")
+                PhoneOtpSendResult.Sent(cleanPhone)
+            }
+            is TransportCallResult.HttpError -> {
+                PhoneOtpSendResult.Error(
+                    AppErrorFormatter.withCode(
+                        friendlyAuthError(res.message),
+                        AppErrorFormatter.httpCode("AUTH-OTP-SEND", res.code, res.message),
+                        replaceExisting = true
+                    )
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                PhoneOtpSendResult.Error(
+                    AppErrorFormatter.withCode(
+                        "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${res.message}",
+                        AppErrorFormatter.networkCode("AUTH-OTP-SEND", res.message)
+                    )
+                )
+            }
+            TransportCallResult.NotConfigured -> PhoneOtpSendResult.Error(
+                AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
+            )
+        }
+    }
+
+    suspend fun verifyPhoneSignupOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): PhoneOtpVerifyResult {
+        if (!transport.isConfigured()) {
+            return PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("يرجى إعداد مفتاح Supabase أولاً", "AUTH-CFG-MISSING")
+            )
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("لا يوجد اتصال بالإنترنت للتحقق من رمز SMS.", "AUTH-OTP-OFFLINE")
+            )
+        }
+        val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        return when (val res = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
+            is TransportCallResult.Success -> {
+                Log.d(TAG_AUTH, "verifyPhoneSignupOtp succeeded: userId=${res.data.userId}")
+                PhoneOtpVerifyResult.Verified(cleanPhone, res.data)
+            }
+            is TransportCallResult.HttpError -> {
+                PhoneOtpVerifyResult.Error(
+                    AppErrorFormatter.withCode(
+                        friendlyAuthError(res.message),
+                        AppErrorFormatter.httpCode("AUTH-OTP-VERIFY", res.code, res.message),
+                        replaceExisting = true
+                    )
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                PhoneOtpVerifyResult.Error(
+                    AppErrorFormatter.withCode(
+                        "تعذر الاتصال بالخادم أثناء التحقق من الرمز: ${res.message}",
+                        AppErrorFormatter.networkCode("AUTH-OTP-VERIFY", res.message)
+                    )
+                )
+            }
+            TransportCallResult.NotConfigured -> PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
+            )
+        }
+    }
+
+    suspend fun completePhoneOtpSignup(
+        context: Context,
+        verifiedSession: SupabaseSession,
+        phoneE164: String,
+        displayName: String,
+        password: String,
+        referredByCode: String = ""
+    ): AuthActionResult = syncMutex.withLock {
+        val account0 = ensureInitializedOffline(context)
+        if (!transport.isConfigured()) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("يرجى إعداد مفتاح Supabase أولاً", "AUTH-CFG-MISSING")
+            )
+        }
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("لا يوجد اتصال بالإنترنت لإكمال التسجيل.", "AUTH-OFFLINE")
+            )
+        }
+        val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val normalizedRef = com.example.util.InviteReferralHelper.normalizeCode(referredByCode)
+            .ifBlank { getPendingReferralCode(context).orEmpty() }
+        if (normalizedRef.isNotBlank()) {
+            setPendingReferralCode(context, normalizedRef)
+        }
+        val cleanName = com.example.util.InviteReferralHelper.cleanDisplayName(
+            displayName.trim().ifBlank { account0.displayName }
+        )
+
+        val finalSession = when (
+            val profRes = transport.completePhoneOtpUserProfile(
+                context = context,
+                session = verifiedSession,
+                phoneE164 = cleanPhone,
+                password = password,
+                displayName = cleanName,
+                referredByCode = normalizedRef
+            )
+        ) {
+            is TransportCallResult.Success -> profRes.data
+            is TransportCallResult.HttpError -> {
+                return@withLock AuthActionResult.Error(
+                    AppErrorFormatter.withCode(
+                        friendlyAuthError(profRes.message),
+                        AppErrorFormatter.httpCode("AUTH-PHONE-PASS", profRes.code, profRes.message),
+                        replaceExisting = true
+                    )
+                )
+            }
+            is TransportCallResult.NetworkError -> {
+                return@withLock AuthActionResult.Error(
+                    AppErrorFormatter.withCode(
+                        "تعذر الاتصال بالخادم أثناء حفظ كلمة المرور: ${profRes.message}",
+                        AppErrorFormatter.networkCode("AUTH-PHONE-PASS", profRes.message)
+                    )
+                )
+            }
+            TransportCallResult.NotConfigured -> {
+                return@withLock AuthActionResult.Error(
+                    AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
+                )
+            }
+        }
+
+        val switched = prepareLocalWorkspaceForAuthenticatedSession(context, finalSession)
+        val dao = db(context).syncDao()
+        val baseAcc = if (switched) (dao.getAccountDirect() ?: account0) else account0
+        if (switched || !hasRealLocalWorkerData(context)) {
+            dao.clearAllSyncQueue()
+        }
+        val updatedLocal = baseAcc.copy(
+            displayName = cleanName.ifBlank { baseAcc.displayName },
+            phone = cleanPhone,
+            contactInfo = cleanPhone,
+            supabaseUserId = finalSession.userId,
+            isAuthenticatedUser = true,
+            isAdmin = false,
+            accountLinked = true,
+            initialBackfillDone = true
+        )
+        upsertSealedAccount(context, dao, updatedLocal)
+
+        val outboundDisplayName = com.example.util.InviteReferralHelper.encodeDisplayNameWithReferral(
+            displayName = updatedLocal.displayName,
+            referredByCode = normalizedRef,
+            ownInviteCode = com.example.util.InviteReferralHelper.codeForUser(updatedLocal.localUserId)
+        )
+        val outboundAccount = updatedLocal.copy(displayName = outboundDisplayName)
+        val meta = DeviceIdentityProvider.getDeviceMetadata(context)
+        val bootRes = transport.bootstrapOfflineAccount(
+            context = context,
+            session = finalSession,
+            account = outboundAccount,
+            device = meta,
+            firstInstall = dao.getFirstInstallEvent()
+        )
+        var syncWarning: String? = null
+        var finalAcc = when (bootRes) {
+            is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, finalSession)
+            is TransportCallResult.HttpError -> {
+                syncWarning = AppErrorFormatter.withCode(
+                    "تم التحقق وإنشاء الحساب لكن تعذر مزامنة الباقات بالكامل (HTTP ${bootRes.code}).",
+                    AppErrorFormatter.httpCode("AUTH-BOOT", bootRes.code, bootRes.message)
+                )
+                val fallback = transport.fetchOwnProfileFallback(context, finalSession)
+                if (fallback is TransportCallResult.Success && fallback.data.found) {
+                    applyServerStatus(context, dao, updatedLocal, fallback.data, finalSession)
+                } else updatedLocal
+            }
+            is TransportCallResult.NetworkError -> updatedLocal
+            TransportCallResult.NotConfigured -> updatedLocal
+        }
+        finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, finalSession)
+
+        val recovery = performUnifiedCloudRestore(context, finalSession, allowEmptyFoundSuccess = true)
+        val recoveredSummary = (recovery as? CloudRecoveryOutcome.Success)?.summary
+        if (recoveredSummary != null && recoveredSummary.workersCount > 0) {
+            recordCloudLinkedPrimaryWorker(
+                context,
+                recoveredSummary.activeWorker ?: recoveredSummary.recoveredWorkers.firstOrNull()
+            )
+        }
+        AuthActionResult.Success(
+            account = finalAcc,
+            recoveredWorkersCount = recoveredSummary?.workersCount ?: 0,
+            recoveredOperationsCount = recoveredSummary?.operationsCount ?: 0,
+            recoveredWorkers = recoveredSummary?.recoveredWorkers ?: emptyList(),
+            cloudSyncWarning = syncWarning
+        )
+    }
+
     suspend fun registerCloudCredentials(
         context: Context,
         displayName: String,
@@ -3225,6 +3454,20 @@ object SyncManager {
             combined.contains("email_not_confirmed", ignoreCase = true) ||
                 combined.contains("Email not confirmed", ignoreCase = true) ->
                 "لم يتم تأكيد البريد الإلكتروني لهذا الحساب بعد. يرجى تأكيد البريد أو تفعيله من Supabase Auth." to "AUTH-EMAIL-NOT-CONFIRMED"
+            combined.contains("otp_expired", ignoreCase = true) ||
+                combined.contains("Token has expired", ignoreCase = true) ||
+                combined.contains("INVALID_OTP_FORMAT", ignoreCase = true) ->
+                "رمز التحقق غير صحيح أو انتهت صلاحيته، يرجى إعادة المحاولة أو طلب رمز جديد." to "AUTH-OTP-INVALID"
+            combined.contains("sms_send_failed", ignoreCase = true) ||
+                combined.contains("sending confirmation sms", ignoreCase = true) ||
+                combined.contains("Smart-SMS-Gateway", ignoreCase = true) ->
+                "تعذر إرسال رسالة التحقق عبر بوابة Smart-SMS-Gateway، يرجى التأكد من الرقم والمحاولة لاحقاً." to "AUTH-SMS-GATEWAY"
+            combined.contains("phone_provider_disabled", ignoreCase = true) ||
+                combined.contains("Phone logins are disabled", ignoreCase = true) ||
+                combined.contains("Phone signups are disabled", ignoreCase = true) ->
+                "التحقق عبر رسائل SMS غير مفعل حالياً في إعدادات Supabase Auth." to "AUTH-PHONE-PROVIDER-DISABLED"
+            combined.contains("phone_exists", ignoreCase = true) ->
+                "رقم الهاتف مسجل مسبقاً، يرجى تسجيل الدخول برقم الهاتف وكلمة المرور." to "AUTH-PHONE-EXISTS"
             combined.contains("invalid_credentials", ignoreCase = true) ||
                 combined.contains("Invalid login", ignoreCase = true) ||
                 combined.contains("invalid_grant", ignoreCase = true) ->
@@ -3243,7 +3486,7 @@ object SyncManager {
                 combined.contains("rate limit", ignoreCase = true) ->
                 "تم تجاوز عدد المحاولات المسموح بها، يرجى الانتظار دقيقة ثم المحاولة مجدداً." to "AUTH-RATE-LIMIT"
             combined.contains("INVALID_PHONE_FORMAT", ignoreCase = true) ->
-                "يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)." to "AUTH-PHONE-INVALID"
+                "يرجى إدخال رقم جوال صحيح (9 أرقام يمني بعد +967)." to "AUTH-PHONE-INVALID"
             combined.contains("INVALID_EMAIL_FORMAT", ignoreCase = true) ||
                 combined.contains("email_address_invalid", ignoreCase = true) ->
                 "صيغة البريد الإلكتروني أو رقم الهاتف غير صالحة." to "AUTH-EMAIL-INVALID"

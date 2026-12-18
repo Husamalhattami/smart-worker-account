@@ -662,7 +662,7 @@ BEGIN
         SELECT id INTO v_existing_profile_id
         FROM public.profiles
         WHERE auth_user_id IS NULL
-          AND phone = v_verified_phone
+          AND (phone = v_verified_phone OR ltrim(phone, '+') = ltrim(v_verified_phone, '+'))
         LIMIT 1;
     END IF;
 

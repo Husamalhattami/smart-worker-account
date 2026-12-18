@@ -185,8 +185,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val cachedPaymentsState by viewModel.cachedPaymentsState.collectAsStateWithLifecycle()
     val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
     val cloudAuthBusy by viewModel.cloudAuthBusy.collectAsStateWithLifecycle()
+    val activeAuthMethod by viewModel.activeAuthMethod.collectAsStateWithLifecycle()
     val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
     val offerGoogleBrowserFallback by viewModel.offerGoogleBrowserFallback.collectAsStateWithLifecycle()
+    val phoneOtpState by viewModel.phoneOtpState.collectAsStateWithLifecycle()
     val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
     val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
     val plansSyncError by viewModel.plansSyncError.collectAsStateWithLifecycle()
@@ -1826,7 +1828,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         CloudAuthDialog(
             account = localAccountState,
             isBusy = cloudAuthBusy,
+            activeAuthMethod = activeAuthMethod,
             errorMessage = cloudAuthError,
+            phoneOtpState = phoneOtpState,
             initialReferralCode = com.example.sync.SyncManager.getPendingReferralCode(context).orEmpty(),
             onReferralCodeEntered = { code ->
                 com.example.sync.SyncManager.setPendingReferralCode(context, code)
@@ -1850,9 +1854,51 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             showGoogleBrowserFallback = offerGoogleBrowserFallback,
             onGoogleBrowserSignIn = {
-                launchGoogleOAuthSheet(activity ?: context, viewModel)
+                viewModel.launchGoogleBrowserSignIn {
+                    launchGoogleOAuthSheet(activity ?: context, viewModel)
+                }
             },
-            onDismiss = { showCloudAuthDialog = false }
+            onSelectPhoneCountry = { country ->
+                viewModel.selectPhoneCountry(country)
+            },
+            onUpdatePhoneDigits = { rawDigits ->
+                viewModel.updatePhoneLocalDigits(rawDigits)
+            },
+            onSendPhoneOtp = {
+                viewModel.sendPhoneSignupOtp()
+            },
+            onVerifyPhoneOtp = { otpCode ->
+                viewModel.verifyPhoneSignupOtp(otpCode)
+            },
+            onCompletePhoneOtp = { displayName, password, confirmPassword, refCode ->
+                viewModel.completePhoneOtpSignup(
+                    displayName = displayName,
+                    password = password,
+                    confirmPassword = confirmPassword,
+                    referredByCode = refCode
+                ) {
+                    showCloudAuthDialog = false
+                    userRequestedAccountSwitch = false
+                    hasGreeted = false
+                }
+            },
+            onResetPhoneOtp = { keepDigits ->
+                viewModel.resetPhoneOtpFlow(keepPhoneDigits = keepDigits)
+            },
+            onPhoneSignIn = { phoneE164, pass ->
+                viewModel.signInCloudAccount(phoneE164, pass) {
+                    showCloudAuthDialog = false
+                    userRequestedAccountSwitch = false
+                    hasGreeted = false
+                }
+            },
+            onClearError = {
+                viewModel.clearCloudAuthError()
+            },
+            onDismiss = {
+                viewModel.clearCloudAuthError()
+                showCloudAuthDialog = false
+            }
         )
     }
 

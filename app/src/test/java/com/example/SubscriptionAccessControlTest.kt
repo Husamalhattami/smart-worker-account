@@ -494,6 +494,30 @@ open class FakeSupabaseTransport : SupabaseTransport {
         context: Context, emailOrPhone: String, password: String
     ): TransportCallResult<SupabaseSession> = TransportCallResult.Success(getSavedSession(context)!!)
 
+    override suspend fun sendPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        createUser: Boolean
+    ): TransportCallResult<Boolean> = TransportCallResult.Success(true)
+
+    override suspend fun verifyPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): TransportCallResult<SupabaseSession> {
+        val base = getSavedSession(context)!!
+        return TransportCallResult.Success(base.copy(phone = phoneE164))
+    }
+
+    override suspend fun completePhoneOtpUserProfile(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String,
+        password: String,
+        displayName: String,
+        referredByCode: String
+    ): TransportCallResult<SupabaseSession> = TransportCallResult.Success(session.copy(phone = phoneE164))
+
     override suspend fun resolveOAuthSessionFromTokens(
         context: Context,
         accessToken: String,

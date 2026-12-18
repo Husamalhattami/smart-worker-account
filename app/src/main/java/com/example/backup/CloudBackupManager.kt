@@ -182,7 +182,11 @@ object CloudBackupManager {
         val activeStatus = getCurrentStatus(context)
         saveStatus(context, activeStatus.copy(status = "RUNNING", lastError = ""), ownerUserId = session.userId)
 
-        val (summary, gzBytes) = BackupManager.exportCloudBackupJsonGzBytes(context)
+        val (summary, gzBytes) = BackupManager.exportCloudBackupJsonGzBytes(
+            context = context,
+            ownerUserId = session.userId,
+            ownerEmail = session.email
+        )
         if (summary == null || gzBytes == null || gzBytes.isEmpty()) {
             val err = AppErrorFormatter.withCode(
                 "تعذر تجهيز أو التحقق من سلامة ملف النسخة الاحتياطية المضغوطة قبل الرفع.",

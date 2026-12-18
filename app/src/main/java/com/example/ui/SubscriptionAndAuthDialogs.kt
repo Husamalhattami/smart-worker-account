@@ -2,8 +2,10 @@ package com.example.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +16,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -39,9 +42,17 @@ import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.util.AppErrorFormatter
+import com.example.util.PhoneCountryOption
+import com.example.viewmodel.PhoneOtpStep
+import com.example.viewmodel.PhoneOtpUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private enum class CloudAuthMethodSection {
+    EMAIL_GOOGLE,
+    PHONE
+}
 
 @Composable
 fun CloudAuthDialog(
@@ -53,24 +64,67 @@ fun CloudAuthDialog(
     onGoogleSignIn: () -> Unit = {},
     showGoogleBrowserFallback: Boolean = false,
     onGoogleBrowserSignIn: () -> Unit = {},
+    activeAuthMethod: String? = null,
+    phoneOtpState: PhoneOtpUiState = PhoneOtpUiState(),
+    onSelectPhoneCountry: (PhoneCountryOption) -> Unit = {},
+    onUpdatePhoneDigits: (String) -> Unit = {},
+    onSendPhoneOtp: () -> Unit = {},
+    onVerifyPhoneOtp: (String) -> Unit = {},
+    onCompletePhoneOtp: (
+        displayName: String,
+        password: String,
+        confirmPassword: String,
+        referredByCode: String
+    ) -> Unit = { _, _, _, _ -> },
+    onResetPhoneOtp: (keepPhoneDigits: Boolean) -> Unit = {},
+    onPhoneSignIn: (phoneE164: String, password: String) -> Unit = { _, _ -> },
+    onClearError: () -> Unit = {},
     initialSignInMode: Boolean = true,
     initialReferralCode: String = "",
     onReferralCodeEntered: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var isSignInMode by remember(initialSignInMode) { mutableStateOf(initialSignInMode) }
+    var selectedSection by remember {
+        mutableStateOf(
+            if (phoneOtpState.step != PhoneOtpStep.ENTER_PHONE) {
+                CloudAuthMethodSection.PHONE
+            } else {
+                CloudAuthMethodSection.EMAIL_GOOGLE
+            }
+        )
+    }
     var name by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
-    var emailOrPhone by remember(account?.email, account?.phone) {
-        mutableStateOf(account?.email?.ifBlank { account.phone }.orEmpty())
+    var emailOrPhone by remember(account?.email) {
+        mutableStateOf(account?.email.orEmpty())
     }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var referralCode by remember(initialReferralCode) { mutableStateOf(initialReferralCode) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var activeAuthAction by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(isBusy) {
-        if (!isBusy) activeAuthAction = null
+
+    LaunchedEffect(isBusy, activeAuthMethod) {
+        if (!isBusy) {
+            activeAuthAction = null
+        } else if (activeAuthMethod != null) {
+            activeAuthAction = activeAuthMethod
+            if (activeAuthMethod == "PHONE" || activeAuthMethod == "PHONE_OTP") {
+                selectedSection = CloudAuthMethodSection.PHONE
+            } else if (activeAuthMethod == "GOOGLE" || activeAuthMethod == "EMAIL") {
+                selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+            }
+        }
     }
+
+    val isEmailLoading = isBusy && (
+        activeAuthMethod == "EMAIL" ||
+            (activeAuthMethod == null && activeAuthAction == "SUBMIT")
+        )
+    val isGoogleLoading = isBusy && (
+        activeAuthMethod == "GOOGLE" ||
+            (activeAuthMethod == null && activeAuthAction == "GOOGLE")
+        )
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -99,269 +153,491 @@ fun CloudAuthDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(28.dp))
+                        Icon(
+                            Icons.Default.VerifiedUser,
+                            contentDescription = null,
+                            tint = EarnedBlue,
+                            modifier = Modifier.size(28.dp)
+                        )
                         Column {
                             Text(
-                                text = if (isSignInMode) "تسجيل الدخول واستعادة الحساب" else "ربط الحساب المركزي",
+                                text = if (isSignInMode) "تسجيل الدخول واستعادة الحساب" else "إنشاء وربط حساب جديد",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = "لحفظ اشتراكك واستعادة بياناتك عند تغيير الهاتف",
+                                text = "اختر طريقة التسجيل أو الدخول المناسبة لك",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textMuted
                             )
                         }
                     }
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("إغلاق", color = LocalAppColors.current.textSub)
                     }
                 }
 
-                // Mode Switcher
+                // Mode Switcher: Sign Up vs Sign In
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
                         selected = !isSignInMode,
-                        onClick = { isSignInMode = false; validationError = null },
+                        onClick = {
+                            if (!isBusy) {
+                                isSignInMode = false
+                                validationError = null
+                                onClearError()
+                            }
+                        },
                         label = { Text("إنشاء / ربط حساب") },
-                        modifier = Modifier.weight(1f).testTag("auth_mode_signup")
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_mode_signup")
                     )
                     FilterChip(
                         selected = isSignInMode,
-                        onClick = { isSignInMode = true; validationError = null },
-                        label = { Text("لدي حساب مسبق") },
-                        modifier = Modifier.weight(1f).testTag("auth_mode_signin")
-                    )
-                }
-
-                if (!isSignInMode) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it; validationError = null },
-                        label = { Text("الاسم الكامل") },
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("auth_name_input")
-                    )
-                }
-
-                OutlinedTextField(
-                    value = emailOrPhone,
-                    onValueChange = { emailOrPhone = it; validationError = null },
-                    label = { Text("البريد الإلكتروني أو رقم الهاتف") },
-                    leadingIcon = { Icon(Icons.Default.AlternateEmail, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("auth_contact_input")
-                )
-
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it; validationError = null },
-                    label = { Text("كلمة المرور (6 أحرف فأكثر)") },
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "إظهار/إخفاء كلمة المرور"
-                            )
-                        }
-                    },
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("auth_password_input")
-                )
-
-                if (!isSignInMode) {
-                    OutlinedTextField(
-                        value = referralCode,
-                        onValueChange = {
-                            referralCode = it
-                            onReferralCodeEntered(it.trim())
-                            validationError = null
-                        },
-                        label = { Text("كود الدعوة (اختياري)") },
-                        placeholder = { Text("مثال: SW-AB12CD") },
-                        leadingIcon = { Icon(Icons.Default.CardGiftcard, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("auth_referral_code_input")
-                    )
-                }
-
-                val displayError = validationError ?: errorMessage
-                if (!displayError.isNullOrBlank()) {
-                    Surface(
-                        color = CrimsonRed.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = displayError,
-                            color = CrimsonRed,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        val contactTrim = SupabaseClient.normalizeDigitsAndStripBidi(emailOrPhone)
-                        if (!isSignInMode && name.trim().isBlank()) {
-                            validationError = AppErrorFormatter.withCode(
-                                "يرجى إدخال الاسم الكامل",
-                                "AUTH-VAL-NAME"
-                            )
-                            return@Button
-                        }
-                        if (!SupabaseClient.isValidAuthContact(contactTrim)) {
-                            validationError = if (contactTrim.contains("@")) {
-                                AppErrorFormatter.withCode(
-                                    "يرجى إدخال بريد إلكتروني صحيح",
-                                    "AUTH-VAL-EMAIL"
-                                )
-                            } else {
-                                AppErrorFormatter.withCode(
-                                    "يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)",
-                                    "AUTH-VAL-PHONE"
-                                )
-                            }
-                            return@Button
-                        }
-                        if (password.length < 6) {
-                            validationError = AppErrorFormatter.withCode(
-                                "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
-                                "AUTH-VAL-PASSWORD"
-                            )
-                            return@Button
-                        }
-                        validationError = null
-                        activeAuthAction = "SUBMIT"
-                        onReferralCodeEntered(referralCode.trim())
-                        if (isSignInMode) {
-                            onSignIn(contactTrim, password)
-                        } else {
-                            onRegister(name.trim(), contactTrim, password)
-                        }
-                    },
-                    enabled = !isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("auth_submit_button")
-                ) {
-                    if (isBusy && activeAuthAction != "GOOGLE") {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                    } else {
-                        Text(
-                            text = if (isSignInMode) "دخول واستعادة بياناتي" else "حفظ وربط الحساب",
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    HorizontalDivider(
-                        modifier = Modifier.weight(1f),
-                        color = LocalAppColors.current.border
-                    )
-                    Text(
-                        text = "أو",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LocalAppColors.current.textMuted
-                    )
-                    HorizontalDivider(
-                        modifier = Modifier.weight(1f),
-                        color = LocalAppColors.current.border
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        validationError = null
-                        activeAuthAction = "GOOGLE"
-                        if (referralCode.isNotBlank()) {
-                            onReferralCodeEntered(referralCode.trim())
-                        }
-                        onGoogleSignIn()
-                    },
-                    enabled = !isBusy,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, LocalAppColors.current.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .testTag("auth_google_signin_button")
-                ) {
-                    if (isBusy && activeAuthAction == "GOOGLE") {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = EarnedBlue)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "جاري المصادقة عبر Google...",
-                            fontWeight = FontWeight.Bold,
-                            color = LocalAppColors.current.text
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.AccountCircle,
-                            contentDescription = "تسجيل الدخول عبر Google",
-                            tint = EarnedBlue
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "المتابعة بحساب Google",
-                            fontWeight = FontWeight.Bold,
-                            color = LocalAppColors.current.text
-                        )
-                    }
-                }
-
-                if (showGoogleBrowserFallback) {
-                    Button(
                         onClick = {
-                            validationError = null
-                            activeAuthAction = "GOOGLE"
-                            if (referralCode.isNotBlank()) {
-                                onReferralCodeEntered(referralCode.trim())
+                            if (!isBusy) {
+                                isSignInMode = true
+                                validationError = null
+                                onClearError()
                             }
-                            onGoogleBrowserSignIn()
                         },
-                        enabled = !isBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EarnedBlue.copy(alpha = 0.14f),
-                            contentColor = EarnedBlue
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.65f)),
+                        label = { Text("لدي حساب مسبق") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_mode_signin")
+                    )
+                }
+
+                // METHOD 1 (TOP): Email & Google Sign-In / Sign-Up
+                val emailSelected = selectedSection == CloudAuthMethodSection.EMAIL_GOOGLE
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (emailSelected) LocalAppColors.current.bg.copy(alpha = 0.55f) else LocalAppColors.current.bg,
+                    border = BorderStroke(
+                        width = if (emailSelected) 1.5.dp else 1.dp,
+                        color = if (emailSelected) EarnedBlue.copy(alpha = 0.55f) else LocalAppColors.current.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_method_email_card")
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("auth_google_browser_fallback_button")
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInBrowser,
-                            contentDescription = "الدخول الآمن عبر صفحة Google",
-                            tint = EarnedBlue
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "الدخول الآمن عبر صفحة Google (بديل)",
-                            fontWeight = FontWeight.Bold,
-                            color = EarnedBlue
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isBusy) {
+                                    selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+                                    validationError = null
+                                    onClearError()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AlternateEmail,
+                                    contentDescription = "البريد الإلكتروني",
+                                    tint = EarnedBlue
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isSignInMode) {
+                                            "الدخول عبر البريد الإلكتروني أو Google"
+                                        } else {
+                                            "التسجيل عبر البريد الإلكتروني"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = "دخول سريع بالبريد أو حساب Google",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textMuted
+                                    )
+                                }
+                            }
+                            RadioButton(
+                                selected = emailSelected,
+                                onClick = {
+                                    if (!isBusy) {
+                                        selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+                                        validationError = null
+                                        onClearError()
+                                    }
+                                }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = emailSelected) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (!isSignInMode) {
+                                    OutlinedTextField(
+                                        value = name,
+                                        onValueChange = { name = it; validationError = null },
+                                        label = { Text("الاسم الكامل") },
+                                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("auth_name_input")
+                                    )
+                                }
+
+                                OutlinedTextField(
+                                    value = emailOrPhone,
+                                    onValueChange = { emailOrPhone = it; validationError = null },
+                                    label = { Text("البريد الإلكتروني") },
+                                    placeholder = { Text("name@example.com") },
+                                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_contact_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = { password = it; validationError = null },
+                                    label = { Text("كلمة المرور (6 أحرف فأكثر)") },
+                                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                    trailingIcon = {
+                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                            Icon(
+                                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = "إظهار/إخفاء كلمة المرور"
+                                            )
+                                        }
+                                    },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_password_input")
+                                )
+
+                                if (!isSignInMode) {
+                                    OutlinedTextField(
+                                        value = referralCode,
+                                        onValueChange = {
+                                            referralCode = it
+                                            onReferralCodeEntered(it.trim())
+                                            validationError = null
+                                        },
+                                        label = { Text("كود الدعوة (اختياري)") },
+                                        placeholder = { Text("مثال: SW-AB12CD") },
+                                        leadingIcon = { Icon(Icons.Default.CardGiftcard, contentDescription = null) },
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("auth_referral_code_input")
+                                    )
+                                }
+
+                                val displayError = validationError ?: errorMessage
+                                if (!displayError.isNullOrBlank()) {
+                                    Surface(
+                                        color = CrimsonRed.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = displayError,
+                                            color = CrimsonRed,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val contactTrim = SupabaseClient.normalizeDigitsAndStripBidi(emailOrPhone)
+                                        if (!isSignInMode && name.trim().isBlank()) {
+                                            validationError = AppErrorFormatter.withCode(
+                                                "يرجى إدخال الاسم الكامل",
+                                                "AUTH-VAL-NAME"
+                                            )
+                                            return@Button
+                                        }
+                                        if (!SupabaseClient.isValidAuthContact(contactTrim)) {
+                                            validationError = AppErrorFormatter.withCode(
+                                                "يرجى إدخال بريد إلكتروني صحيح",
+                                                "AUTH-VAL-EMAIL"
+                                            )
+                                            return@Button
+                                        }
+                                        if (password.length < 6) {
+                                            validationError = AppErrorFormatter.withCode(
+                                                "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
+                                                "AUTH-VAL-PASSWORD"
+                                            )
+                                            return@Button
+                                        }
+                                        validationError = null
+                                        activeAuthAction = "SUBMIT"
+                                        onReferralCodeEntered(referralCode.trim())
+                                        if (isSignInMode) {
+                                            onSignIn(contactTrim, password)
+                                        } else {
+                                            onRegister(name.trim(), contactTrim, password)
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .testTag("auth_submit_button")
+                                ) {
+                                    if (isEmailLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (isSignInMode) "دخول واستعادة بياناتي" else "حفظ وربط الحساب",
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.weight(1f),
+                                        color = LocalAppColors.current.border
+                                    )
+                                    Text(
+                                        text = "أو",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = LocalAppColors.current.textMuted
+                                    )
+                                    HorizontalDivider(
+                                        modifier = Modifier.weight(1f),
+                                        color = LocalAppColors.current.border
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        validationError = null
+                                        activeAuthAction = "GOOGLE"
+                                        if (referralCode.isNotBlank()) {
+                                            onReferralCodeEntered(referralCode.trim())
+                                        }
+                                        onGoogleSignIn()
+                                    },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .testTag("auth_google_signin_button")
+                                ) {
+                                    if (isGoogleLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "جاري المصادقة عبر Google...",
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountCircle,
+                                            contentDescription = "تسجيل الدخول عبر Google",
+                                            tint = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "المتابعة بحساب Google",
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                    }
+                                }
+
+                                if (showGoogleBrowserFallback) {
+                                    Button(
+                                        onClick = {
+                                            validationError = null
+                                            activeAuthAction = "GOOGLE"
+                                            if (referralCode.isNotBlank()) {
+                                                onReferralCodeEntered(referralCode.trim())
+                                            }
+                                            onGoogleBrowserSignIn()
+                                        },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = EarnedBlue.copy(alpha = 0.14f),
+                                            contentColor = EarnedBlue
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp)
+                                            .testTag("auth_google_browser_fallback_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInBrowser,
+                                            contentDescription = "الدخول الآمن عبر صفحة Google",
+                                            tint = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "الدخول الآمن عبر صفحة Google (بديل)",
+                                            fontWeight = FontWeight.Bold,
+                                            color = EarnedBlue
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // METHOD 2 (BOTTOM): Phone Registration & Sign-In (+967 Yemen + Carriers + SMS OTP)
+                val phoneSelected = selectedSection == CloudAuthMethodSection.PHONE
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (phoneSelected) LocalAppColors.current.bg.copy(alpha = 0.55f) else LocalAppColors.current.bg,
+                    border = BorderStroke(
+                        width = if (phoneSelected) 1.5.dp else 1.dp,
+                        color = if (phoneSelected) EmeraldGreen.copy(alpha = 0.65f) else LocalAppColors.current.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_method_phone_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isBusy) {
+                                    selectedSection = CloudAuthMethodSection.PHONE
+                                    validationError = null
+                                    onClearError()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhoneAndroid,
+                                    contentDescription = "التسجيل عبر رقم الهاتف",
+                                    tint = EmeraldGreen
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isSignInMode) {
+                                            "الدخول عبر رقم الهاتف"
+                                        } else {
+                                            "التسجيل عبر رقم الهاتف"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = if (isSignInMode) {
+                                            "اليمن (+967) بالرقم وكلمة المرور"
+                                        } else {
+                                            "التحقق برسالة SMS • اليمن (+967) فقط حالياً"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textMuted
+                                    )
+                                }
+                            }
+                            RadioButton(
+                                selected = phoneSelected,
+                                onClick = {
+                                    if (!isBusy) {
+                                        selectedSection = CloudAuthMethodSection.PHONE
+                                        validationError = null
+                                        onClearError()
+                                    }
+                                }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = phoneSelected) {
+                            PhoneAuthSection(
+                                isSignInMode = isSignInMode,
+                                isBusy = isBusy,
+                                activeAuthMethod = activeAuthMethod ?: activeAuthAction,
+                                phoneOtpState = phoneOtpState,
+                                externalError = errorMessage,
+                                initialDisplayName = account?.displayName.orEmpty(),
+                                initialReferralCode = referralCode,
+                                onReferralCodeEntered = { code ->
+                                    referralCode = code
+                                    onReferralCodeEntered(code)
+                                },
+                                onSelectCountry = onSelectPhoneCountry,
+                                onUpdatePhoneDigits = onUpdatePhoneDigits,
+                                onSendPhoneOtp = onSendPhoneOtp,
+                                onVerifyPhoneOtp = onVerifyPhoneOtp,
+                                onCompletePhoneOtp = onCompletePhoneOtp,
+                                onResetPhoneOtp = onResetPhoneOtp,
+                                onPhoneSignIn = { e164, pass ->
+                                    activeAuthAction = "PHONE"
+                                    onPhoneSignIn(e164, pass)
+                                }
+                            )
+                        }
                     }
                 }
             }

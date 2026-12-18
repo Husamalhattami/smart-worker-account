@@ -18,7 +18,8 @@ data class SupabaseSession(
     val userId: String,
     val expiresAtMs: Long,
     val isAnonymous: Boolean = true,
-    val email: String = ""
+    val email: String = "",
+    val phone: String = ""
 )
 
 data class ResolvedOAuthSession(
@@ -346,6 +347,27 @@ interface SupabaseTransport {
         password: String
     ): TransportCallResult<SupabaseSession>
 
+    suspend fun sendPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        createUser: Boolean = true
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
+
+    suspend fun verifyPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): TransportCallResult<SupabaseSession> = TransportCallResult.NotConfigured
+
+    suspend fun completePhoneOtpUserProfile(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String,
+        password: String,
+        displayName: String,
+        referredByCode: String = ""
+    ): TransportCallResult<SupabaseSession> = TransportCallResult.NotConfigured
+
     suspend fun resolveOAuthSessionFromTokens(
         context: Context,
         accessToken: String,
@@ -574,6 +596,7 @@ object SupabaseClient : SupabaseTransport {
     private const val KEY_REFRESH_TOKEN = "refresh_token"
     private const val KEY_USER_ID = "user_id"
     private const val KEY_USER_EMAIL = "user_email"
+    private const val KEY_USER_PHONE = "user_phone"
     private const val KEY_EXPIRES_AT = "expires_at"
     private const val KEY_IS_ANON = "is_anonymous"
     private const val KEY_OAUTH_PKCE_VERIFIER = "oauth_pkce_verifier"
@@ -681,6 +704,7 @@ object SupabaseClient : SupabaseTransport {
         val refresh = SecurePrefsHelper.decryptSecret(rawRefresh).trim()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim()
         val email = prefs.getString(KEY_USER_EMAIL, null)?.trim().orEmpty()
+        val phone = prefs.getString(KEY_USER_PHONE, null)?.trim().orEmpty()
         val exp = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val isAnon = prefs.getBoolean(KEY_IS_ANON, true)
         if (!rawToken.isNullOrBlank() && token.isBlank()) {
@@ -697,7 +721,8 @@ object SupabaseClient : SupabaseTransport {
             userId = userId,
             expiresAtMs = exp,
             isAnonymous = isAnon,
-            email = email
+            email = email,
+            phone = phone
         )
         val needsTokenMigration = !rawToken.isNullOrBlank() && !SecurePrefsHelper.isEncryptedSecret(rawToken)
         val needsRefreshMigration = !rawRefresh.isNullOrBlank() && !SecurePrefsHelper.isEncryptedSecret(rawRefresh)
@@ -708,8 +733,11 @@ object SupabaseClient : SupabaseTransport {
     }
 
     internal fun saveSession(context: Context, session: SupabaseSession) {
+        val claims = if (session.accessToken.isNotBlank()) decodeJwtClaims(session.accessToken) else null
         val resolvedEmail = session.email.trim()
-            .ifBlank { decodeJwtClaims(session.accessToken)?.optString("email", "")?.trim().orEmpty() }
+            .ifBlank { claims?.optString("email", "")?.trim().orEmpty() }
+        val resolvedPhone = session.phone.trim()
+            .ifBlank { claims?.optString("phone", "")?.trim().orEmpty() }
         val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
         val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
         val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
@@ -717,13 +745,14 @@ object SupabaseClient : SupabaseTransport {
             .putString(KEY_REFRESH_TOKEN, encRefresh)
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USER_EMAIL, resolvedEmail)
+            .putString(KEY_USER_PHONE, resolvedPhone)
             .putLong(KEY_EXPIRES_AT, session.expiresAtMs)
             .putBoolean(KEY_IS_ANON, session.isAnonymous)
             .commit()
         val roundTripOk = SecurePrefsHelper.decryptSecret(encAccess).isNotBlank()
         Log.d(
             TAG_AUTH,
-            "saveSession: userId=${session.userId}, isAnon=${session.isAnonymous}, hasEmail=${resolvedEmail.isNotBlank()}, encrypted=${SecurePrefsHelper.isEncryptedSecret(encAccess)}, committed=$committed, roundTripOk=$roundTripOk"
+            "saveSession: userId=${session.userId}, isAnon=${session.isAnonymous}, hasEmail=${resolvedEmail.isNotBlank()}, hasPhone=${resolvedPhone.isNotBlank()}, encrypted=${SecurePrefsHelper.isEncryptedSecret(encAccess)}, committed=$committed, roundTripOk=$roundTripOk"
         )
     }
 
@@ -870,6 +899,10 @@ object SupabaseClient : SupabaseTransport {
             ?.ifBlank { obj.optString("email", "").trim() }
             ?.ifBlank { claims?.optString("email", "")?.trim() }
             .orEmpty()
+        val phone = userObj?.optString("phone", "")?.trim()
+            ?.ifBlank { obj.optString("phone", "").trim() }
+            ?.ifBlank { claims?.optString("phone", "")?.trim() }
+            .orEmpty()
         if (access.isBlank() || refresh.isBlank() || userId.isBlank()) return null
         return SupabaseSession(
             accessToken = access,
@@ -877,7 +910,8 @@ object SupabaseClient : SupabaseTransport {
             userId = userId,
             expiresAtMs = System.currentTimeMillis() + expiresIn * 1000L,
             isAnonymous = isAnon,
-            email = email
+            email = email,
+            phone = phone
         )
     }
 
@@ -1108,9 +1142,24 @@ object SupabaseClient : SupabaseTransport {
                 isRetryable = false
             )
         }
-        val (resolvedEmail, _) = normalizeAuthEmail(emailOrPhone)
+        val (resolvedEmail, canonicalPhone) = normalizeAuthEmail(emailOrPhone)
+        val isPhoneLogin = !emailOrPhone.contains("@")
         val isPhoneAlias = isSyntheticPhoneEmail(resolvedEmail)
-        Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneAlias=$isPhoneAlias")
+        Log.d(TAG_AUTH, "signInWithCredentials start: host=${baseUrl()}, isPhoneLogin=$isPhoneLogin, isPhoneAlias=$isPhoneAlias")
+
+        // For phone logins, try real Supabase Phone + Password auth first (OTP-verified users),
+        // then fall back seamlessly to synthetic-email phone accounts and legacy aliases.
+        if (isPhoneLogin && canonicalPhone.isNotBlank()) {
+            val nativePhoneRes = executePhonePasswordGrantSignIn(context, canonicalPhone, password)
+            if (nativePhoneRes is TransportCallResult.Success) {
+                Log.d(TAG_AUTH, "signInWithCredentials matched native Supabase phone user cleanly")
+                return nativePhoneRes
+            }
+            if (nativePhoneRes is TransportCallResult.NetworkError) {
+                return nativePhoneRes
+            }
+        }
+
         val primary = executePasswordGrantSignIn(context, resolvedEmail, password)
         if (primary is TransportCallResult.HttpError && isPhoneAlias && primary.code == 400) {
             for (legacyAlias in buildLegacyPhoneSignInAliases(emailOrPhone, resolvedEmail)) {
@@ -1122,6 +1171,175 @@ object SupabaseClient : SupabaseTransport {
             }
         }
         return primary
+    }
+
+    private fun executePhonePasswordGrantSignIn(
+        context: Context,
+        phoneE164: String,
+        password: String
+    ): TransportCallResult<SupabaseSession> {
+        return try {
+            val payload = JSONObject()
+                .put("phone", phoneE164.trim())
+                .put("password", password)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/token?grant_type=password")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(TAG_AUTH, "executePhonePasswordGrantSignIn HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                val session = parseAuthSession(text, defaultAnon = false)
+                    ?: return TransportCallResult.HttpError(401, "بيانات الدخول غير صحيحة", false)
+                val normalizedSession = if (session.phone.isBlank()) session.copy(phone = phoneE164.trim()) else session
+                saveSession(context, normalizedSession)
+                TransportCallResult.Success(normalizedSession)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "executePhonePasswordGrantSignIn NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun sendPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        createUser: Boolean
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        if (cleanPhone.isBlank()) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("phone", cleanPhone)
+                .put("create_user", createUser)
+                .put("channel", "sms")
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/otp")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "sendPhoneOtp HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                Log.d(TAG_AUTH, "sendPhoneOtp succeeded via Supabase SMS hook/gateway")
+                TransportCallResult.Success(true)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "sendPhoneOtp NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun verifyPhoneOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): TransportCallResult<SupabaseSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+            return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("phone", cleanPhone)
+                .put("token", cleanOtp)
+                .put("type", "sms")
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/verify")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "verifyPhoneOtp HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                val session = parseAuthSession(text, defaultAnon = false)
+                    ?: return TransportCallResult.HttpError(401, "تعذر التحقق من رمز SMS، حاول مرة أخرى", false)
+                val normalized = if (session.phone.isBlank()) session.copy(phone = cleanPhone) else session
+                saveSession(context, normalized)
+                Log.d(TAG_AUTH, "verifyPhoneOtp succeeded: userId=${normalized.userId}")
+                TransportCallResult.Success(normalized)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "verifyPhoneOtp NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun completePhoneOtpUserProfile(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String,
+        password: String,
+        displayName: String,
+        referredByCode: String
+    ): TransportCallResult<SupabaseSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val normalizedRef = com.example.util.InviteReferralHelper.normalizeCode(referredByCode)
+        val meta = JSONObject()
+            .put("display_name", displayName.trim())
+            .put("phone", cleanPhone)
+            .apply {
+                if (normalizedRef.isNotBlank()) {
+                    put("referred_by_code", normalizedRef)
+                }
+            }
+        return try {
+            val payload = JSONObject()
+                .put("password", password)
+                .put("data", meta)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/user")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .put(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "completePhoneOtpUserProfile HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+            }
+            // Verify password grant immediately so multi-device login with phone+password is guaranteed
+            val passwordLogin = executePhonePasswordGrantSignIn(context, cleanPhone, password)
+            if (passwordLogin is TransportCallResult.Success) {
+                return passwordLogin
+            }
+            val updatedSession = session.copy(isAnonymous = false, phone = cleanPhone)
+            saveSession(context, updatedSession)
+            TransportCallResult.Success(updatedSession)
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "completePhoneOtpUserProfile NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
     }
 
     private fun executePasswordGrantSignIn(
