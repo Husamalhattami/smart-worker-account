@@ -3027,6 +3027,29 @@ object SyncManager {
         return adminLoadDashboardSnapshot(context)
     }
 
+    suspend fun adminGrantReferralReward(
+        context: Context,
+        request: GrantReferralRewardRequest
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminGrantReferralReward(context, session, request)
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
+    suspend fun adminRetryRewardSms(
+        context: Context,
+        smsRequestId: String,
+        reason: String = "إعادة محاولة إرسال رسالة المكافأة"
+    ): AdminActionResult<AdminDashboardSnapshot> {
+        val (session, guardErr) = requireAdminOnlineSession(context)
+        if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
+        val res = transport.adminRetryRewardSms(context, session, smsRequestId, reason)
+        if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        return adminLoadDashboardSnapshot(context)
+    }
+
     suspend fun adminManagePlanExtended(
         context: Context,
         id: String?,

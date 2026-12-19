@@ -83,6 +83,7 @@ internal fun translateActionType(actionType: String): String = when (actionType.
     "SET_WORKER_SUSPENDED" -> "تحديث حالة إيقاف عامل"
     "UPDATE_USER_TIER" -> "تحديث فئة الحساب وحد العمال"
     "GRANT_REFERRAL_REWARD" -> "منح مكافأة دعوة"
+    "RETRY_REWARD_SMS" -> "إعادة إرسال رسالة مكافأة"
     else -> actionType
 }
 
@@ -168,6 +169,8 @@ fun AdminDashboardDialog(
         features: String,
         onSuccess: () -> Unit
     ) -> Unit)? = null,
+    onGrantReferralReward: (request: GrantReferralRewardRequest, onSuccess: () -> Unit) -> Unit = { _, _ -> },
+    onRetryRewardSms: (smsRequestId: String, reason: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     BackHandler { onDismiss() }
@@ -181,6 +184,8 @@ fun AdminDashboardDialog(
     var editingPlan by remember { mutableStateOf<AdminPlanDto?>(null) }
     var showNewPlanModal by remember { mutableStateOf(false) }
     var reviewingPayment by remember { mutableStateOf<AdminPaymentDto?>(null) }
+    var viewingReferralsForUser by remember { mutableStateOf<AdminUserDto?>(null) }
+    var grantingRewardForReferral by remember { mutableStateOf<AdminReferralDto?>(null) }
     val locallyRewardedInvitedIds = remember { mutableStateListOf<String>() }
 
     val grantedInvitedIds = remember(snapshot?.referrals, snapshot?.adminActions, locallyRewardedInvitedIds.size) {
@@ -550,16 +555,32 @@ fun AdminDashboardDialog(
                                 grantedInvitedIds = grantedInvitedIds,
                                 onRewardReferrer = { referrer, invitedUser ->
                                     if (invitedUser.id !in grantedInvitedIds && referrer.id != invitedUser.id) {
-                                        val invitedClean = InviteReferralHelper.cleanDisplayName(invitedUser.displayName)
-                                            .ifBlank { InviteReferralHelper.sanitizeRealEmail(invitedUser.email).ifBlank { invitedUser.phone } }
-                                        locallyRewardedInvitedIds.add(invitedUser.id)
-                                        onManualActivate(
-                                            referrer.id,
-                                            null,
-                                            InviteReferralHelper.DEFAULT_REWARD_DAYS,
-                                            "مكافأة دعوة مستخدم جديد: $invitedClean"
-                                        ) {}
+                                        val existingRef = effectiveReferrals.firstOrNull { it.invitedProfileId == invitedUser.id }
+                                        grantingRewardForReferral = existingRef ?: AdminReferralDto(
+                                            id = "derived_${invitedUser.id}",
+                                            referrerProfileId = referrer.id,
+                                            referrerName = InviteReferralHelper.cleanDisplayName(referrer.displayName).ifBlank { "الداعي" },
+                                            referrerEmail = InviteReferralHelper.sanitizeRealEmail(referrer.email),
+                                            referrerPhone = referrer.phone,
+                                            invitedProfileId = invitedUser.id,
+                                            invitedName = InviteReferralHelper.cleanDisplayName(invitedUser.displayName).ifBlank { "مستخدم جديد" },
+                                            invitedEmail = InviteReferralHelper.sanitizeRealEmail(invitedUser.email),
+                                            invitedPhone = invitedUser.phone,
+                                            invitedStatus = invitedUser.accountStatus,
+                                            invitedTier = invitedUser.accountTier,
+                                            invitedAccessUntilMs = invitedUser.accessUntilMs,
+                                            invitedCreatedAtMs = invitedUser.createdAtMs,
+                                            invitedPlanName = invitedUser.latestPlanName,
+                                            inviteCode = referrer.localUserId.takeIf { it.isNotBlank() }?.let(InviteReferralHelper::codeForUser).orEmpty(),
+                                            status = InviteReferralHelper.ReferralStatus.PENDING,
+                                            rewardDays = 0,
+                                            rewardTarget = InviteReferralHelper.RewardTarget.REFERRER,
+                                            createdAtMs = invitedUser.createdAtMs
+                                        )
                                     }
+                                },
+                                onViewUserReferrals = { user ->
+                                    viewingReferralsForUser = user
                                 }
                             )
                             AdminTab.WORKER_ACCOUNTS -> AdminWorkerAccountsTab(
@@ -583,14 +604,14 @@ fun AdminDashboardDialog(
                                 isOnline = isOnline,
                                 onGrantReward = { ref ->
                                     if (ref.invitedProfileId !in grantedInvitedIds && ref.referrerProfileId != ref.invitedProfileId) {
-                                        locallyRewardedInvitedIds.add(ref.invitedProfileId)
-                                        onManualActivate(
-                                            ref.referrerProfileId,
-                                            null,
-                                            ref.rewardDays,
-                                            "مكافأة دعوة مستخدم جديد: ${ref.invitedName.ifBlank { ref.inviteCode }}"
-                                        ) {}
+                                        grantingRewardForReferral = ref
                                     }
+                                },
+                                onRetryRewardSms = { smsId, reason ->
+                                    onRetryRewardSms(smsId, reason) {}
+                                },
+                                onViewReferrerInvites = { referrerId ->
+                                    viewingReferralsForUser = snapshot.users.firstOrNull { it.id == referrerId }
                                 }
                             )
                             AdminTab.PLANS -> AdminPlansTab(
@@ -723,6 +744,45 @@ fun AdminDashboardDialog(
                 }
             },
             onDismiss = { reviewingPayment = null }
+        )
+    }
+
+    viewingReferralsForUser?.let { referrerUser ->
+        val userReferrals = remember(effectiveReferrals, referrerUser.id) {
+            effectiveReferrals.filter { it.referrerProfileId == referrerUser.id }
+        }
+        AdminUserReferralsModal(
+            referrer = referrerUser,
+            referrals = userReferrals,
+            isBusy = isLoading,
+            isOnline = isOnline,
+            onOpenGrantReward = { ref ->
+                if (ref.invitedProfileId !in grantedInvitedIds && ref.referrerProfileId != ref.invitedProfileId) {
+                    grantingRewardForReferral = ref
+                }
+            },
+            onRetryRewardSms = { smsId, reason ->
+                onRetryRewardSms(smsId, reason) {}
+            },
+            onDismiss = { viewingReferralsForUser = null }
+        )
+    }
+
+    grantingRewardForReferral?.let { targetRef ->
+        AdminGrantRewardModal(
+            referral = targetRef,
+            plans = snapshot?.plans.orEmpty(),
+            isBusy = isLoading,
+            isOnline = isOnline,
+            onConfirmGrant = { req ->
+                if (req.invitedProfileId !in grantedInvitedIds) {
+                    onGrantReferralReward(req) {
+                        locallyRewardedInvitedIds.add(req.invitedProfileId)
+                        grantingRewardForReferral = null
+                    }
+                }
+            },
+            onDismiss = { grantingRewardForReferral = null }
         )
     }
 }
@@ -915,7 +975,8 @@ private fun AdminUsersTab(
     onQuickStatusChange: (AdminUserDto, String, String) -> Unit,
     onQuickActivate: (AdminUserDto, Int) -> Unit,
     grantedInvitedIds: Set<String> = emptySet(),
-    onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> }
+    onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> },
+    onViewUserReferrals: (referrer: AdminUserDto) -> Unit = {}
 ) {
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     var query by remember { mutableStateOf("") }
@@ -1158,14 +1219,18 @@ private fun AdminUsersTab(
                                 if (invitedCount > 0) {
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = AmberOrange.copy(alpha = 0.16f)
+                                        color = AmberOrange.copy(alpha = 0.16f),
+                                        onClick = { onViewUserReferrals(user) },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("admin_view_user_referrals_${user.id}")
                                     ) {
                                         Text(
-                                            text = "مدعوون: $invitedCount",
+                                            text = "عرض الدعوات ($invitedCount)",
                                             color = AmberOrange,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                         )
                                     }
                                 }
@@ -1232,7 +1297,7 @@ private fun AdminUsersTab(
                                                         .testTag("admin_reward_referrer_${user.id}")
                                                 ) {
                                                     Text(
-                                                        text = "مكافأة المُحيل (+30 يوم)",
+                                                        text = "منح مكافأة",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
                                                         color = EmeraldGreen

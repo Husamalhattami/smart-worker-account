@@ -9,8 +9,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PersonAddAlt1
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.sync.AccountStatus
+import com.example.sync.AccountTier
 import com.example.sync.AdminReferralDto
 import com.example.sync.AdminUserDto
 import com.example.ui.theme.AmberOrange
@@ -37,14 +40,23 @@ internal fun resolveEffectiveReferrals(
     users: List<AdminUserDto>,
     grantedInvitedIds: Set<String>
 ): List<AdminReferralDto> {
+    val usersById = users.associateBy { it.id }
     val byInvited = linkedMapOf<String, AdminReferralDto>()
     serverReferrals.forEach { ref ->
+        val invitedUser = usersById[ref.invitedProfileId]
         val effectiveStatus = if (ref.invitedProfileId in grantedInvitedIds) {
             InviteReferralHelper.ReferralStatus.GRANTED
         } else {
             ref.status
         }
-        byInvited[ref.invitedProfileId] = ref.copy(status = effectiveStatus)
+        byInvited[ref.invitedProfileId] = ref.copy(
+            status = effectiveStatus,
+            invitedStatus = ref.invitedStatus.ifBlank { invitedUser?.accountStatus ?: AccountStatus.TRIAL },
+            invitedTier = ref.invitedTier.ifBlank { invitedUser?.accountTier ?: AccountTier.INDIVIDUAL },
+            invitedAccessUntilMs = ref.invitedAccessUntilMs ?: invitedUser?.accessUntilMs,
+            invitedCreatedAtMs = ref.invitedCreatedAtMs ?: invitedUser?.createdAtMs,
+            invitedPlanName = ref.invitedPlanName.ifBlank { invitedUser?.latestPlanName.orEmpty() }
+        )
     }
 
     val usersByInviteCode = users.mapNotNull { u ->
@@ -71,10 +83,16 @@ internal fun resolveEffectiveReferrals(
             invitedName = InviteReferralHelper.cleanDisplayName(invited.displayName).ifBlank { "مستخدم جديد" },
             invitedEmail = InviteReferralHelper.sanitizeRealEmail(invited.email),
             invitedPhone = invited.phone,
+            invitedStatus = invited.accountStatus,
+            invitedTier = invited.accountTier,
+            invitedAccessUntilMs = invited.accessUntilMs,
+            invitedCreatedAtMs = invited.createdAtMs,
+            invitedPlanName = invited.latestPlanName,
             inviteCode = refCode,
             status = status,
-            rewardDays = InviteReferralHelper.DEFAULT_REWARD_DAYS,
-            rewardTarget = "REFERRER",
+            rewardType = InviteReferralHelper.RewardType.DAYS,
+            rewardDays = 0,
+            rewardTarget = InviteReferralHelper.RewardTarget.REFERRER,
             createdAtMs = invited.createdAtMs
         )
     }
@@ -95,7 +113,9 @@ internal fun AdminReferralsTab(
     referrals: List<AdminReferralDto>,
     isBusy: Boolean,
     isOnline: Boolean,
-    onGrantReward: (referral: AdminReferralDto) -> Unit
+    onGrantReward: (referral: AdminReferralDto) -> Unit,
+    onRetryRewardSms: (smsRequestId: String, reason: String) -> Unit = { _, _ -> },
+    onViewReferrerInvites: (referrerProfileId: String) -> Unit = {}
 ) {
     val colors = LocalAppColors.current
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
@@ -106,11 +126,17 @@ internal fun AdminReferralsTab(
     val pendingCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.PENDING }
     val eligibleCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.ELIGIBLE }
     val grantedCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.GRANTED }
+    val failedSmsCount = referrals.count { it.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED }
 
     val filtered = remember(referrals, query, statusFilter) {
         val q = query.trim().lowercase(Locale.US)
         referrals.filter { ref ->
-            if (statusFilter != "ALL" && ref.status != statusFilter) return@filter false
+            when (statusFilter) {
+                "ALL" -> true
+                "SMS_FAILED" -> ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED
+                else -> ref.status == statusFilter
+            }
+        }.filter { ref ->
             if (q.isBlank()) return@filter true
             ref.referrerName.lowercase(Locale.US).contains(q) ||
                 ref.invitedName.lowercase(Locale.US).contains(q) ||
@@ -122,12 +148,15 @@ internal fun AdminReferralsTab(
         }
     }
 
-    val filterChoices = listOf(
-        "ALL" to "الكل ($totalCount)",
-        InviteReferralHelper.ReferralStatus.ELIGIBLE to "مستحقة ($eligibleCount)",
-        InviteReferralHelper.ReferralStatus.PENDING to "معلقة ($pendingCount)",
-        InviteReferralHelper.ReferralStatus.GRANTED to "ممنوحة ($grantedCount)"
-    )
+    val filterChoices = buildList {
+        add("ALL" to "الكل ($totalCount)")
+        add(InviteReferralHelper.ReferralStatus.ELIGIBLE to "مستحقة ($eligibleCount)")
+        add(InviteReferralHelper.ReferralStatus.PENDING to "معلقة ($pendingCount)")
+        add(InviteReferralHelper.ReferralStatus.GRANTED to "ممنوحة ($grantedCount)")
+        if (failedSmsCount > 0) {
+            add("SMS_FAILED" to "SMS فشل ($failedSmsCount)")
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -154,21 +183,26 @@ internal fun AdminReferralsTab(
                     ) {
                         Icon(Icons.Default.Info, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "آلية وقواعد برنامج الدعوات والمكافآت",
+                            text = "آلية المراجعة اليدوية للدعوات والمكافآت",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = EarnedBlue
                         )
                     }
                     Text(
-                        text = "• المكافأة: ${InviteReferralHelper.REWARD_VALUE_LABEL} — ${InviteReferralHelper.REWARD_TARGET_LABEL}.",
+                        text = "• المكافأة: ${InviteReferralHelper.REWARD_VALUE_LABEL}.",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.text
                     )
                     Text(
-                        text = "• منع التكرار: تُمنح المكافأة مرة واحدة فقط لكل حساب مدعو، وتُمنع دعوة النفس تلقائياً.",
+                        text = "• يحدد المدير المستفيد (الداعي أو المدعو)، وتُمنع دعوة النفس وتكرار المكافأة لنفس الدعوة.",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSub
+                    )
+                    Text(
+                        text = "• رسائل SMS تُسجَّل كطلبات في قاعدة البيانات لتتولى بوابة Smart SMS Gateway الخارجية إرسالها؛ إعادة المحاولة لا تكرر المكافأة.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
                     )
                 }
             }
@@ -208,10 +242,11 @@ internal fun AdminReferralsTab(
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = colors.bg,
-                            labelColor = colors.textSub,
-                            selectedContainerColor = EmeraldGreen.copy(alpha = 0.22f),
-                            selectedLabelColor = EmeraldGreen
-                        )
+                            labelColor = if (code == "SMS_FAILED") CrimsonRed else colors.textSub,
+                            selectedContainerColor = if (code == "SMS_FAILED") CrimsonRed.copy(alpha = 0.2f) else EmeraldGreen.copy(alpha = 0.22f),
+                            selectedLabelColor = if (code == "SMS_FAILED") CrimsonRed else EmeraldGreen
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
             }
@@ -244,125 +279,225 @@ internal fun AdminReferralsTab(
             }
         } else {
             items(filtered, key = { it.invitedProfileId.ifBlank { it.id } }) { ref ->
-                    val isGranted = ref.status == InviteReferralHelper.ReferralStatus.GRANTED
-                    val isRejected = ref.status == InviteReferralHelper.ReferralStatus.REJECTED
-                    val stColor = when (ref.status) {
-                        InviteReferralHelper.ReferralStatus.GRANTED -> EmeraldGreen
-                        InviteReferralHelper.ReferralStatus.ELIGIBLE -> AmberOrange
-                        InviteReferralHelper.ReferralStatus.REJECTED -> CrimsonRed
-                        else -> EarnedBlue
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.bg,
-                        border = BorderStroke(1.dp, stColor.copy(alpha = 0.38f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_referral_card_${ref.invitedProfileId}")
+                val isGranted = ref.status == InviteReferralHelper.ReferralStatus.GRANTED
+                val isRejected = ref.status == InviteReferralHelper.ReferralStatus.REJECTED
+                val isSelfReferral = ref.referrerProfileId.isNotBlank() && ref.referrerProfileId == ref.invitedProfileId
+                val stColor = when (ref.status) {
+                    InviteReferralHelper.ReferralStatus.GRANTED -> EmeraldGreen
+                    InviteReferralHelper.ReferralStatus.ELIGIBLE -> AmberOrange
+                    InviteReferralHelper.ReferralStatus.REJECTED -> CrimsonRed
+                    else -> EarnedBlue
+                }
+                val tierLabel = if (ref.invitedTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) "مؤسسة" else "فردي"
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.bg,
+                    border = BorderStroke(1.dp, stColor.copy(alpha = 0.38f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_referral_card_${ref.invitedProfileId}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = stColor, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        text = "رمز الدعوة: ${ref.inviteCode}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.text
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = stColor.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = InviteReferralHelper.statusArabic(ref.status),
-                                        color = stColor,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
+                                Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = stColor, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "رمز الدعوة: ${ref.inviteCode}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.text
+                                )
                             }
-
-                            Text(
-                                text = "الداعي (المستحق للمكافأة): ${ref.referrerName.ifBlank { "—" }}" +
-                                    (ref.referrerPhone.ifBlank { ref.referrerEmail }.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.text
-                            )
-                            Text(
-                                text = "المستخدم المدعو: ${ref.invitedName.ifBlank { "—" }}" +
-                                    (ref.invitedPhone.ifBlank { ref.invitedEmail }.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSub
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = stColor.copy(alpha = 0.16f)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = InviteReferralHelper.statusArabic(ref.status),
+                                    color = stColor,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "الداعي: ${ref.referrerName.ifBlank { "—" }}" +
+                                (ref.referrerPhone.ifBlank { ref.referrerEmail }.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.text
+                        )
+                        Text(
+                            text = "المدعو: ${ref.invitedName.ifBlank { "—" }}" +
+                                (ref.invitedPhone.ifBlank { ref.invitedEmail }.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSub
+                        )
+
+                        // Invitee registration, account status, tier, plan & expiry
+                        val regDate = (ref.invitedCreatedAtMs ?: ref.createdAtMs)?.let { dayFmt.format(Date(it)) } ?: "—"
+                        val planPart = ref.invitedPlanName.takeIf { it.isNotBlank() }?.let { " • الباقة: $it" }.orEmpty()
+                        val expPart = ref.invitedAccessUntilMs?.let { " • ينتهي: ${dayFmt.format(Date(it))}" }.orEmpty()
+                        Text(
+                            text = "التسجيل: $regDate • الحالة: ${translateAccountStatus(ref.invitedStatus)} • النوع: $tierLabel$planPart$expPart",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+
+                        if (isGranted) {
+                            val summary = InviteReferralHelper.formatRewardSummary(
+                                rewardType = ref.rewardType,
+                                rewardValue = ref.rewardValue,
+                                rewardDays = ref.rewardDays,
+                                rewardPlanName = ref.rewardPlanName,
+                                pointsGranted = ref.pointsGranted
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = EmeraldGreen.copy(alpha = 0.10f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_referral_granted_details_${ref.invitedProfileId}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
-                                        text = "قيمة المكافأة: +${ref.rewardDays} يوم اشتراك مجاني",
+                                        text = "المكافأة المعتمدة: $summary (${InviteReferralHelper.rewardTypeArabic(ref.rewardType)})",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldGreen
                                     )
-                                    val dateText = ref.rewardedAtMs?.let { "تاريخ المنح: ${dayFmt.format(Date(it))}" }
-                                        ?: ref.createdAtMs?.let { "تاريخ الدعوة: ${dayFmt.format(Date(it))}" }
-                                        ?: ""
-                                    if (dateText.isNotBlank()) {
+                                    Text(
+                                        text = "المستفيد: ${ref.beneficiaryName.ifBlank { InviteReferralHelper.rewardTargetArabic(ref.rewardTarget) }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSub
+                                    )
+                                    if (ref.rewardReason.isNotBlank()) {
                                         Text(
-                                            text = dateText,
+                                            text = "السبب: ${ref.rewardReason}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
+                                    ref.rewardedAtMs?.let { rMs ->
+                                        Text(
+                                            text = "تاريخ المنح: ${dayFmt.format(Date(rMs))}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.textMuted
                                         )
                                     }
                                 }
+                            }
+                        }
 
-                                if (isGranted) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = EmeraldGreen.copy(alpha = 0.14f),
-                                        modifier = Modifier.testTag("admin_referral_granted_badge_${ref.invitedProfileId}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(14.dp))
-                                            Text("تم المنح", color = EmeraldGreen, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                } else if (!isRejected) {
-                                    Button(
-                                        onClick = { onGrantReward(ref) },
+                        if (ref.smsStatus.isNotBlank()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AdminSmsStatusBadge(
+                                    smsStatus = ref.smsStatus,
+                                    attempts = ref.smsAttempts,
+                                    modifier = Modifier.testTag("admin_referral_sms_badge_${ref.invitedProfileId}")
+                                )
+                                if (ref.smsRecipientPhone.isNotBlank()) {
+                                    Text(
+                                        text = "هاتف الإشعار: ${ref.smsRecipientPhone}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                if (ref.smsLastError.isNotBlank() && ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED) {
+                                    Text(
+                                        text = "سبب الفشل: ${ref.smsLastError}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CrimsonRed
+                                    )
+                                }
+                                if (ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED && ref.smsRequestId.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onRetryRewardSms(ref.smsRequestId, "إعادة محاولة إرسال رسالة المكافأة") },
                                         enabled = !isBusy && isOnline,
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                        border = BorderStroke(1.dp, AmberOrange),
                                         modifier = Modifier
+                                            .fillMaxWidth()
                                             .heightIn(min = 48.dp)
-                                            .testTag("admin_grant_referral_btn_${ref.invitedProfileId}")
+                                            .testTag("admin_retry_sms_btn_${ref.smsRequestId}")
                                     ) {
-                                        Text("منح +${ref.rewardDays} يوم", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AmberOrange, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("إعادة إرسال SMS", color = AmberOrange, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { onViewReferrerInvites(ref.referrerProfileId) },
+                                enabled = ref.referrerProfileId.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_view_referrer_invites_${ref.invitedProfileId}")
+                            ) {
+                                Icon(Icons.Default.Group, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("دعوات الداعي", color = EarnedBlue, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+
+                            if (isGranted) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = EmeraldGreen.copy(alpha = 0.14f),
+                                    modifier = Modifier.testTag("admin_referral_granted_badge_${ref.invitedProfileId}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(15.dp))
+                                        Text("تم المنح", color = EmeraldGreen, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            } else if (!isRejected && !isSelfReferral) {
+                                Button(
+                                    onClick = { onGrantReward(ref) },
+                                    enabled = !isBusy && isOnline,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_grant_referral_btn_${ref.invitedProfileId}")
+                                ) {
+                                    Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("منح مكافأة", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
+                }
             }
         }
     }

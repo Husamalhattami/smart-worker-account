@@ -50,10 +50,9 @@ object InviteReferralHelper {
         return extracted.takeIf { it.isNotBlank() }?.let(::normalizeCode)
     }
 
-    const val DEFAULT_REWARD_DAYS = 30
-    const val REWARD_TARGET_LABEL = "يُمنح للداعي (صاحب الرمز) عند تأكيد الاشتراك أو موافقة الإدارة"
-    const val REWARD_VALUE_LABEL = "+$DEFAULT_REWARD_DAYS يوم اشتراك مجاني"
-    const val REWARD_CONDITION_LABEL = "تُحتسب الدعوة مرة واحدة لكل حساب جديد حقيقي، وتُمنع دعوة النفس أو تكرار المكافأة لنفس الحساب."
+    const val REWARD_TARGET_LABEL = "يحددها مدير التطبيق يدوياً (للداعي أو المدعو)"
+    const val REWARD_VALUE_LABEL = "تُحدد يدوياً من الإدارة (أيام / باقة / نقاط / مكافأة أخرى)"
+    const val REWARD_CONDITION_LABEL = "تراجع الإدارة كل دعوة وتعتمد المكافأة مرة واحدة فقط لكل حساب جديد، وتُمنع دعوة النفس أو تكرار المنح."
 
     object ReferralStatus {
         const val PENDING = "PENDING"
@@ -62,11 +61,73 @@ object InviteReferralHelper {
         const val REJECTED = "REJECTED"
     }
 
+    object RewardType {
+        const val DAYS = "DAYS"
+        const val PLAN = "PLAN"
+        const val POINTS = "POINTS"
+        const val OTHER = "OTHER"
+    }
+
+    object RewardTarget {
+        const val REFERRER = "REFERRER"
+        const val INVITED = "INVITED"
+    }
+
+    object SmsRequestStatus {
+        const val PENDING = "PENDING"
+        const val SENT = "SENT"
+        const val FAILED = "FAILED"
+        const val RETRY = "RETRY"
+    }
+
     fun statusArabic(status: String): String = when (status.uppercase(Locale.US)) {
         ReferralStatus.GRANTED -> "تم منح المكافأة"
-        ReferralStatus.ELIGIBLE -> "مستحقة للمنح"
+        ReferralStatus.ELIGIBLE -> "مستحقة للمراجعة"
         ReferralStatus.REJECTED -> "مرفوضة"
         else -> "معلقة بانتظار المراجعة"
+    }
+
+    fun rewardTypeArabic(rewardType: String): String = when (rewardType.uppercase(Locale.US)) {
+        RewardType.DAYS -> "أيام اشتراك"
+        RewardType.PLAN -> "باقة اشتراك"
+        RewardType.POINTS -> "نقاط"
+        RewardType.OTHER -> "مكافأة أخرى"
+        else -> rewardType
+    }
+
+    fun rewardTargetArabic(target: String): String = when (target.uppercase(Locale.US)) {
+        RewardTarget.INVITED -> "المدعو (المستخدم الجديد)"
+        else -> "الداعي (صاحب الرمز)"
+    }
+
+    fun smsStatusArabic(status: String): String = when (status.uppercase(Locale.US)) {
+        SmsRequestStatus.PENDING -> "بانتظار الإرسال"
+        SmsRequestStatus.SENT -> "تم الإرسال"
+        SmsRequestStatus.FAILED -> "فشل الإرسال"
+        SmsRequestStatus.RETRY -> "إعادة المحاولة"
+        else -> "غير مسجل"
+    }
+
+    fun formatRewardSummary(
+        rewardType: String,
+        rewardValue: String = "",
+        rewardDays: Int = 0,
+        rewardPlanName: String = "",
+        pointsGranted: Int = 0
+    ): String = when (rewardType.uppercase(Locale.US)) {
+        RewardType.DAYS -> if (rewardDays > 0) "$rewardDays يوم اشتراك مجاني" else rewardValue.ifBlank { "أيام اشتراك" }
+        RewardType.PLAN -> {
+            val planLabel = rewardPlanName.ifBlank { rewardValue.ifBlank { "باقة اشتراك" } }
+            if (rewardDays > 0) "باقة $planLabel لمدة $rewardDays يوم" else "باقة $planLabel"
+        }
+        RewardType.POINTS -> if (pointsGranted > 0) "$pointsGranted نقطة مكافأة" else rewardValue.ifBlank { "نقاط مكافأة" }
+        RewardType.OTHER -> rewardValue.ifBlank { "مكافأة خاصة" }
+        else -> rewardValue.ifBlank { "مكافأة" }
+    }
+
+    fun buildRewardSmsPreview(summary: String, reason: String): String {
+        val cleanReason = reason.trim().ifBlank { "مكافأة دعوة معتمدة من الإدارة" }
+        return "مبروك! تم منحك مكافأة في تطبيق حساب العامل الذكي: $summary. السبب: $cleanReason."
     }
 
     fun sanitizeRealEmail(rawEmail: String?): String {

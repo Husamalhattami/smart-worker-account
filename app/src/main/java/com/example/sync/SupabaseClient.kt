@@ -142,6 +142,9 @@ data class AdminUserDto(
     val lastBackupAtMs: Long? = null,
     val lastBackupStatus: String = "",
     val lastBackupError: String = "",
+    val pointsBalance: Int = 0,
+    val latestPlanName: String = "",
+    val latestPlanPeriod: String = "",
     val devices: List<AdminDeviceDto> = emptyList()
 )
 
@@ -271,12 +274,60 @@ data class AdminReferralDto(
     val invitedName: String = "",
     val invitedEmail: String = "",
     val invitedPhone: String = "",
+    val invitedStatus: String = AccountStatus.TRIAL,
+    val invitedTier: String = AccountTier.INDIVIDUAL,
+    val invitedAccessUntilMs: Long? = null,
+    val invitedCreatedAtMs: Long? = null,
+    val invitedPlanName: String = "",
     val inviteCode: String = "",
     val status: String = "PENDING", // PENDING, ELIGIBLE, GRANTED, REJECTED
-    val rewardDays: Int = 30,
-    val rewardTarget: String = "REFERRER",
+    val rewardType: String = "DAYS", // DAYS, PLAN, POINTS, OTHER
+    val rewardValue: String = "",
+    val rewardDays: Int = 0,
+    val rewardPlanId: String? = null,
+    val rewardPlanName: String = "",
+    val pointsGranted: Int = 0,
+    val rewardTarget: String = "REFERRER", // REFERRER, INVITED
+    val beneficiaryProfileId: String = "",
+    val beneficiaryName: String = "",
+    val rewardReason: String = "",
+    val rewardedBy: String = "",
     val rewardedAtMs: Long? = null,
-    val createdAtMs: Long? = null
+    val createdAtMs: Long? = null,
+    val smsRequestId: String = "",
+    val smsStatus: String = "", // "", PENDING, SENT, FAILED, RETRY
+    val smsRecipientPhone: String = "",
+    val smsAttempts: Int = 0,
+    val smsLastError: String = "",
+    val smsSentAtMs: Long? = null
+)
+
+data class AdminRewardSmsRequestDto(
+    val id: String = "",
+    val referralId: String = "",
+    val beneficiaryProfileId: String = "",
+    val recipientPhone: String = "",
+    val messageBody: String = "",
+    val rewardSummary: String = "",
+    val status: String = "PENDING",
+    val attempts: Int = 0,
+    val lastError: String = "",
+    val externalMessageId: String = "",
+    val createdAtMs: Long? = null,
+    val updatedAtMs: Long? = null,
+    val sentAtMs: Long? = null
+)
+
+data class GrantReferralRewardRequest(
+    val invitedProfileId: String,
+    val rewardType: String = "DAYS",
+    val rewardValue: String = "",
+    val rewardDays: Int = 0,
+    val rewardPlanId: String? = null,
+    val rewardPoints: Int = 0,
+    val rewardTarget: String = "REFERRER",
+    val reason: String,
+    val queueSms: Boolean = true
 )
 
 data class AdminDashboardSnapshot(
@@ -287,6 +338,7 @@ data class AdminDashboardSnapshot(
     val adminActions: List<AdminActionLogDto> = emptyList(),
     val workerAccounts: List<AdminWorkerAccountDto> = emptyList(),
     val referrals: List<AdminReferralDto> = emptyList(),
+    val rewardSmsRequests: List<AdminRewardSmsRequestDto> = emptyList(),
     val paymentsTotal: Int = 0,
     val actionsTotal: Int = 0,
     val revenueByCurrency: Map<String, Double> = emptyMap(),
@@ -598,6 +650,19 @@ interface SupabaseTransport {
         accountTier: String,
         maxWorkers: Int,
         reason: String = ""
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    suspend fun adminGrantReferralReward(
+        context: Context,
+        session: SupabaseSession,
+        request: GrantReferralRewardRequest
+    ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
+
+    suspend fun adminRetryRewardSms(
+        context: Context,
+        session: SupabaseSession,
+        smsRequestId: String,
+        reason: String = "إعادة محاولة إرسال رسالة المكافأة"
     ): TransportCallResult<Boolean> = TransportCallResult.HttpError(403, "Forbidden: admin privilege required", false)
 
     suspend fun adminManagePlanExtended(
@@ -2683,6 +2748,9 @@ object SupabaseClient : SupabaseTransport {
                         lastBackupAtMs = parseIsoOrEpochMs(u.opt("last_backup_at")),
                         lastBackupStatus = u.optString("last_backup_status", ""),
                         lastBackupError = u.optString("last_backup_error", ""),
+                        pointsBalance = u.optInt("points_balance", 0).coerceAtLeast(0),
+                        latestPlanName = if (u.isNull("latest_plan_name")) "" else u.optString("latest_plan_name", ""),
+                        latestPlanPeriod = if (u.isNull("latest_plan_period")) "" else u.optString("latest_plan_period", ""),
                         devices = devices
                     )
                 )
@@ -2878,12 +2946,59 @@ object SupabaseClient : SupabaseTransport {
                         invitedName = com.example.util.InviteReferralHelper.cleanDisplayName(r.optString("invited_name", "")),
                         invitedEmail = com.example.util.InviteReferralHelper.sanitizeRealEmail(r.optString("invited_email", "")),
                         invitedPhone = r.optString("invited_phone", ""),
+                        invitedStatus = r.optString("invited_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }.uppercase(),
+                        invitedTier = r.optString("invited_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        invitedAccessUntilMs = parseIsoOrEpochMs(r.opt("invited_access_until")),
+                        invitedCreatedAtMs = parseIsoOrEpochMs(r.opt("invited_created_at")),
+                        invitedPlanName = if (r.isNull("invited_plan_name")) "" else r.optString("invited_plan_name", ""),
                         inviteCode = r.optString("invite_code", ""),
                         status = r.optString("status", "PENDING").ifBlank { "PENDING" }.uppercase(),
-                        rewardDays = r.optInt("reward_days", 30).coerceAtLeast(1),
-                        rewardTarget = r.optString("reward_target", "REFERRER"),
+                        rewardType = r.optString("reward_type", "DAYS").ifBlank { "DAYS" }.uppercase(),
+                        rewardValue = if (r.isNull("reward_value")) "" else r.optString("reward_value", ""),
+                        rewardDays = r.optInt("reward_days", 0).coerceAtLeast(0),
+                        rewardPlanId = if (r.isNull("reward_plan_id")) null else r.optString("reward_plan_id").takeIf(String::isNotBlank),
+                        rewardPlanName = if (r.isNull("reward_plan_name")) "" else r.optString("reward_plan_name", ""),
+                        pointsGranted = r.optInt("points_granted", 0).coerceAtLeast(0),
+                        rewardTarget = r.optString("reward_target", "REFERRER").ifBlank { "REFERRER" }.uppercase(),
+                        beneficiaryProfileId = if (r.isNull("beneficiary_profile_id")) "" else r.optString("beneficiary_profile_id", ""),
+                        beneficiaryName = com.example.util.InviteReferralHelper.cleanDisplayName(
+                            if (r.isNull("beneficiary_name")) "" else r.optString("beneficiary_name", "")
+                        ),
+                        rewardReason = if (r.isNull("reward_reason")) "" else r.optString("reward_reason", ""),
+                        rewardedBy = if (r.isNull("rewarded_by")) "" else r.optString("rewarded_by", ""),
                         rewardedAtMs = parseIsoOrEpochMs(r.opt("rewarded_at")),
-                        createdAtMs = parseIsoOrEpochMs(r.opt("created_at"))
+                        createdAtMs = parseIsoOrEpochMs(r.opt("created_at")),
+                        smsRequestId = if (r.isNull("sms_request_id")) "" else r.optString("sms_request_id", ""),
+                        smsStatus = if (r.isNull("sms_status")) "" else r.optString("sms_status", "").uppercase(),
+                        smsRecipientPhone = if (r.isNull("sms_recipient_phone")) "" else r.optString("sms_recipient_phone", ""),
+                        smsAttempts = r.optInt("sms_attempts", 0).coerceAtLeast(0),
+                        smsLastError = if (r.isNull("sms_last_error")) "" else r.optString("sms_last_error", ""),
+                        smsSentAtMs = parseIsoOrEpochMs(r.opt("sms_sent_at"))
+                    )
+                )
+            }
+        }
+
+        val rewardSmsList = mutableListOf<AdminRewardSmsRequestDto>()
+        val smsArr = obj.optJSONArray("reward_sms_requests")
+        if (smsArr != null) {
+            for (i in 0 until smsArr.length()) {
+                val s = smsArr.optJSONObject(i) ?: continue
+                rewardSmsList.add(
+                    AdminRewardSmsRequestDto(
+                        id = s.optString("id", ""),
+                        referralId = if (s.isNull("referral_id")) "" else s.optString("referral_id", ""),
+                        beneficiaryProfileId = if (s.isNull("beneficiary_profile_id")) "" else s.optString("beneficiary_profile_id", ""),
+                        recipientPhone = s.optString("recipient_phone", ""),
+                        messageBody = s.optString("message_body", ""),
+                        rewardSummary = s.optString("reward_summary", ""),
+                        status = s.optString("status", "PENDING").ifBlank { "PENDING" }.uppercase(),
+                        attempts = s.optInt("attempts", 0).coerceAtLeast(0),
+                        lastError = if (s.isNull("last_error")) "" else s.optString("last_error", ""),
+                        externalMessageId = if (s.isNull("external_message_id")) "" else s.optString("external_message_id", ""),
+                        createdAtMs = parseIsoOrEpochMs(s.opt("created_at")),
+                        updatedAtMs = parseIsoOrEpochMs(s.opt("updated_at")),
+                        sentAtMs = parseIsoOrEpochMs(s.opt("sent_at"))
                     )
                 )
             }
@@ -2903,6 +3018,7 @@ object SupabaseClient : SupabaseTransport {
             adminActions = actionsList,
             workerAccounts = workerAccountsList,
             referrals = referralsList,
+            rewardSmsRequests = rewardSmsList,
             paymentsTotal = obj.optInt("payments_total", paymentsList.size),
             actionsTotal = obj.optInt("actions_total", actionsList.size),
             revenueByCurrency = revByCurr,
@@ -3123,6 +3239,53 @@ object SupabaseClient : SupabaseTransport {
             .put("p_max_workers", resolvedLimit)
             .put("p_reason", reason.trim().ifBlank { "تحديث نوع الحساب وحد العمال" })
         return when (val res = callRpc(session, "admin_update_user_tier", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminGrantReferralReward(
+        context: Context,
+        session: SupabaseSession,
+        request: GrantReferralRewardRequest
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val safeType = request.rewardType.trim().uppercase().ifBlank { "DAYS" }
+        val safeTarget = request.rewardTarget.trim().uppercase().ifBlank { "REFERRER" }
+        val validPlanId = request.rewardPlanId?.takeIf {
+            it.matches(Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))
+        }
+        val params = JSONObject()
+            .put("p_invited_profile_id", request.invitedProfileId.trim())
+            .put("p_reward_type", safeType)
+            .put("p_reward_value", request.rewardValue.trim())
+            .put("p_reward_days", request.rewardDays.coerceIn(0, 3650))
+            .put("p_reward_plan_id", if (validPlanId != null) validPlanId else JSONObject.NULL)
+            .put("p_reward_points", request.rewardPoints.coerceIn(0, 1_000_000))
+            .put("p_reward_target", safeTarget)
+            .put("p_reason", request.reason.trim())
+            .put("p_queue_sms", request.queueSms)
+        return when (val res = callRpc(session, "grant_referral_reward", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun adminRetryRewardSms(
+        context: Context,
+        session: SupabaseSession,
+        smsRequestId: String,
+        reason: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject()
+            .put("p_sms_request_id", smsRequestId.trim())
+            .put("p_reason", reason.trim().ifBlank { "إعادة محاولة إرسال رسالة المكافأة" })
+        return when (val res = callRpc(session, "admin_retry_reward_sms", params)) {
             is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res

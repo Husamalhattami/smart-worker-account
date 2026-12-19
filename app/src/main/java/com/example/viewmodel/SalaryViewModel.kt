@@ -1748,6 +1748,42 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun adminGrantReferralReward(
+        request: GrantReferralRewardRequest,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminGrantReferralReward(getApplication(), request)
+                val msg = if (request.queueSms) {
+                    "✅ تم منح المكافأة وتسجيل طلب إرسال SMS في قائمة الانتظار"
+                } else {
+                    "✅ تم منح المكافأة وتطبيقها على حساب المستفيد بنجاح"
+                }
+                handleAdminActionResult(res, msg, onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
+    fun adminRetryRewardSms(
+        smsRequestId: String,
+        reason: String = "إعادة محاولة إرسال رسالة المكافأة",
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAdminLoading.value = true
+            try {
+                val res = SyncManager.adminRetryRewardSms(getApplication(), smsRequestId, reason)
+                handleAdminActionResult(res, "🔄 تم تحديث حالة رسالة المكافأة إلى إعادة المحاولة", onSuccess)
+            } finally {
+                _isAdminLoading.value = false
+            }
+        }
+    }
+
     fun adminReviewPayment(
         paymentId: String,
         decision: String,

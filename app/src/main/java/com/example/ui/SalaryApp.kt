@@ -1834,6 +1834,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onManagePlanExtended = { id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats, onOk ->
                 viewModel.adminManagePlanExtended(id, code, name, desc, period, price, curr, days, disc, active, currName, currSymbol, tier, maxW, opsLim, feats, onOk)
             },
+            onGrantReferralReward = { req, onOk ->
+                viewModel.adminGrantReferralReward(req, onOk)
+            },
+            onRetryRewardSms = { smsId, reason, onOk ->
+                viewModel.adminRetryRewardSms(smsId, reason, onOk)
+            },
             onDismiss = { showAdminDashboardDialog = false }
         )
     }

@@ -544,6 +544,10 @@ class SmartWorkerFeaturePackTest {
                     onManagePlan = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
                     onUpdateTrialConfig = { _, _, _, _, _, _, _, _, _ -> },
                     onReviewPayment = { _, _, _, _, _, _ -> },
+                    onGrantReferralReward = { req, onOk ->
+                        rewardedUserId = if (req.rewardTarget == InviteReferralHelper.RewardTarget.REFERRER) referrerId else req.invitedProfileId
+                        onOk()
+                    },
                     onDismiss = {}
                 )
             }
@@ -563,7 +567,7 @@ class SmartWorkerFeaturePackTest {
         composeRule.onNodeWithTag("user_invite_code_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(referrerCode, substring = true).assertIsDisplayed()
 
-        // 3. Admin attribution, active workers KPI (excluding deleted), PAID count, and reward button
+        // 3. Admin attribution, active workers KPI (excluding deleted), PAID count, and manual reward modal
         composeRule.runOnUiThread { showMode.value = "ADMIN" }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("admin_collection_card").assertIsDisplayed()
@@ -575,6 +579,12 @@ class SmartWorkerFeaturePackTest {
         composeRule.onNodeWithTag("admin_reward_referrer_invited-user-id")
             .performScrollTo()
             .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("admin_grant_reward_modal").assertIsDisplayed()
+        composeRule.onNodeWithTag("reward_days_input").performScrollTo().performTextInput("10")
+        composeRule.onNodeWithTag("reward_reason_input").performScrollTo().performTextInput("مكافأة دعوة يدوية")
+        composeRule.onNodeWithTag("admin_confirm_grant_reward_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals(referrerId, rewardedUserId)
     }
 }
