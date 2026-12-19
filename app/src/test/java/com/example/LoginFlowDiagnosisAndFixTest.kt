@@ -277,7 +277,7 @@ class LoginFlowDiagnosisAndFixTest {
         val res = SyncManager.signInCloudCredentials(context, "user@example.com", "pass123456")
         assertTrue(res is AuthActionResult.Error)
         val msg = (res as AuthActionResult.Error).message
-        assertTrue("Error must explain missing/unlinked profiles row: $msg", msg.contains("profiles"))
+        assertTrue("Error must explain missing/unlinked profile honestly: $msg", msg.contains("ملف الحساب") || msg.contains("profiles"))
     }
 
     @Test
@@ -537,6 +537,8 @@ class LoginFlowDiagnosisAndFixTest {
                 onDismiss = {}
             )
         }
+        composeRule.onNodeWithTag("auth_method_google_card").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_google_browser_fallback_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(fallbackClicked)
     }

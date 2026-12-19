@@ -1326,7 +1326,8 @@ object BackupManager {
         fallbackActiveUser: String? = null,
         mergeWithExisting: Boolean = true,
         expectedOwnerUserId: String? = null,
-        expectedOwnerEmail: String? = null
+        expectedOwnerEmail: String? = null,
+        allowedOwnerUserIds: Set<String> = emptySet()
     ): RestoreOutcome {
         if (!operationInProgress.compareAndSet(false, true)) {
             Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected: concurrent restore/backup already running")
@@ -1371,8 +1372,14 @@ object BackupManager {
                             )
                         )
                     }
-                    if (!payloadOwner.equals(requiredOwnerId, ignoreCase = true)) {
-                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected foreign backup owner=$payloadOwner for currentUser=$requiredOwnerId")
+                    val knownLinkedIds = com.example.sync.SyncManager.getKnownLinkedAuthUserIds(context)
+                    val canonicalBackupOwner = com.example.sync.SyncManager.resolveCloudBackupOwnerId(context, requiredOwnerId)
+                    val acceptedOwnerIds = (listOf(requiredOwnerId, canonicalBackupOwner) + knownLinkedIds + allowedOwnerUserIds)
+                        .map { it.trim().lowercase(Locale.US) }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                    if (!acceptedOwnerIds.contains(payloadOwner.lowercase(Locale.US))) {
+                        Log.w(TAG_BACKUP_RESTORE, "executeRestore rejected foreign backup owner=$payloadOwner for currentUser=$requiredOwnerId (accepted=$acceptedOwnerIds)")
                         return@withLock RestoreOutcome.Error(
                             AppErrorFormatter.withCode(
                                 "تم رفض استعادة هذه النسخة لأنها تعود لحساب مستخدم آخر ولا تطابق حسابك الحالي.",

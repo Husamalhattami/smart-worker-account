@@ -43,6 +43,7 @@ import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.util.InviteReferralHelper
+import com.example.viewmodel.PhoneLinkUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -65,6 +66,14 @@ fun AccountSyncDialog(
     myInviteCode: String = "",
     onTriggerCloudBackup: () -> Unit = {},
     onRestoreCloudBackup: () -> Unit = {},
+    phoneLinkState: PhoneLinkUiState = PhoneLinkUiState(),
+    isPhoneLinkBusy: Boolean = false,
+    phoneLinkError: String? = null,
+    onStartPhoneLink: (initialPhone: String) -> Unit = {},
+    onUpdatePhoneLinkDigits: (String) -> Unit = {},
+    onSendPhoneLinkOtp: () -> Unit = {},
+    onConfirmPhoneLinkOtp: (String) -> Unit = {},
+    onCancelPhoneLink: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -238,6 +247,20 @@ fun AccountSyncDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textMuted
                             )
+                            if (account.email.isNotBlank()) {
+                                Text(
+                                    text = "البريد المرتبط: ${account.email}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.text
+                                )
+                            }
+                            if (account.phone.isNotBlank()) {
+                                PhoneWithCarrierBadge(
+                                    rawPhone = account.phone,
+                                    textStyle = MaterialTheme.typography.bodySmall,
+                                    textColor = LocalAppColors.current.text
+                                )
+                            }
                             Text(
                                 text = "معرف الحساب المحلي: ${account.localUserId.take(12)}...",
                                 style = MaterialTheme.typography.labelSmall,
@@ -250,6 +273,20 @@ fun AccountSyncDialog(
                             )
                         }
                     }
+                }
+
+                if (account?.isAuthenticatedUser == true) {
+                    PhoneLinkingSection(
+                        currentPhone = account.phone,
+                        phoneLinkState = phoneLinkState,
+                        isBusy = isPhoneLinkBusy,
+                        errorMessage = phoneLinkError,
+                        onStartPhoneLink = onStartPhoneLink,
+                        onUpdatePhoneDigits = onUpdatePhoneLinkDigits,
+                        onSendPhoneLinkOtp = onSendPhoneLinkOtp,
+                        onConfirmPhoneLinkOtp = onConfirmPhoneLinkOtp,
+                        onCancelPhoneLink = onCancelPhoneLink
+                    )
                 }
 
                 if (effectiveInviteCode.isNotBlank()) {

@@ -366,6 +366,8 @@ class GoogleOAuthSignInTest {
                 onDismiss = {}
             )
         }
+        composeRule.onNodeWithTag("auth_method_google_card").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_google_signin_button").performScrollTo().assertIsDisplayed().performClick()
         assertTrue(googleClicked)
     }

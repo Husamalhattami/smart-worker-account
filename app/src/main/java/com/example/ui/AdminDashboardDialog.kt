@@ -967,17 +967,33 @@ private fun AdminUsersTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = cleanName,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
-                                    Text(
-                                        text = user.phone.ifBlank { user.email }.ifBlank { user.localUserId.take(16) },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = LocalAppColors.current.textMuted
-                                    )
+                                    if (user.phone.isNotBlank()) {
+                                        PhoneWithCarrierBadge(
+                                            rawPhone = user.phone,
+                                            textStyle = MaterialTheme.typography.bodySmall,
+                                            textColor = LocalAppColors.current.textMuted,
+                                            compact = true
+                                        )
+                                    }
+                                    if (user.email.isNotBlank()) {
+                                        Text(
+                                            text = user.email,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textMuted
+                                        )
+                                    } else if (user.phone.isBlank()) {
+                                        Text(
+                                            text = user.localUserId.take(16),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textMuted
+                                        )
+                                    }
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
@@ -1315,13 +1331,21 @@ private fun AdminPaymentsTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     val cleanPayUser = InviteReferralHelper.cleanDisplayName(pay.userName)
                                     Text(
                                         text = cleanPayUser.ifBlank { pay.userPhone.ifBlank { pay.userEmail.ifBlank { "مستخدم" } } },
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
+                                    if (pay.userPhone.isNotBlank()) {
+                                        PhoneWithCarrierBadge(
+                                            rawPhone = pay.userPhone,
+                                            textStyle = MaterialTheme.typography.labelSmall,
+                                            textColor = LocalAppColors.current.textMuted,
+                                            compact = true
+                                        )
+                                    }
                                     Text(
                                         text = "${pay.planName.ifBlank { translateBillingPeriod(pay.billingPeriod) }} • ${MoneyUtils.formatPlanDisplayPrice(pay.amount, pay.currency, pay.currencyName, pay.currencySymbol)}",
                                         style = MaterialTheme.typography.bodySmall,

@@ -189,6 +189,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val cloudAuthError by viewModel.cloudAuthError.collectAsStateWithLifecycle()
     val offerGoogleBrowserFallback by viewModel.offerGoogleBrowserFallback.collectAsStateWithLifecycle()
     val phoneOtpState by viewModel.phoneOtpState.collectAsStateWithLifecycle()
+    val phoneLinkState by viewModel.phoneLinkState.collectAsStateWithLifecycle()
+    val passwordResetState by viewModel.passwordResetState.collectAsStateWithLifecycle()
     val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
     val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
     val plansSyncError by viewModel.plansSyncError.collectAsStateWithLifecycle()
@@ -1782,7 +1784,18 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             myInviteCode = myInviteCode,
             onTriggerCloudBackup = { viewModel.triggerManualCloudBackup() },
             onRestoreCloudBackup = { viewModel.restoreLatestCloudBackupFromStorage() },
-            onDismiss = { showAccountSyncDialog = false }
+            phoneLinkState = phoneLinkState,
+            isPhoneLinkBusy = cloudAuthBusy && activeAuthMethod == "PHONE_LINK",
+            phoneLinkError = cloudAuthError,
+            onStartPhoneLink = { initialPhone -> viewModel.startPhoneLinkFlow(initialPhone) },
+            onUpdatePhoneLinkDigits = { raw -> viewModel.updatePhoneLinkDigits(raw) },
+            onSendPhoneLinkOtp = { viewModel.sendPhoneLinkOtp() },
+            onConfirmPhoneLinkOtp = { otp -> viewModel.confirmPhoneLinkOtp(otp) },
+            onCancelPhoneLink = { viewModel.resetPhoneLinkFlow() },
+            onDismiss = {
+                viewModel.resetPhoneLinkFlow()
+                showAccountSyncDialog = false
+            }
         )
     }
 
@@ -1848,9 +1861,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
             },
             onGoogleSignIn = {
-                viewModel.signInWithGoogleNative(activity ?: context) {
-                    launchGoogleOAuthSheet(activity ?: context, viewModel)
-                }
+                viewModel.signInWithGoogleNative(activity ?: context)
             },
             showGoogleBrowserFallback = offerGoogleBrowserFallback,
             onGoogleBrowserSignIn = {
@@ -1895,8 +1906,38 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onClearError = {
                 viewModel.clearCloudAuthError()
             },
+            passwordResetState = passwordResetState,
+            onOpenPasswordReset = { isPhoneMode, prefillEmail, prefillPhone ->
+                viewModel.resetPasswordRecoveryState(isPhoneMode, prefillEmail, prefillPhone)
+            },
+            onCancelPasswordReset = {
+                viewModel.closePasswordRecovery()
+            },
+            onUpdatePasswordResetEmail = { email ->
+                viewModel.updatePasswordResetEmail(email)
+            },
+            onUpdatePasswordResetPhoneDigits = { raw ->
+                viewModel.updatePasswordResetPhoneDigits(raw)
+            },
+            onSendPasswordResetEmail = {
+                viewModel.sendEmailPasswordReset()
+            },
+            onSendPasswordResetPhoneOtp = {
+                viewModel.sendPhonePasswordResetOtp()
+            },
+            onVerifyPasswordResetPhoneOtp = { otp ->
+                viewModel.verifyPhonePasswordResetOtp(otp)
+            },
+            onCompletePasswordResetPhone = { newPass, confirmPass ->
+                viewModel.completePhonePasswordReset(newPass, confirmPass) {
+                    showCloudAuthDialog = false
+                    userRequestedAccountSwitch = false
+                    hasGreeted = false
+                }
+            },
             onDismiss = {
                 viewModel.clearCloudAuthError()
+                viewModel.closePasswordRecovery()
                 showCloudAuthDialog = false
             }
         )

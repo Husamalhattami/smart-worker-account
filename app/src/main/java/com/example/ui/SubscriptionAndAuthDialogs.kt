@@ -43,6 +43,8 @@ import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.util.AppErrorFormatter
 import com.example.util.PhoneCountryOption
+import com.example.viewmodel.PasswordResetStep
+import com.example.viewmodel.PasswordResetUiState
 import com.example.viewmodel.PhoneOtpStep
 import com.example.viewmodel.PhoneOtpUiState
 import java.text.SimpleDateFormat
@@ -50,8 +52,9 @@ import java.util.Date
 import java.util.Locale
 
 private enum class CloudAuthMethodSection {
-    EMAIL_GOOGLE,
-    PHONE
+    EMAIL,
+    PHONE,
+    GOOGLE
 }
 
 @Composable
@@ -79,6 +82,15 @@ fun CloudAuthDialog(
     onResetPhoneOtp: (keepPhoneDigits: Boolean) -> Unit = {},
     onPhoneSignIn: (phoneE164: String, password: String) -> Unit = { _, _ -> },
     onClearError: () -> Unit = {},
+    passwordResetState: PasswordResetUiState = PasswordResetUiState(),
+    onOpenPasswordReset: (isPhoneMode: Boolean, prefillEmail: String, prefillPhone: String) -> Unit = { _, _, _ -> },
+    onCancelPasswordReset: () -> Unit = {},
+    onUpdatePasswordResetEmail: (String) -> Unit = {},
+    onUpdatePasswordResetPhoneDigits: (String) -> Unit = {},
+    onSendPasswordResetEmail: () -> Unit = {},
+    onSendPasswordResetPhoneOtp: () -> Unit = {},
+    onVerifyPasswordResetPhoneOtp: (String) -> Unit = {},
+    onCompletePasswordResetPhone: (newPassword: String, confirmPassword: String) -> Unit = { _, _ -> },
     initialSignInMode: Boolean = true,
     initialReferralCode: String = "",
     onReferralCodeEntered: (String) -> Unit = {},
@@ -90,7 +102,7 @@ fun CloudAuthDialog(
             if (phoneOtpState.step != PhoneOtpStep.ENTER_PHONE) {
                 CloudAuthMethodSection.PHONE
             } else {
-                CloudAuthMethodSection.EMAIL_GOOGLE
+                CloudAuthMethodSection.EMAIL
             }
         )
     }
@@ -111,8 +123,10 @@ fun CloudAuthDialog(
             activeAuthAction = activeAuthMethod
             if (activeAuthMethod == "PHONE" || activeAuthMethod == "PHONE_OTP") {
                 selectedSection = CloudAuthMethodSection.PHONE
-            } else if (activeAuthMethod == "GOOGLE" || activeAuthMethod == "EMAIL") {
-                selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+            } else if (activeAuthMethod == "GOOGLE") {
+                selectedSection = CloudAuthMethodSection.GOOGLE
+            } else if (activeAuthMethod == "EMAIL") {
+                selectedSection = CloudAuthMethodSection.EMAIL
             }
         }
     }
@@ -184,6 +198,34 @@ fun CloudAuthDialog(
                     }
                 }
 
+                if (passwordResetState.step != PasswordResetStep.IDLE) {
+                    val isPhoneRecovery = passwordResetState.step == PasswordResetStep.PHONE_ENTER ||
+                        passwordResetState.step == PasswordResetStep.PHONE_VERIFY_OTP ||
+                        passwordResetState.step == PasswordResetStep.PHONE_NEW_PASSWORD
+                    PasswordRecoverySection(
+                        state = passwordResetState,
+                        isBusy = isBusy,
+                        errorMessage = errorMessage,
+                        onSwitchMode = { phoneMode ->
+                            onOpenPasswordReset(phoneMode, emailOrPhone, phoneOtpState.localDigits)
+                        },
+                        onUpdateEmail = onUpdatePasswordResetEmail,
+                        onUpdatePhoneDigits = onUpdatePasswordResetPhoneDigits,
+                        onSendEmailReset = onSendPasswordResetEmail,
+                        onSendPhoneOtp = onSendPasswordResetPhoneOtp,
+                        onVerifyPhoneOtp = onVerifyPasswordResetPhoneOtp,
+                        onCompletePhoneReset = onCompletePasswordResetPhone,
+                        onBackToSignIn = {
+                            if (isPhoneRecovery) {
+                                selectedSection = CloudAuthMethodSection.PHONE
+                            }
+                            validationError = null
+                            onCancelPasswordReset()
+                        }
+                    )
+                    return@Column
+                }
+
                 // Mode Switcher: Sign Up vs Sign In
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -221,8 +263,8 @@ fun CloudAuthDialog(
                     )
                 }
 
-                // METHOD 1 (TOP): Email & Google Sign-In / Sign-Up
-                val emailSelected = selectedSection == CloudAuthMethodSection.EMAIL_GOOGLE
+                // METHOD 1 (TOP): Direct Email & Password Sign-In / Sign-Up (no Google picker or browser)
+                val emailSelected = selectedSection == CloudAuthMethodSection.EMAIL
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (emailSelected) LocalAppColors.current.bg.copy(alpha = 0.55f) else LocalAppColors.current.bg,
@@ -246,7 +288,7 @@ fun CloudAuthDialog(
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = !isBusy) {
-                                    selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+                                    selectedSection = CloudAuthMethodSection.EMAIL
                                     validationError = null
                                     onClearError()
                                 },
@@ -266,7 +308,7 @@ fun CloudAuthDialog(
                                 Column {
                                     Text(
                                         text = if (isSignInMode) {
-                                            "الدخول عبر البريد الإلكتروني أو Google"
+                                            "الدخول عبر البريد الإلكتروني"
                                         } else {
                                             "التسجيل عبر البريد الإلكتروني"
                                         },
@@ -275,7 +317,7 @@ fun CloudAuthDialog(
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "دخول سريع بالبريد أو حساب Google",
+                                        text = "باستخدام البريد الإلكتروني وكلمة المرور مباشرة",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = LocalAppColors.current.textMuted
                                     )
@@ -285,7 +327,7 @@ fun CloudAuthDialog(
                                 selected = emailSelected,
                                 onClick = {
                                     if (!isBusy) {
-                                        selectedSection = CloudAuthMethodSection.EMAIL_GOOGLE
+                                        selectedSection = CloudAuthMethodSection.EMAIL
                                         validationError = null
                                         onClearError()
                                     }
@@ -433,103 +475,40 @@ fun CloudAuthDialog(
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.weight(1f),
-                                        color = LocalAppColors.current.border
-                                    )
-                                    Text(
-                                        text = "أو",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = LocalAppColors.current.textMuted
-                                    )
-                                    HorizontalDivider(
-                                        modifier = Modifier.weight(1f),
-                                        color = LocalAppColors.current.border
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        validationError = null
-                                        activeAuthAction = "GOOGLE"
-                                        if (referralCode.isNotBlank()) {
-                                            onReferralCodeEntered(referralCode.trim())
-                                        }
-                                        onGoogleSignIn()
-                                    },
-                                    enabled = !isBusy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, LocalAppColors.current.border),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 50.dp)
-                                        .testTag("auth_google_signin_button")
-                                ) {
-                                    if (isGoogleLoading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                            color = EarnedBlue
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "جاري المصادقة عبر Google...",
-                                            fontWeight = FontWeight.Bold,
-                                            color = LocalAppColors.current.text
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.AccountCircle,
-                                            contentDescription = "تسجيل الدخول عبر Google",
-                                            tint = EarnedBlue
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "المتابعة بحساب Google",
-                                            fontWeight = FontWeight.Bold,
-                                            color = LocalAppColors.current.text
-                                        )
-                                    }
-                                }
-
-                                if (showGoogleBrowserFallback) {
-                                    Button(
-                                        onClick = {
-                                            validationError = null
-                                            activeAuthAction = "GOOGLE"
-                                            if (referralCode.isNotBlank()) {
-                                                onReferralCodeEntered(referralCode.trim())
-                                            }
-                                            onGoogleBrowserSignIn()
-                                        },
-                                        enabled = !isBusy,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = EarnedBlue.copy(alpha = 0.14f),
-                                            contentColor = EarnedBlue
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.65f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 50.dp)
-                                            .testTag("auth_google_browser_fallback_button")
+                                if (isSignInMode) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.OpenInBrowser,
-                                            contentDescription = "الدخول الآمن عبر صفحة Google",
-                                            tint = EarnedBlue
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "الدخول الآمن عبر صفحة Google (بديل)",
-                                            fontWeight = FontWeight.Bold,
-                                            color = EarnedBlue
-                                        )
+                                        TextButton(
+                                            onClick = {
+                                                validationError = null
+                                                onClearError()
+                                                onOpenPasswordReset(
+                                                    false,
+                                                    emailOrPhone,
+                                                    phoneOtpState.localDigits
+                                                )
+                                            },
+                                            enabled = !isBusy,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("forgot_password_email_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LockReset,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = EarnedBlue
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "نسيت كلمة المرور؟",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = EarnedBlue
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -635,8 +614,189 @@ fun CloudAuthDialog(
                                 onPhoneSignIn = { e164, pass ->
                                     activeAuthAction = "PHONE"
                                     onPhoneSignIn(e164, pass)
+                                },
+                                onForgotPasswordClick = {
+                                    validationError = null
+                                    onClearError()
+                                    onOpenPasswordReset(true, emailOrPhone, phoneOtpState.localDigits)
                                 }
                             )
+                        }
+                    }
+                }
+
+                // METHOD 3 (SEPARATE): Google Sign-In / Sign-Up (standalone option, decoupled from Email)
+                val googleSelected = selectedSection == CloudAuthMethodSection.GOOGLE
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (googleSelected) LocalAppColors.current.bg.copy(alpha = 0.55f) else LocalAppColors.current.bg,
+                    border = BorderStroke(
+                        width = if (googleSelected) 1.5.dp else 1.dp,
+                        color = if (googleSelected) EarnedBlue.copy(alpha = 0.55f) else LocalAppColors.current.border
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_method_google_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isBusy) {
+                                    selectedSection = CloudAuthMethodSection.GOOGLE
+                                    validationError = null
+                                    onClearError()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountCircle,
+                                    contentDescription = "حساب Google",
+                                    tint = EarnedBlue
+                                )
+                                Column {
+                                    Text(
+                                        text = if (isSignInMode) {
+                                            "الدخول بحساب Google"
+                                        } else {
+                                            "التسجيل بحساب Google"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                    Text(
+                                        text = "خيار منفصل عبر حساب Google",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalAppColors.current.textMuted
+                                    )
+                                }
+                            }
+                            RadioButton(
+                                selected = googleSelected,
+                                onClick = {
+                                    if (!isBusy) {
+                                        selectedSection = CloudAuthMethodSection.GOOGLE
+                                        validationError = null
+                                        onClearError()
+                                    }
+                                }
+                            )
+                        }
+
+                        AnimatedVisibility(visible = googleSelected) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (!errorMessage.isNullOrBlank()) {
+                                    Surface(
+                                        color = CrimsonRed.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = errorMessage,
+                                            color = CrimsonRed,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        validationError = null
+                                        activeAuthAction = "GOOGLE"
+                                        if (referralCode.isNotBlank()) {
+                                            onReferralCodeEntered(referralCode.trim())
+                                        }
+                                        onGoogleSignIn()
+                                    },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .testTag("auth_google_signin_button")
+                                ) {
+                                    if (isGoogleLoading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "جاري المصادقة عبر Google...",
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountCircle,
+                                            contentDescription = "تسجيل الدخول عبر Google",
+                                            tint = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "المتابعة بحساب Google",
+                                            fontWeight = FontWeight.Bold,
+                                            color = LocalAppColors.current.text
+                                        )
+                                    }
+                                }
+
+                                if (showGoogleBrowserFallback) {
+                                    Button(
+                                        onClick = {
+                                            validationError = null
+                                            activeAuthAction = "GOOGLE"
+                                            if (referralCode.isNotBlank()) {
+                                                onReferralCodeEntered(referralCode.trim())
+                                            }
+                                            onGoogleBrowserSignIn()
+                                        },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = EarnedBlue.copy(alpha = 0.14f),
+                                            contentColor = EarnedBlue
+                                        ),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.65f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp)
+                                            .testTag("auth_google_browser_fallback_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInBrowser,
+                                            contentDescription = "الدخول الآمن عبر صفحة Google",
+                                            tint = EarnedBlue
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "الدخول الآمن عبر صفحة Google (بديل)",
+                                            fontWeight = FontWeight.Bold,
+                                            color = EarnedBlue
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

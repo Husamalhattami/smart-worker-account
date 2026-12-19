@@ -388,14 +388,14 @@ class PhoneOtpAuthAndCarrierTest {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            if (fallbackInvoked) break
+            if (vm.cloudAuthError.value != null && !vm.cloudAuthBusy.value) break
             Thread.sleep(20)
         }
 
-        assertTrue("Play Services failure in JVM should silently hand off to Chrome Custom Tabs", fallbackInvoked)
-        assertNull("Must NOT flash CredentialManager technical error on seamless browser handoff", vm.cloudAuthError.value)
-        assertFalse(vm.offerGoogleBrowserFallback.value)
-        assertEquals("GOOGLE", vm.activeAuthMethod.value)
+        assertFalse("Play Services failure must NOT silently auto-launch external browser", fallbackInvoked)
+        assertNotNull("Must show clear error inside app when Google Sign-In fails", vm.cloudAuthError.value)
+        assertTrue("Must offer explicit browser fallback button to the user", vm.offerGoogleBrowserFallback.value)
+        assertNull(vm.activeAuthMethod.value)
 
         // Complete via simulated OAuth deep link callback
         val payloadB64 = android.util.Base64.encodeToString(
@@ -556,7 +556,7 @@ class PhoneOtpAuthAndCarrierTest {
         composeRule.onNodeWithText("جاري المصادقة عبر Google...", substring = true)
             .performScrollTo()
             .assertIsDisplayed()
-        composeRule.onNodeWithText("دخول واستعادة بياناتي", substring = true)
+        composeRule.onNodeWithTag("auth_method_email_card")
             .performScrollTo()
             .assertIsDisplayed()
     }

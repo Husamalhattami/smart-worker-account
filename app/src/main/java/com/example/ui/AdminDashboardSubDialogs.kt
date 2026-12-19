@@ -969,6 +969,14 @@ internal fun AdminPaymentReviewModal(
                             fontWeight = FontWeight.Bold,
                             color = LocalAppColors.current.text
                         )
+                        if (payment.userPhone.isNotBlank()) {
+                            PhoneWithCarrierBadge(
+                                rawPhone = payment.userPhone,
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                textColor = LocalAppColors.current.textSub,
+                                compact = true
+                            )
+                        }
                         Text(
                             text = "الباقة: ${payment.planName.ifBlank { translateBillingPeriod(payment.billingPeriod) }} • المبلغ: ${MoneyUtils.formatPlanDisplayPrice(payment.amount, payment.currency, payment.currencyName, payment.currencySymbol)}",
                             style = MaterialTheme.typography.bodySmall,

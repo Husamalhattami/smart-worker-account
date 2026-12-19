@@ -352,6 +352,328 @@ ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admin_actions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.worker_currencies ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS public.profile_auth_identities (
+    auth_user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    profile_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    identity_type text NOT NULL DEFAULT 'PRIMARY',
+    verified_contact text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_profile_auth_identities_profile_id
+    ON public.profile_auth_identities(profile_id);
+
+CREATE TABLE IF NOT EXISTS public.profile_link_challenges (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    challenge_secret uuid UNIQUE NOT NULL DEFAULT gen_random_uuid(),
+    target_profile_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    target_phone_digits text NOT NULL,
+    created_by_auth_uid uuid NOT NULL,
+    expires_at timestamptz NOT NULL DEFAULT (now() + interval '15 minutes'),
+    consumed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.profile_auth_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.profile_link_challenges ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS profile_link_challenges_deny_direct ON public.profile_link_challenges;
+CREATE POLICY profile_link_challenges_deny_direct ON public.profile_link_challenges
+    FOR ALL TO authenticated, anon
+    USING (false)
+    WITH CHECK (false);
+
+CREATE OR REPLACE FUNCTION public.normalize_phone_digits(p_phone text)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_ascii text;
+    v_digits text;
+BEGIN
+    IF p_phone IS NULL THEN
+        RETURN '';
+    END IF;
+    v_ascii := translate(trim(p_phone), '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789');
+    v_digits := regexp_replace(v_ascii, '[^0-9]', '', 'g');
+    IF length(v_digits) = 0 THEN
+        RETURN '';
+    END IF;
+    WHILE left(v_digits, 2) = '00' LOOP
+        v_digits := substr(v_digits, 3);
+    END LOOP;
+    IF v_digits ~ '^7[0-9]{8}$' THEN
+        RETURN '967' || v_digits;
+    ELSIF v_digits ~ '^07[0-9]{8}$' THEN
+        RETURN '967' || substr(v_digits, 2);
+    END IF;
+    RETURN v_digits;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.extract_verified_auth_phone_digits(
+    p_phone text,
+    p_email text,
+    p_phone_confirmed_at timestamptz,
+    p_email_confirmed_at timestamptz,
+    p_is_anon boolean
+)
+RETURNS text
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+DECLARE
+    v_local_part text;
+BEGIN
+    IF COALESCE(p_is_anon, true) THEN
+        RETURN '';
+    END IF;
+    IF p_phone_confirmed_at IS NOT NULL AND length(trim(COALESCE(p_phone, ''))) > 0 THEN
+        RETURN public.normalize_phone_digits(p_phone);
+    END IF;
+    IF p_email_confirmed_at IS NOT NULL AND (
+        lower(trim(COALESCE(p_email, ''))) LIKE '%@phone.smartworker.app'
+        OR lower(trim(COALESCE(p_email, ''))) LIKE '%@smartworker.local'
+    ) THEN
+        v_local_part := split_part(lower(trim(p_email)), '@', 1);
+        RETURN public.normalize_phone_digits(v_local_part);
+    END IF;
+    RETURN '';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_profile_owned_by_auth_uid(
+    p_profile_id uuid,
+    p_auth_uid uuid DEFAULT auth.uid()
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT CASE
+        WHEN p_profile_id IS NULL OR p_auth_uid IS NULL THEN false
+        ELSE (
+            EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                WHERE p.id = p_profile_id
+                  AND p.auth_user_id = p_auth_uid
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai
+                WHERE pai.profile_id = p_profile_id
+                  AND pai.auth_user_id = p_auth_uid
+            )
+        )
+    END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.resolve_current_profile(
+    p_allow_verified_link boolean DEFAULT true
+)
+RETURNS public.profiles
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_profile public.profiles%ROWTYPE;
+    v_auth_email text := '';
+    v_auth_phone text := '';
+    v_email_confirmed timestamptz;
+    v_phone_confirmed timestamptz;
+    v_is_anon boolean := true;
+    v_verified_email text := '';
+    v_verified_phone_digits text := '';
+    v_identity_type text := 'PRIMARY';
+    v_verified_contact text := '';
+BEGIN
+    IF v_auth_uid IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT * INTO v_profile
+    FROM public.profiles
+    WHERE auth_user_id = v_auth_uid
+    LIMIT 1;
+
+    IF v_profile.id IS NOT NULL THEN
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+        VALUES (v_auth_uid, v_profile.id, 'PRIMARY', COALESCE(NULLIF(trim(v_profile.email), ''), COALESCE(trim(v_profile.phone), '')))
+        ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
+        RETURN v_profile;
+    END IF;
+
+    SELECT p.* INTO v_profile
+    FROM public.profile_auth_identities pai
+    JOIN public.profiles p ON p.id = pai.profile_id
+    WHERE pai.auth_user_id = v_auth_uid
+    LIMIT 1;
+
+    IF v_profile.id IS NOT NULL THEN
+        RETURN v_profile;
+    END IF;
+
+    IF NOT COALESCE(p_allow_verified_link, true) THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT
+        u.email,
+        u.phone,
+        u.email_confirmed_at,
+        u.phone_confirmed_at,
+        COALESCE(u.is_anonymous, false)
+    INTO
+        v_auth_email,
+        v_auth_phone,
+        v_email_confirmed,
+        v_phone_confirmed,
+        v_is_anon
+    FROM auth.users u
+    WHERE u.id = v_auth_uid
+    LIMIT 1;
+
+    IF v_is_anon THEN
+        RETURN NULL;
+    END IF;
+
+    IF v_email_confirmed IS NOT NULL
+       AND length(trim(COALESCE(v_auth_email, ''))) > 0
+       AND lower(trim(v_auth_email)) NOT LIKE '%@phone.smartworker.app'
+       AND lower(trim(v_auth_email)) NOT LIKE '%@smartworker.local' THEN
+        v_verified_email := lower(trim(v_auth_email));
+    END IF;
+
+    v_verified_phone_digits := public.extract_verified_auth_phone_digits(
+        v_auth_phone, v_auth_email, v_phone_confirmed, v_email_confirmed, v_is_anon
+    );
+
+    IF NOT v_is_anon AND v_email_confirmed IS NOT NULL AND length(v_verified_email) > 0 THEN
+        SELECT p.* INTO v_profile
+        FROM public.profiles p
+        WHERE lower(trim(p.email)) = v_verified_email
+        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        LIMIT 1;
+        IF v_profile.id IS NOT NULL THEN
+            v_identity_type := 'EMAIL';
+            v_verified_contact := v_verified_email;
+        END IF;
+    END IF;
+
+    IF v_profile.id IS NULL AND NOT v_is_anon AND (v_phone_confirmed IS NOT NULL OR v_email_confirmed IS NOT NULL) AND length(v_verified_phone_digits) > 0 THEN
+        SELECT p.* INTO v_profile
+        FROM public.profiles p
+        WHERE public.normalize_phone_digits(p.phone) = v_verified_phone_digits
+        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        LIMIT 1;
+        IF v_profile.id IS NOT NULL THEN
+            v_identity_type := 'PHONE';
+            v_verified_contact := '+' || v_verified_phone_digits;
+        END IF;
+    END IF;
+
+    IF v_profile.id IS NOT NULL THEN
+        PERFORM set_config('app.trusted_rpc', 'on', true);
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+        VALUES (v_auth_uid, v_profile.id, v_identity_type, v_verified_contact)
+        ON CONFLICT (auth_user_id) DO UPDATE
+        SET profile_id = EXCLUDED.profile_id,
+            identity_type = EXCLUDED.identity_type,
+            verified_contact = CASE WHEN length(EXCLUDED.verified_contact) > 0 THEN EXCLUDED.verified_contact ELSE public.profile_auth_identities.verified_contact END;
+
+        UPDATE public.profiles
+        SET auth_user_id = COALESCE(auth_user_id, v_auth_uid),
+            email = CASE WHEN length(v_verified_email) > 0 AND length(trim(email)) = 0 THEN v_verified_email ELSE email END,
+            phone = CASE WHEN length(v_verified_phone_digits) > 0 AND length(trim(phone)) = 0 THEN ('+' || v_verified_phone_digits) ELSE phone END,
+            updated_at = now()
+        WHERE id = v_profile.id
+        RETURNING * INTO v_profile;
+    END IF;
+
+    RETURN v_profile;
+END;
+$$;
+
+DROP POLICY IF EXISTS profiles_select_own ON public.profiles;
+CREATE POLICY profiles_select_own ON public.profiles
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(id));
+
+DROP POLICY IF EXISTS profiles_update_own ON public.profiles;
+CREATE POLICY profiles_update_own ON public.profiles
+    FOR UPDATE TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(id));
+
+DROP POLICY IF EXISTS profiles_insert_own ON public.profiles;
+CREATE POLICY profiles_insert_own ON public.profiles
+    FOR INSERT TO authenticated
+    WITH CHECK (
+        auth_user_id = auth.uid()
+        AND account_status = 'TRIAL'
+        AND COALESCE(is_admin, false) = false
+    );
+
+DROP POLICY IF EXISTS profile_auth_identities_select_own ON public.profile_auth_identities;
+CREATE POLICY profile_auth_identities_select_own ON public.profile_auth_identities
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(profile_id));
+
+DROP POLICY IF EXISTS devices_select_own ON public.devices;
+CREATE POLICY devices_select_own ON public.devices
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS access_grants_select_own ON public.access_grants;
+CREATE POLICY access_grants_select_own ON public.access_grants
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS install_events_select_own ON public.install_events;
+CREATE POLICY install_events_select_own ON public.install_events
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS sync_events_select_own ON public.sync_events;
+CREATE POLICY sync_events_select_own ON public.sync_events
+    FOR SELECT TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS worker_accounts_rw_own ON public.worker_accounts;
+CREATE POLICY worker_accounts_rw_own ON public.worker_accounts
+    FOR ALL TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS worker_transactions_rw_own ON public.worker_transactions;
+CREATE POLICY worker_transactions_rw_own ON public.worker_transactions
+    FOR ALL TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS worker_salary_histories_rw_own ON public.worker_salary_histories;
+CREATE POLICY worker_salary_histories_rw_own ON public.worker_salary_histories
+    FOR ALL TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS worker_leaves_rw_own ON public.worker_leaves;
+CREATE POLICY worker_leaves_rw_own ON public.worker_leaves
+    FOR ALL TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+
+DROP POLICY IF EXISTS worker_piece_types_rw_own ON public.worker_piece_types;
+CREATE POLICY worker_piece_types_rw_own ON public.worker_piece_types
+    FOR ALL TO authenticated
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+
 DROP POLICY IF EXISTS trial_config_read_all ON public.trial_config;
 CREATE POLICY trial_config_read_all ON public.trial_config
     FOR SELECT TO authenticated, anon
@@ -360,28 +682,28 @@ CREATE POLICY trial_config_read_all ON public.trial_config
 DROP POLICY IF EXISTS subscription_plans_read_active ON public.subscription_plans;
 CREATE POLICY subscription_plans_read_active ON public.subscription_plans
     FOR SELECT TO authenticated, anon
-    USING (is_active = true OR EXISTS (SELECT 1 FROM public.profiles p WHERE p.auth_user_id = auth.uid() AND p.is_admin = true));
+    USING (is_active = true OR public.is_current_admin());
 
 DROP POLICY IF EXISTS subscriptions_select_own ON public.subscriptions;
 CREATE POLICY subscriptions_select_own ON public.subscriptions
     FOR SELECT TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND (p.auth_user_id = auth.uid() OR p.is_admin = true)));
+    USING (public.is_profile_owned_by_auth_uid(user_id) OR public.is_current_admin());
 
 DROP POLICY IF EXISTS payments_select_own ON public.payments;
 CREATE POLICY payments_select_own ON public.payments
     FOR SELECT TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND (p.auth_user_id = auth.uid() OR p.is_admin = true)));
+    USING (public.is_profile_owned_by_auth_uid(user_id) OR public.is_current_admin());
 
 DROP POLICY IF EXISTS admin_actions_select_admin ON public.admin_actions;
 CREATE POLICY admin_actions_select_admin ON public.admin_actions
     FOR SELECT TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.auth_user_id = auth.uid() AND p.is_admin = true));
+    USING (public.is_current_admin());
 
 DROP POLICY IF EXISTS worker_currencies_rw_own ON public.worker_currencies;
 CREATE POLICY worker_currencies_rw_own ON public.worker_currencies
     FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND p.auth_user_id = auth.uid()))
-    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = user_id AND p.auth_user_id = auth.uid()));
+    USING (public.is_profile_owned_by_auth_uid(user_id))
+    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
 
 -- ----------------------------------------------------------------------------
 -- 5. Server-Authoritative Status Evaluation Helper
@@ -467,112 +789,126 @@ STABLE
 SECURITY DEFINER
 SET search_path = public
 AS $$
-DECLARE
-    v_eval record;
-    v_plans jsonb;
-    v_payments jsonb;
-    v_active_sub jsonb;
-    v_support text;
-    v_whatsapp text;
-    v_transfer_info text;
-BEGIN
-    SELECT * INTO v_eval FROM public.compute_effective_profile_access(p_profile);
+    DECLARE
+        v_eval record;
+        v_plans jsonb;
+        v_payments jsonb;
+        v_active_sub jsonb;
+        v_support text;
+        v_whatsapp text;
+        v_transfer_info text;
+        v_linked_uids jsonb;
+    BEGIN
+        SELECT * INTO v_eval FROM public.compute_effective_profile_access(p_profile);
 
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', sp.id,
-        'code', sp.code,
-        'name', sp.name,
-        'description', sp.description,
-        'billing_period', sp.billing_period,
-        'price', sp.price,
-        'currency', sp.currency,
-        'currency_name', COALESCE(NULLIF(trim(sp.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
-        'currency_symbol', COALESCE(NULLIF(trim(sp.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
-        'duration_days', sp.duration_days,
-        'discount_percent', sp.discount_percent,
-        'account_tier', COALESCE(NULLIF(upper(trim(sp.account_tier)), ''), 'INDIVIDUAL'),
-        'max_workers', GREATEST(1, COALESCE(sp.max_workers, 1)),
-        'operations_limit', sp.operations_limit,
-        'features', COALESCE(sp.features, '')
-    ) ORDER BY sp.sort_order ASC, sp.price ASC), '[]'::jsonb)
-    INTO v_plans
-    FROM public.subscription_plans sp
-    WHERE sp.is_active = true;
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'id', sp.id,
+            'code', sp.code,
+            'name', sp.name,
+            'description', sp.description,
+            'billing_period', sp.billing_period,
+            'price', sp.price,
+            'currency', sp.currency,
+            'currency_name', COALESCE(NULLIF(trim(sp.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
+            'currency_symbol', COALESCE(NULLIF(trim(sp.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
+            'duration_days', sp.duration_days,
+            'discount_percent', sp.discount_percent,
+            'account_tier', COALESCE(NULLIF(upper(trim(sp.account_tier)), ''), 'INDIVIDUAL'),
+            'max_workers', GREATEST(1, COALESCE(sp.max_workers, 1)),
+            'operations_limit', sp.operations_limit,
+            'features', COALESCE(sp.features, '')
+        ) ORDER BY sp.sort_order ASC, sp.price ASC), '[]'::jsonb)
+        INTO v_plans
+        FROM public.subscription_plans sp
+        WHERE sp.is_active = true;
 
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'id', py.id,
-        'client_uuid', COALESCE(py.client_uuid::text, py.id::text),
-        'plan_name', COALESCE(NULLIF(py.plan_name, ''), ''),
-        'billing_period', py.billing_period,
-        'amount', py.amount,
-        'currency', py.currency,
-        'currency_name', COALESCE(NULLIF(trim(py.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
-        'currency_symbol', COALESCE(NULLIF(trim(py.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
-        'status', py.status,
-        'provider', py.provider,
-        'transfer_reference', py.transfer_reference,
-        'user_note', py.user_note,
-        'admin_rejection_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, '')),
-        'paid_at', CASE WHEN py.paid_at IS NOT NULL THEN (EXTRACT(EPOCH FROM py.paid_at) * 1000)::bigint ELSE NULL END,
-        'created_at', (EXTRACT(EPOCH FROM py.created_at) * 1000)::bigint,
-        'failure_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, ''))
-    ) ORDER BY py.created_at DESC), '[]'::jsonb)
-    INTO v_payments
-    FROM (
-        SELECT * FROM public.payments WHERE user_id = p_profile.id ORDER BY created_at DESC LIMIT 15
-    ) py;
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+            'id', py.id,
+            'client_uuid', COALESCE(py.client_uuid::text, py.id::text),
+            'plan_name', COALESCE(NULLIF(py.plan_name, ''), ''),
+            'billing_period', py.billing_period,
+            'amount', py.amount,
+            'currency', py.currency,
+            'currency_name', COALESCE(NULLIF(trim(py.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
+            'currency_symbol', COALESCE(NULLIF(trim(py.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
+            'status', py.status,
+            'provider', py.provider,
+            'transfer_reference', py.transfer_reference,
+            'user_note', py.user_note,
+            'admin_rejection_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, '')),
+            'paid_at', CASE WHEN py.paid_at IS NOT NULL THEN (EXTRACT(EPOCH FROM py.paid_at) * 1000)::bigint ELSE NULL END,
+            'created_at', (EXTRACT(EPOCH FROM py.created_at) * 1000)::bigint,
+            'failure_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, ''))
+        ) ORDER BY py.created_at DESC), '[]'::jsonb)
+        INTO v_payments
+        FROM (
+            SELECT * FROM public.payments WHERE user_id = p_profile.id ORDER BY created_at DESC LIMIT 15
+        ) py;
 
-    SELECT jsonb_build_object(
-        'id', s.id,
-        'plan_id', s.plan_id,
-        'plan_name', COALESCE(sp.name, ''),
-        'status', s.status,
-        'expires_at', (EXTRACT(EPOCH FROM s.expires_at) * 1000)::bigint
-    )
-    INTO v_active_sub
-    FROM public.subscriptions s
-    LEFT JOIN public.subscription_plans sp ON sp.id = s.plan_id
-    WHERE s.user_id = p_profile.id
-    ORDER BY s.expires_at DESC
-    LIMIT 1;
+        SELECT jsonb_build_object(
+            'id', s.id,
+            'plan_id', s.plan_id,
+            'plan_name', COALESCE(sp.name, ''),
+            'status', s.status,
+            'expires_at', (EXTRACT(EPOCH FROM s.expires_at) * 1000)::bigint
+        )
+        INTO v_active_sub
+        FROM public.subscriptions s
+        LEFT JOIN public.subscription_plans sp ON sp.id = s.plan_id
+        WHERE s.user_id = p_profile.id
+        ORDER BY s.expires_at DESC
+        LIMIT 1;
 
-    SELECT support_contact, admin_whatsapp_number, transfer_instructions
-    INTO v_support, v_whatsapp, v_transfer_info
-    FROM public.trial_config WHERE id = 1;
+        SELECT support_contact, admin_whatsapp_number, transfer_instructions
+        INTO v_support, v_whatsapp, v_transfer_info
+        FROM public.trial_config WHERE id = 1;
 
-    RETURN jsonb_build_object(
-        'found', true,
-        'profile_id', p_profile.id,
-        'local_user_id', p_profile.local_user_id,
-        'display_name', p_profile.display_name,
-        'phone', p_profile.phone,
-        'email', p_profile.email,
-        'is_admin', COALESCE(p_profile.is_admin, false),
-        'account_status', v_eval.effective_status,
-        'can_write', v_eval.can_write,
-        'trial_started_at', (EXTRACT(EPOCH FROM p_profile.trial_started_at) * 1000)::bigint,
-        'trial_ends_at', (EXTRACT(EPOCH FROM COALESCE(p_profile.trial_ends_at, p_profile.access_until)) * 1000)::bigint,
-        'access_until', (EXTRACT(EPOCH FROM p_profile.access_until) * 1000)::bigint,
-        'grace_days', p_profile.grace_days,
-        'grace_until', CASE WHEN v_eval.calculated_grace_until IS NOT NULL THEN (EXTRACT(EPOCH FROM v_eval.calculated_grace_until) * 1000)::bigint ELSE NULL END,
-        'trial_operations_limit', p_profile.trial_operations_limit,
-        'trial_operations_used', p_profile.trial_operations_used,
-        'admin_note', p_profile.admin_note,
-        'support_contact', COALESCE(v_support, ''),
-        'admin_whatsapp_number', COALESCE(NULLIF(v_whatsapp, ''), '967778383570'),
-        'transfer_instructions', COALESCE(v_transfer_info, ''),
-        'active_subscription', v_active_sub,
-        'account_tier', COALESCE(NULLIF(upper(trim(p_profile.account_tier)), ''), 'INDIVIDUAL'),
-        'max_workers', GREATEST(1, COALESCE(p_profile.max_workers, 1)),
-        'last_backup_at', CASE WHEN p_profile.last_backup_at IS NOT NULL THEN (EXTRACT(EPOCH FROM p_profile.last_backup_at) * 1000)::bigint ELSE NULL END,
-        'last_backup_status', COALESCE(p_profile.last_backup_status, ''),
-        'last_backup_error', COALESCE(p_profile.last_backup_error, ''),
-        'available_plans', v_plans,
-        'recent_payments', v_payments,
-        'server_now', (EXTRACT(EPOCH FROM now()) * 1000)::bigint
-    );
-END;
-$$;
+        SELECT COALESCE(jsonb_agg(DISTINCT uid_txt), '[]'::jsonb)
+        INTO v_linked_uids
+        FROM (
+            SELECT p_profile.auth_user_id::text AS uid_txt
+            WHERE p_profile.auth_user_id IS NOT NULL
+            UNION
+            SELECT pai.auth_user_id::text AS uid_txt
+            FROM public.profile_auth_identities pai
+            WHERE pai.profile_id = p_profile.id
+        ) ids;
+
+        RETURN jsonb_build_object(
+            'found', true,
+            'profile_id', p_profile.id,
+            'owner_auth_user_id', COALESCE(p_profile.auth_user_id::text, ''),
+            'linked_auth_user_ids', v_linked_uids,
+            'local_user_id', p_profile.local_user_id,
+            'display_name', p_profile.display_name,
+            'phone', p_profile.phone,
+            'email', p_profile.email,
+            'is_admin', COALESCE(p_profile.is_admin, false),
+            'account_status', v_eval.effective_status,
+            'can_write', v_eval.can_write,
+            'trial_started_at', (EXTRACT(EPOCH FROM p_profile.trial_started_at) * 1000)::bigint,
+            'trial_ends_at', (EXTRACT(EPOCH FROM COALESCE(p_profile.trial_ends_at, p_profile.access_until)) * 1000)::bigint,
+            'access_until', (EXTRACT(EPOCH FROM p_profile.access_until) * 1000)::bigint,
+            'grace_days', p_profile.grace_days,
+            'grace_until', CASE WHEN v_eval.calculated_grace_until IS NOT NULL THEN (EXTRACT(EPOCH FROM v_eval.calculated_grace_until) * 1000)::bigint ELSE NULL END,
+            'trial_operations_limit', p_profile.trial_operations_limit,
+            'trial_operations_used', p_profile.trial_operations_used,
+            'admin_note', p_profile.admin_note,
+            'support_contact', COALESCE(v_support, ''),
+            'admin_whatsapp_number', COALESCE(NULLIF(v_whatsapp, ''), '967778383570'),
+            'transfer_instructions', COALESCE(v_transfer_info, ''),
+            'active_subscription', v_active_sub,
+            'account_tier', COALESCE(NULLIF(upper(trim(p_profile.account_tier)), ''), 'INDIVIDUAL'),
+            'max_workers', GREATEST(1, COALESCE(p_profile.max_workers, 1)),
+            'last_backup_at', CASE WHEN p_profile.last_backup_at IS NOT NULL THEN (EXTRACT(EPOCH FROM p_profile.last_backup_at) * 1000)::bigint ELSE NULL END,
+            'last_backup_status', COALESCE(p_profile.last_backup_status, ''),
+            'last_backup_error', COALESCE(p_profile.last_backup_error, ''),
+            'available_plans', v_plans,
+            'recent_payments', v_payments,
+            'server_now', (EXTRACT(EPOCH FROM now()) * 1000)::bigint
+        );
+    END;
+    $$;
 
 CREATE OR REPLACE FUNCTION public.bootstrap_offline_account(
     p_local_user_id uuid,
@@ -610,6 +946,10 @@ DECLARE
     v_grace_until timestamptz;
     v_verified_email text := '';
     v_verified_phone text := '';
+    v_verified_phone_digits text := '';
+    v_candidate_local_user_id uuid;
+    v_raw_phone_fallback text := '';
+    v_raw_email_fallback text := '';
 BEGIN
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
@@ -640,31 +980,35 @@ BEGIN
     WHERE u.id = v_auth_uid
     LIMIT 1;
 
-    v_verified_email := CASE WHEN NOT v_is_anon AND v_email_confirmed IS NOT NULL THEN COALESCE(trim(v_auth_email), '') ELSE '' END;
-    v_verified_phone := CASE WHEN NOT v_is_anon AND v_phone_confirmed IS NOT NULL THEN COALESCE(trim(v_auth_phone), '') ELSE '' END;
+    v_verified_email := CASE
+        WHEN NOT v_is_anon AND v_email_confirmed IS NOT NULL
+             AND lower(trim(COALESCE(v_auth_email, ''))) NOT LIKE '%@phone.smartworker.app'
+             AND lower(trim(COALESCE(v_auth_email, ''))) NOT LIKE '%@smartworker.local'
+            THEN lower(trim(COALESCE(v_auth_email, '')))
+        ELSE ''
+    END;
+    v_verified_phone_digits := public.extract_verified_auth_phone_digits(v_auth_phone, v_auth_email, v_phone_confirmed, v_email_confirmed, v_is_anon);
+    v_verified_phone := CASE WHEN length(v_verified_phone_digits) > 0 THEN ('+' || v_verified_phone_digits) ELSE '' END;
 
-    -- 1) Look up ONLY by verified auth_user_id (or verified OTP/confirmed email/phone for unlinked profile).
-    -- NEVER match by unverified client-supplied local_user_id, email, phone, or device_id!
-    SELECT id INTO v_existing_profile_id
-    FROM public.profiles
-    WHERE auth_user_id = v_auth_uid
-    LIMIT 1;
-
-    IF v_existing_profile_id IS NULL AND NOT v_is_anon AND length(v_verified_email) > 0 THEN
-        SELECT id INTO v_existing_profile_id
-        FROM public.profiles
-        WHERE auth_user_id IS NULL
-          AND lower(email) = lower(v_verified_email)
-        LIMIT 1;
+    IF length(trim(COALESCE(v_auth_phone, ''))) > 0 THEN
+        v_raw_phone_fallback := '+' || public.normalize_phone_digits(v_auth_phone);
+    ELSIF lower(trim(COALESCE(v_auth_email, ''))) LIKE '%@phone.smartworker.app'
+       OR lower(trim(COALESCE(v_auth_email, ''))) LIKE '%@smartworker.local' THEN
+        v_raw_phone_fallback := '+' || public.normalize_phone_digits(split_part(lower(trim(v_auth_email)), '@', 1));
+    ELSE
+        v_raw_phone_fallback := COALESCE(trim(p_phone), '');
+    END IF;
+    IF length(trim(COALESCE(v_auth_email, ''))) > 0
+       AND lower(trim(v_auth_email)) NOT LIKE '%@phone.smartworker.app'
+       AND lower(trim(v_auth_email)) NOT LIKE '%@smartworker.local' THEN
+        v_raw_email_fallback := lower(trim(v_auth_email));
+    ELSE
+        v_raw_email_fallback := COALESCE(trim(p_email), '');
     END IF;
 
-    IF v_existing_profile_id IS NULL AND NOT v_is_anon AND length(v_verified_phone) > 0 THEN
-        SELECT id INTO v_existing_profile_id
-        FROM public.profiles
-        WHERE auth_user_id IS NULL
-          AND (phone = v_verified_phone OR ltrim(phone, '+') = ltrim(v_verified_phone, '+'))
-        LIMIT 1;
-    END IF;
+    -- 1) البحث الموحد عبر auth_user_id أو profile_auth_identities أو البريد/الهاتف المؤكد
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    v_existing_profile_id := v_profile.id;
 
     IF v_existing_profile_id IS NULL THEN
         v_trial_start := LEAST(COALESCE(p_account_created_at, now()), now());
@@ -674,32 +1018,77 @@ BEGIN
             ELSE NULL
         END;
 
-        INSERT INTO public.profiles (
-            auth_user_id, local_user_id, display_name, phone, email,
-            account_status, trial_started_at, trial_ends_at, access_until,
-            trial_operations_limit, trial_operations_used, grace_days, grace_until,
-            first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
-        )
-        VALUES (
-            v_auth_uid, p_local_user_id, COALESCE(trim(p_display_name), ''),
-            COALESCE(NULLIF(v_verified_phone, ''), COALESCE(trim(p_phone), '')),
-            COALESCE(NULLIF(v_verified_email, ''), COALESCE(trim(p_email), '')),
-            'TRIAL', v_trial_start, v_access_until, v_access_until,
-            CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
-            0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
-            v_trial_start, COALESCE(p_app_version, '1.3.3'), now(), now(), now(), v_trial_start, now()
-        )
-        RETURNING * INTO v_profile;
+        v_candidate_local_user_id := COALESCE(p_local_user_id, gen_random_uuid());
+        IF EXISTS (
+            SELECT 1 FROM public.profiles p
+            WHERE p.local_user_id = v_candidate_local_user_id
+              AND p.auth_user_id IS DISTINCT FROM v_auth_uid
+        ) THEN
+            v_candidate_local_user_id := gen_random_uuid();
+        END IF;
 
-        INSERT INTO public.access_grants (
-            user_id, grant_type, status, starts_at, expires_at, reason
-        )
+        BEGIN
+            INSERT INTO public.profiles (
+                auth_user_id, local_user_id, display_name, phone, email,
+                account_status, trial_started_at, trial_ends_at, access_until,
+                trial_operations_limit, trial_operations_used, grace_days, grace_until,
+                first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
+            )
+            VALUES (
+                v_auth_uid, v_candidate_local_user_id, COALESCE(trim(p_display_name), ''),
+                COALESCE(NULLIF(v_verified_phone, ''), NULLIF(v_raw_phone_fallback, ''), ''),
+                COALESCE(NULLIF(v_verified_email, ''), NULLIF(v_raw_email_fallback, ''), ''),
+                'TRIAL', v_trial_start, v_access_until, v_access_until,
+                CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+                0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+                v_trial_start, COALESCE(p_app_version, '1.3.3'), now(), now(), now(), v_trial_start, now()
+            )
+            RETURNING * INTO v_profile;
+        EXCEPTION WHEN unique_violation THEN
+            SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+            IF v_profile.id IS NULL THEN
+                v_candidate_local_user_id := gen_random_uuid();
+                INSERT INTO public.profiles (
+                    auth_user_id, local_user_id, display_name, phone, email,
+                    account_status, trial_started_at, trial_ends_at, access_until,
+                    trial_operations_limit, trial_operations_used, grace_days, grace_until,
+                    first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
+                )
+                VALUES (
+                    v_auth_uid, v_candidate_local_user_id, COALESCE(trim(p_display_name), ''),
+                    COALESCE(NULLIF(v_verified_phone, ''), NULLIF(v_raw_phone_fallback, ''), ''),
+                    COALESCE(NULLIF(v_verified_email, ''), NULLIF(v_raw_email_fallback, ''), ''),
+                    'TRIAL', v_trial_start, v_access_until, v_access_until,
+                    CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+                    0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+                    v_trial_start, COALESCE(p_app_version, '1.3.3'), now(), now(), now(), v_trial_start, now()
+                )
+                RETURNING * INTO v_profile;
+            END IF;
+        END;
+
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
         VALUES (
-            v_profile.id, 'INITIAL_TRIAL', 'TRIAL', v_trial_start, v_access_until,
-            'فترة تجريبية مجانية (' || COALESCE(v_cfg.default_trial_days, 30) || ' يوماً)'
-        );
+            v_auth_uid,
+            v_profile.id,
+            CASE WHEN length(v_verified_phone) > 0 THEN 'PHONE' WHEN length(v_verified_email) > 0 THEN 'EMAIL' ELSE 'PRIMARY' END,
+            COALESCE(NULLIF(v_verified_email, ''), NULLIF(v_verified_phone, ''), COALESCE(NULLIF(v_raw_email_fallback, ''), v_raw_phone_fallback))
+        )
+        ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
+
+        IF NOT EXISTS (
+            SELECT 1 FROM public.access_grants ag
+            WHERE ag.user_id = v_profile.id AND ag.grant_type = 'INITIAL_TRIAL'
+        ) THEN
+            INSERT INTO public.access_grants (
+                user_id, grant_type, status, starts_at, expires_at, reason
+            )
+            VALUES (
+                v_profile.id, 'INITIAL_TRIAL', 'TRIAL', v_trial_start, v_access_until,
+                'فترة تجريبية مجانية (' || COALESCE(v_cfg.default_trial_days, 30) || ' يوماً)'
+            );
+        END IF;
     ELSE
-        -- Existing account verified via auth_user_id / confirmed OTP: bind auth_user_id if NULL, NEVER reset trial/access_until
         UPDATE public.profiles
         SET auth_user_id = COALESCE(auth_user_id, v_auth_uid),
             display_name = CASE WHEN length(trim(COALESCE(p_display_name, ''))) > 0 AND length(trim(display_name)) = 0 THEN trim(p_display_name) ELSE display_name END,
@@ -711,6 +1100,15 @@ BEGIN
             updated_at = now()
         WHERE id = v_existing_profile_id
         RETURNING * INTO v_profile;
+
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+        VALUES (
+            v_auth_uid,
+            v_profile.id,
+            CASE WHEN length(v_verified_phone) > 0 THEN 'PHONE' WHEN length(v_verified_email) > 0 THEN 'EMAIL' ELSE 'PRIMARY' END,
+            COALESCE(NULLIF(v_verified_email, ''), v_verified_phone)
+        )
+        ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
     END IF;
 
     SELECT * INTO v_eval FROM public.compute_effective_profile_access(v_profile);
@@ -772,10 +1170,7 @@ BEGIN
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
 
-    SELECT * INTO v_profile
-    FROM public.profiles
-    WHERE auth_user_id = v_auth_uid
-    LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
 
     IF v_profile.id IS NULL THEN
         RETURN jsonb_build_object('found', false, 'server_now', (EXTRACT(EPOCH FROM now()) * 1000)::bigint);
@@ -838,10 +1233,7 @@ BEGIN
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
 
-    SELECT * INTO v_profile
-    FROM public.profiles
-    WHERE auth_user_id = v_auth_uid
-    LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
 
     IF v_profile.id IS NULL THEN
         RAISE EXCEPTION 'Profile not bootstrapped yet';
@@ -1189,7 +1581,7 @@ BEGIN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
-    SELECT * INTO v_profile FROM public.profiles WHERE auth_user_id = v_auth_uid LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
     IF v_profile.id IS NULL THEN
         RETURN jsonb_build_object('found', false);
     END IF;
@@ -1248,7 +1640,7 @@ BEGIN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
-    SELECT * INTO v_profile FROM public.profiles WHERE auth_user_id = v_auth_uid LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
     IF v_profile.id IS NULL THEN
         RAISE EXCEPTION 'Profile not found';
     END IF;
@@ -1440,9 +1832,16 @@ BEGIN
     IF v_uid IS NULL THEN
         RETURN false;
     END IF;
-    SELECT is_admin INTO v_is_admin
-    FROM public.profiles
-    WHERE auth_user_id = v_uid
+    SELECT p.is_admin INTO v_is_admin
+    FROM public.profiles p
+    WHERE p.auth_user_id = v_uid
+       OR EXISTS (
+           SELECT 1
+           FROM public.profile_auth_identities pai
+           WHERE pai.profile_id = p.id
+             AND pai.auth_user_id = v_uid
+       )
+    ORDER BY p.is_admin DESC
     LIMIT 1;
     RETURN COALESCE(v_is_admin, false);
 END;
@@ -1457,13 +1856,11 @@ SET search_path = public
 AS $$
 DECLARE
     v_uid uuid := auth.uid();
-    v_is_admin boolean := false;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
     END IF;
-    SELECT is_admin INTO v_is_admin FROM public.profiles WHERE auth_user_id = v_uid LIMIT 1;
-    IF COALESCE(v_is_admin, false) = false THEN
+    IF COALESCE(public.is_current_admin(), false) = false THEN
         RAISE EXCEPTION 'Forbidden: admin privilege required';
     END IF;
     RETURN v_uid;
@@ -2034,7 +2431,7 @@ BEGIN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
-    SELECT * INTO v_profile FROM public.profiles WHERE auth_user_id = v_auth_uid LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
     IF v_profile.id IS NULL THEN
         RAISE EXCEPTION 'Profile not found';
     END IF;
@@ -2391,19 +2788,34 @@ DECLARE
     v_auth_uid uuid := auth.uid();
     v_profile public.profiles%ROWTYPE;
     v_clean_path text := COALESCE(trim(p_object_path), '');
+    v_folder text := split_part(COALESCE(trim(p_object_path), ''), '/', 1);
     v_clean_status text := upper(COALESCE(NULLIF(trim(p_status), ''), 'SUCCESS'));
+    v_folder_allowed boolean := false;
 BEGIN
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
-    IF length(v_clean_path) > 0 AND split_part(v_clean_path, '/', 1) <> v_auth_uid::text THEN
-        RAISE EXCEPTION 'Forbidden: cloud backup path does not belong to authenticated user';
-    END IF;
-
-    SELECT * INTO v_profile FROM public.profiles WHERE auth_user_id = v_auth_uid LIMIT 1;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
     IF v_profile.id IS NULL THEN
         RAISE EXCEPTION 'Profile not found';
+    END IF;
+
+    IF length(v_clean_path) > 0 THEN
+        v_folder_allowed := (
+            v_folder = v_auth_uid::text
+            OR v_folder = COALESCE(v_profile.auth_user_id::text, '')
+            OR v_folder = v_profile.id::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai
+                WHERE pai.profile_id = v_profile.id
+                  AND pai.auth_user_id::text = v_folder
+            )
+        );
+        IF NOT v_folder_allowed THEN
+            RAISE EXCEPTION 'Forbidden: cloud backup path does not belong to authenticated user';
+        END IF;
     END IF;
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
@@ -2421,6 +2833,140 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.link_current_auth_phone_identity()
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_profile public.profiles%ROWTYPE;
+    v_auth_email text := '';
+    v_auth_phone text := '';
+    v_email_confirmed timestamptz;
+    v_phone_confirmed timestamptz;
+    v_is_anon boolean := true;
+    v_phone_digits text := '';
+    v_formatted_phone text := '';
+BEGIN
+    IF v_auth_uid IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+    SELECT u.email, u.phone, u.email_confirmed_at, u.phone_confirmed_at, COALESCE(u.is_anonymous, false)
+    INTO v_auth_email, v_auth_phone, v_email_confirmed, v_phone_confirmed, v_is_anon
+    FROM auth.users u WHERE u.id = v_auth_uid LIMIT 1;
+
+    IF v_is_anon THEN
+        RAISE EXCEPTION 'Cannot link phone to anonymous session';
+    END IF;
+    v_phone_digits := public.extract_verified_auth_phone_digits(v_auth_phone, v_auth_email, v_phone_confirmed, v_email_confirmed, v_is_anon);
+    IF length(v_phone_digits) = 0 THEN
+        RAISE EXCEPTION 'No confirmed phone identity found on current user';
+    END IF;
+    v_formatted_phone := '+' || v_phone_digits;
+
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    IF v_profile.id IS NULL THEN
+        RAISE EXCEPTION 'Profile not found';
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+    UPDATE public.profiles SET phone = v_formatted_phone, updated_at = now() WHERE id = v_profile.id RETURNING * INTO v_profile;
+    INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+    VALUES (v_auth_uid, v_profile.id, 'PHONE', v_formatted_phone)
+    ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id, verified_contact = EXCLUDED.verified_contact;
+    RETURN public.build_account_status_payload(v_profile);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.create_phone_link_challenge(p_phone text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_profile public.profiles%ROWTYPE;
+    v_digits text := public.normalize_phone_digits(p_phone);
+    v_secret uuid := gen_random_uuid();
+BEGIN
+    IF v_auth_uid IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
+    IF length(v_digits) < 9 THEN RAISE EXCEPTION 'Invalid phone number'; END IF;
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    IF v_profile.id IS NULL THEN RAISE EXCEPTION 'Profile not found'; END IF;
+    DELETE FROM public.profile_link_challenges WHERE expires_at < now() OR consumed_at IS NOT NULL;
+    INSERT INTO public.profile_link_challenges (challenge_secret, target_profile_id, target_phone_digits, created_by_auth_uid)
+    VALUES (v_secret, v_profile.id, v_digits, v_auth_uid);
+    RETURN jsonb_build_object('challenge_secret', v_secret::text, 'target_profile_id', v_profile.id::text, 'target_phone_digits', v_digits);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.complete_phone_link_challenge(p_challenge_secret uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_challenge public.profile_link_challenges%ROWTYPE;
+    v_auth_email text := '';
+    v_auth_phone text := '';
+    v_email_confirmed timestamptz;
+    v_phone_confirmed timestamptz;
+    v_is_anon boolean := true;
+    v_verified_digits text := '';
+    v_target_profile public.profiles%ROWTYPE;
+    v_dup_profile public.profiles%ROWTYPE;
+BEGIN
+    IF v_auth_uid IS NULL THEN RAISE EXCEPTION 'Authentication required'; END IF;
+    SELECT * INTO v_challenge FROM public.profile_link_challenges
+    WHERE challenge_secret = p_challenge_secret AND consumed_at IS NULL AND expires_at >= now() FOR UPDATE;
+    IF v_challenge.id IS NULL THEN RAISE EXCEPTION 'Invalid or expired link challenge'; END IF;
+
+    SELECT u.email, u.phone, u.email_confirmed_at, u.phone_confirmed_at, COALESCE(u.is_anonymous, false)
+    INTO v_auth_email, v_auth_phone, v_email_confirmed, v_phone_confirmed, v_is_anon
+    FROM auth.users u WHERE u.id = v_auth_uid LIMIT 1;
+
+    v_verified_digits := public.extract_verified_auth_phone_digits(v_auth_phone, v_auth_email, v_phone_confirmed, v_email_confirmed, v_is_anon);
+    IF length(v_verified_digits) = 0 OR v_verified_digits <> v_challenge.target_phone_digits THEN
+        RAISE EXCEPTION 'Confirmed phone does not match challenge phone';
+    END IF;
+
+    SELECT * INTO v_target_profile FROM public.profiles WHERE id = v_challenge.target_profile_id FOR UPDATE;
+    IF v_target_profile.id IS NULL THEN RAISE EXCEPTION 'Target profile not found'; END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+    SELECT * INTO v_dup_profile FROM public.profiles WHERE auth_user_id = v_auth_uid AND id <> v_target_profile.id LIMIT 1;
+    IF v_dup_profile.id IS NOT NULL THEN
+        UPDATE public.profiles SET auth_user_id = NULL WHERE id = v_dup_profile.id;
+        UPDATE public.devices SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.install_events SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.sync_events SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.access_grants SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.payments SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.subscriptions SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.admin_actions SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.worker_transactions SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.worker_salary_histories SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.worker_leaves SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.worker_piece_types SET user_id = v_target_profile.id WHERE user_id = v_dup_profile.id;
+        UPDATE public.profile_auth_identities SET profile_id = v_target_profile.id WHERE profile_id = v_dup_profile.id;
+        DELETE FROM public.profiles WHERE id = v_dup_profile.id;
+    END IF;
+
+    INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+    VALUES (v_auth_uid, v_target_profile.id, 'PHONE', '+' || v_verified_digits)
+    ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id, identity_type = EXCLUDED.identity_type, verified_contact = EXCLUDED.verified_contact;
+
+    UPDATE public.profiles SET phone = '+' || v_verified_digits, updated_at = now() WHERE id = v_target_profile.id RETURNING * INTO v_target_profile;
+    UPDATE public.profile_link_challenges SET consumed_at = now() WHERE id = v_challenge.id;
+    RETURN public.build_account_status_payload(v_target_profile);
+END;
+$$;
+
 -- ----------------------------------------------------------------------------
 -- 9. Private Cloud Backup Storage Bucket & Owner-Only RLS (48h Backups)
 -- ----------------------------------------------------------------------------
@@ -2434,7 +2980,23 @@ CREATE POLICY worker_backups_select_own ON storage.objects
     FOR SELECT TO authenticated
     USING (
         bucket_id = 'worker-backups'
-        AND (storage.foldername(name))[1] = auth.uid()::text
+        AND (
+            (storage.foldername(name))[1] = auth.uid()::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai_target
+                JOIN public.profile_auth_identities pai_caller ON pai_caller.profile_id = pai_target.profile_id
+                WHERE pai_caller.auth_user_id = auth.uid()
+                  AND pai_target.auth_user_id::text = (storage.foldername(name))[1]
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                JOIN public.profile_auth_identities pai ON pai.profile_id = p.id
+                WHERE pai.auth_user_id = auth.uid()
+                  AND (p.auth_user_id::text = (storage.foldername(name))[1] OR p.id::text = (storage.foldername(name))[1])
+            )
+        )
     );
 
 DROP POLICY IF EXISTS worker_backups_insert_own ON storage.objects;
@@ -2442,7 +3004,23 @@ CREATE POLICY worker_backups_insert_own ON storage.objects
     FOR INSERT TO authenticated
     WITH CHECK (
         bucket_id = 'worker-backups'
-        AND (storage.foldername(name))[1] = auth.uid()::text
+        AND (
+            (storage.foldername(name))[1] = auth.uid()::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai_target
+                JOIN public.profile_auth_identities pai_caller ON pai_caller.profile_id = pai_target.profile_id
+                WHERE pai_caller.auth_user_id = auth.uid()
+                  AND pai_target.auth_user_id::text = (storage.foldername(name))[1]
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                JOIN public.profile_auth_identities pai ON pai.profile_id = p.id
+                WHERE pai.auth_user_id = auth.uid()
+                  AND (p.auth_user_id::text = (storage.foldername(name))[1] OR p.id::text = (storage.foldername(name))[1])
+            )
+        )
     );
 
 DROP POLICY IF EXISTS worker_backups_update_own ON storage.objects;
@@ -2450,11 +3028,43 @@ CREATE POLICY worker_backups_update_own ON storage.objects
     FOR UPDATE TO authenticated
     USING (
         bucket_id = 'worker-backups'
-        AND (storage.foldername(name))[1] = auth.uid()::text
+        AND (
+            (storage.foldername(name))[1] = auth.uid()::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai_target
+                JOIN public.profile_auth_identities pai_caller ON pai_caller.profile_id = pai_target.profile_id
+                WHERE pai_caller.auth_user_id = auth.uid()
+                  AND pai_target.auth_user_id::text = (storage.foldername(name))[1]
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                JOIN public.profile_auth_identities pai ON pai.profile_id = p.id
+                WHERE pai.auth_user_id = auth.uid()
+                  AND (p.auth_user_id::text = (storage.foldername(name))[1] OR p.id::text = (storage.foldername(name))[1])
+            )
+        )
     )
     WITH CHECK (
         bucket_id = 'worker-backups'
-        AND (storage.foldername(name))[1] = auth.uid()::text
+        AND (
+            (storage.foldername(name))[1] = auth.uid()::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai_target
+                JOIN public.profile_auth_identities pai_caller ON pai_caller.profile_id = pai_target.profile_id
+                WHERE pai_caller.auth_user_id = auth.uid()
+                  AND pai_target.auth_user_id::text = (storage.foldername(name))[1]
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                JOIN public.profile_auth_identities pai ON pai.profile_id = p.id
+                WHERE pai.auth_user_id = auth.uid()
+                  AND (p.auth_user_id::text = (storage.foldername(name))[1] OR p.id::text = (storage.foldername(name))[1])
+            )
+        )
     );
 
 DROP POLICY IF EXISTS worker_backups_delete_own ON storage.objects;
@@ -2462,7 +3072,23 @@ CREATE POLICY worker_backups_delete_own ON storage.objects
     FOR DELETE TO authenticated
     USING (
         bucket_id = 'worker-backups'
-        AND (storage.foldername(name))[1] = auth.uid()::text
+        AND (
+            (storage.foldername(name))[1] = auth.uid()::text
+            OR EXISTS (
+                SELECT 1
+                FROM public.profile_auth_identities pai_target
+                JOIN public.profile_auth_identities pai_caller ON pai_caller.profile_id = pai_target.profile_id
+                WHERE pai_caller.auth_user_id = auth.uid()
+                  AND pai_target.auth_user_id::text = (storage.foldername(name))[1]
+            )
+            OR EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                JOIN public.profile_auth_identities pai ON pai.profile_id = p.id
+                WHERE pai.auth_user_id = auth.uid()
+                  AND (p.auth_user_id::text = (storage.foldername(name))[1] OR p.id::text = (storage.foldername(name))[1])
+            )
+        )
     );
 
 -- Explicitly restrict apply_verified_payment strictly to service_role (never PUBLIC / anon / authenticated)
@@ -2482,3 +3108,266 @@ GRANT EXECUTE ON FUNCTION public.admin_update_trial_config(text, integer, intege
 GRANT EXECUTE ON FUNCTION public.admin_set_worker_suspended(uuid, boolean, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_update_user_tier(uuid, text, integer, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.record_cloud_backup_metadata(text, text, text, bigint, timestamptz) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.link_current_auth_phone_identity() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.create_phone_link_challenge(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_phone_link_challenge(uuid) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.ensure_current_profile(
+    p_display_name text DEFAULT '',
+    p_phone text DEFAULT '',
+    p_email text DEFAULT ''
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_auth_uid uuid := auth.uid();
+    v_profile public.profiles%ROWTYPE;
+    v_cfg public.trial_config%ROWTYPE;
+    v_auth_email text := '';
+    v_auth_phone text := '';
+    v_meta_name text := '';
+    v_clean_email text := '';
+    v_clean_phone text := '';
+    v_phone_digits text := '';
+    v_trial_start timestamptz := now();
+    v_access_until timestamptz;
+    v_grace_until timestamptz;
+    v_eval record;
+BEGIN
+    IF v_auth_uid IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+
+    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+
+    IF v_profile.id IS NULL THEN
+        SELECT
+            u.email,
+            u.phone,
+            COALESCE(NULLIF(trim(u.raw_user_meta_data->>'display_name'), ''), NULLIF(trim(u.raw_user_meta_data->>'full_name'), ''), '')
+        INTO v_auth_email, v_auth_phone, v_meta_name
+        FROM auth.users u
+        WHERE u.id = v_auth_uid
+        LIMIT 1;
+
+        IF length(trim(COALESCE(v_auth_email, ''))) > 0
+           AND lower(trim(v_auth_email)) NOT LIKE '%@phone.smartworker.app'
+           AND lower(trim(v_auth_email)) NOT LIKE '%@smartworker.local' THEN
+            v_clean_email := lower(trim(v_auth_email));
+        ELSE
+            v_clean_email := lower(trim(COALESCE(p_email, '')));
+        END IF;
+
+        IF length(trim(COALESCE(v_auth_phone, ''))) > 0 THEN
+            v_phone_digits := public.normalize_phone_digits(v_auth_phone);
+        ELSIF lower(trim(COALESCE(v_auth_email, ''))) LIKE '%@phone.smartworker.app'
+           OR lower(trim(COALESCE(v_auth_email, ''))) LIKE '%@smartworker.local' THEN
+            v_phone_digits := public.normalize_phone_digits(split_part(lower(trim(v_auth_email)), '@', 1));
+        ELSE
+            v_phone_digits := public.normalize_phone_digits(p_phone);
+        END IF;
+        v_clean_phone := CASE WHEN length(v_phone_digits) >= 7 THEN ('+' || v_phone_digits) ELSE COALESCE(trim(p_phone), '') END;
+
+        SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
+        v_access_until := v_trial_start + (COALESCE(v_cfg.default_trial_days, 15) || ' days')::interval;
+        v_grace_until := CASE
+            WHEN COALESCE(v_cfg.default_grace_days, 3) > 0 THEN v_access_until + (v_cfg.default_grace_days || ' days')::interval
+            ELSE NULL
+        END;
+
+        BEGIN
+            INSERT INTO public.profiles (
+                auth_user_id, local_user_id, display_name, phone, email,
+                account_status, trial_started_at, trial_ends_at, access_until,
+                trial_operations_limit, trial_operations_used, grace_days, grace_until,
+                first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
+            )
+            VALUES (
+                v_auth_uid, gen_random_uuid(),
+                COALESCE(NULLIF(trim(p_display_name), ''), v_meta_name, ''),
+                v_clean_phone,
+                v_clean_email,
+                'TRIAL', v_trial_start, v_access_until, v_access_until,
+                CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+                0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+                v_trial_start, '1.3.3', now(), now(), now(), v_trial_start, now()
+            )
+            ON CONFLICT (auth_user_id) DO NOTHING
+            RETURNING * INTO v_profile;
+        EXCEPTION WHEN unique_violation THEN
+            NULL;
+        END;
+
+        IF v_profile.id IS NULL THEN
+            SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+        END IF;
+
+        IF v_profile.id IS NOT NULL THEN
+            INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+            VALUES (
+                v_auth_uid,
+                v_profile.id,
+                CASE WHEN length(v_clean_phone) > 0 THEN 'PHONE' WHEN length(v_clean_email) > 0 THEN 'EMAIL' ELSE 'PRIMARY' END,
+                COALESCE(NULLIF(v_clean_email, ''), v_clean_phone)
+            )
+            ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
+        END IF;
+    END IF;
+
+    IF v_profile.id IS NULL THEN
+        RETURN jsonb_build_object('found', false, 'server_now', (EXTRACT(EPOCH FROM now()) * 1000)::bigint);
+    END IF;
+
+    SELECT * INTO v_eval FROM public.compute_effective_profile_access(v_profile);
+    IF v_eval.effective_status IS DISTINCT FROM v_profile.account_status THEN
+        UPDATE public.profiles
+        SET account_status = v_eval.effective_status, updated_at = now()
+        WHERE id = v_profile.id
+        RETURNING * INTO v_profile;
+    END IF;
+
+    RETURN public.build_account_status_payload(v_profile);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.ensure_current_profile(text, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ensure_current_profile(text, text, text) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_profile public.profiles%ROWTYPE;
+    v_cfg public.trial_config%ROWTYPE;
+    v_verified_email text := '';
+    v_verified_phone_digits text := '';
+    v_clean_email text := '';
+    v_clean_phone text := '';
+    v_display_name text := '';
+    v_trial_start timestamptz := now();
+    v_access_until timestamptz;
+    v_grace_until timestamptz;
+    v_identity_type text := 'PRIMARY';
+    v_contact text := '';
+BEGIN
+    IF COALESCE(NEW.is_anonymous, false) THEN
+        RETURN NEW;
+    END IF;
+
+    PERFORM set_config('app.trusted_rpc', 'on', true);
+
+    IF NEW.email_confirmed_at IS NOT NULL
+       AND length(trim(COALESCE(NEW.email, ''))) > 0
+       AND lower(trim(NEW.email)) NOT LIKE '%@phone.smartworker.app'
+       AND lower(trim(NEW.email)) NOT LIKE '%@smartworker.local' THEN
+        v_verified_email := lower(trim(NEW.email));
+    END IF;
+
+    v_verified_phone_digits := public.extract_verified_auth_phone_digits(
+        NEW.phone, NEW.email, NEW.phone_confirmed_at, NEW.email_confirmed_at, COALESCE(NEW.is_anonymous, false)
+    );
+
+    IF length(v_verified_email) > 0 THEN
+        SELECT p.* INTO v_profile
+        FROM public.profiles p
+        WHERE lower(trim(p.email)) = v_verified_email
+        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        LIMIT 1;
+        IF v_profile.id IS NOT NULL THEN
+            v_identity_type := 'EMAIL';
+            v_contact := v_verified_email;
+        END IF;
+    END IF;
+
+    IF v_profile.id IS NULL AND length(v_verified_phone_digits) >= 9 THEN
+        SELECT p.* INTO v_profile
+        FROM public.profiles p
+        WHERE public.normalize_phone_digits(p.phone) = v_verified_phone_digits
+        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        LIMIT 1;
+        IF v_profile.id IS NOT NULL THEN
+            v_identity_type := 'PHONE';
+            v_contact := '+' || v_verified_phone_digits;
+        END IF;
+    END IF;
+
+    IF v_profile.id IS NOT NULL THEN
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+        VALUES (NEW.id, v_profile.id, v_identity_type, v_contact)
+        ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
+        RETURN NEW;
+    END IF;
+
+    IF length(trim(COALESCE(NEW.email, ''))) > 0
+       AND lower(trim(NEW.email)) NOT LIKE '%@phone.smartworker.app'
+       AND lower(trim(NEW.email)) NOT LIKE '%@smartworker.local' THEN
+        v_clean_email := lower(trim(NEW.email));
+    END IF;
+
+    IF length(trim(COALESCE(NEW.phone, ''))) > 0 THEN
+        v_clean_phone := '+' || public.normalize_phone_digits(NEW.phone);
+    ELSIF lower(trim(COALESCE(NEW.email, ''))) LIKE '%@phone.smartworker.app'
+       OR lower(trim(COALESCE(NEW.email, ''))) LIKE '%@smartworker.local' THEN
+        v_clean_phone := '+' || public.normalize_phone_digits(split_part(lower(trim(NEW.email)), '@', 1));
+    END IF;
+
+    v_display_name := COALESCE(
+        NULLIF(trim(NEW.raw_user_meta_data->>'display_name'), ''),
+        NULLIF(trim(NEW.raw_user_meta_data->>'full_name'), ''),
+        ''
+    );
+
+    SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
+    v_access_until := v_trial_start + (COALESCE(v_cfg.default_trial_days, 15) || ' days')::interval;
+    v_grace_until := CASE
+        WHEN COALESCE(v_cfg.default_grace_days, 3) > 0 THEN v_access_until + (v_cfg.default_grace_days || ' days')::interval
+        ELSE NULL
+    END;
+
+    INSERT INTO public.profiles (
+        auth_user_id, local_user_id, display_name, phone, email,
+        account_status, trial_started_at, trial_ends_at, access_until,
+        trial_operations_limit, trial_operations_used, grace_days, grace_until,
+        first_active_at, app_version, first_sync_at, last_sync_at, last_login_at, created_at, updated_at
+    )
+    VALUES (
+        NEW.id, gen_random_uuid(), v_display_name, v_clean_phone, v_clean_email,
+        'TRIAL', v_trial_start, v_access_until, v_access_until,
+        CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+        0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+        v_trial_start, '1.3.3', now(), now(), now(), v_trial_start, now()
+    )
+    ON CONFLICT (auth_user_id) DO NOTHING
+    RETURNING * INTO v_profile;
+
+    IF v_profile.id IS NOT NULL THEN
+        INSERT INTO public.profile_auth_identities (auth_user_id, profile_id, identity_type, verified_contact)
+        VALUES (
+            NEW.id,
+            v_profile.id,
+            CASE WHEN length(v_clean_phone) > 0 THEN 'PHONE' WHEN length(v_clean_email) > 0 THEN 'EMAIL' ELSE 'PRIMARY' END,
+            COALESCE(NULLIF(v_clean_email, ''), v_clean_phone)
+        )
+        ON CONFLICT (auth_user_id) DO UPDATE SET profile_id = EXCLUDED.profile_id;
+    END IF;
+
+    RETURN NEW;
+EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'handle_new_auth_user failed for %: %', NEW.id, SQLERRM;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_on_auth_user_created ON auth.users;
+CREATE TRIGGER trg_on_auth_user_created
+AFTER INSERT ON auth.users
+FOR EACH ROW
+EXECUTE FUNCTION public.handle_new_auth_user();

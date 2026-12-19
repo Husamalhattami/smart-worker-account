@@ -94,7 +94,9 @@ data class ServerAccountStatus(
     val recentPayments: List<ServerPaymentDto> = emptyList(),
     val serverNow: Long = System.currentTimeMillis(),
     val ackedEventIds: Set<String> = emptySet(),
-    val deferredEventIds: Set<String> = emptySet()
+    val deferredEventIds: Set<String> = emptySet(),
+    val ownerAuthUserId: String = "",
+    val linkedAuthUserIds: List<String> = emptyList()
 )
 
 data class AdminTrialConfigDto(
@@ -368,6 +370,46 @@ interface SupabaseTransport {
         referredByCode: String = ""
     ): TransportCallResult<SupabaseSession> = TransportCallResult.NotConfigured
 
+    suspend fun sendLinkPhoneOtp(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
+
+    suspend fun verifyPhoneChangeOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): TransportCallResult<SupabaseSession> = TransportCallResult.NotConfigured
+
+    suspend fun linkCurrentAuthPhoneIdentity(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+
+    suspend fun createPhoneLinkChallenge(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String
+    ): TransportCallResult<String> = TransportCallResult.NotConfigured
+
+    suspend fun completePhoneLinkChallenge(
+        context: Context,
+        session: SupabaseSession,
+        challengeSecret: String
+    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+
+    suspend fun sendPasswordResetEmail(
+        context: Context,
+        email: String
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
+
+    suspend fun updateUserPassword(
+        context: Context,
+        session: SupabaseSession,
+        newPassword: String
+    ): TransportCallResult<SupabaseSession> = TransportCallResult.NotConfigured
+
     suspend fun resolveOAuthSessionFromTokens(
         context: Context,
         accessToken: String,
@@ -444,6 +486,12 @@ interface SupabaseTransport {
     suspend fun fetchOwnProfileFallback(
         context: Context,
         session: SupabaseSession
+    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+
+    suspend fun ensureOwnProfileFallback(
+        context: Context,
+        session: SupabaseSession,
+        account: LocalAccountEntity
     ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
 
     suspend fun adminGetDashboardSnapshot(
@@ -1342,6 +1390,217 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    override suspend fun sendLinkPhoneOtp(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        if (cleanPhone.isBlank()) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("phone", cleanPhone)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/user")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .put(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(TAG_AUTH, "sendLinkPhoneOtp HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                Log.d(TAG_AUTH, "sendLinkPhoneOtp succeeded (phone_change OTP sent)")
+                TransportCallResult.Success(true)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "sendLinkPhoneOtp NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun verifyPhoneChangeOtp(
+        context: Context,
+        phoneE164: String,
+        otpCode: String
+    ): TransportCallResult<SupabaseSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+            return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("phone", cleanPhone)
+                .put("token", cleanOtp)
+                .put("type", "phone_change")
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/verify")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "verifyPhoneChangeOtp HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                val parsed = parseAuthSession(text, defaultAnon = false)
+                val fallbackExisting = getSavedSession(context)?.copy(
+                    phone = cleanPhone,
+                    isAnonymous = false
+                )
+                val session = when {
+                    parsed != null -> if (parsed.phone.isBlank()) parsed.copy(phone = cleanPhone) else parsed
+                    fallbackExisting != null -> fallbackExisting
+                    else -> return TransportCallResult.HttpError(401, "تعذر إتمام التحقق من رقم الهاتف", false)
+                }
+                saveSession(context, session)
+                Log.d(TAG_AUTH, "verifyPhoneChangeOtp succeeded: userId=${session.userId}")
+                TransportCallResult.Success(session)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "verifyPhoneChangeOtp NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun linkCurrentAuthPhoneIdentity(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<ServerAccountStatus> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        return when (val res = callRpc(session, "link_current_auth_phone_identity", JSONObject())) {
+            is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun createPhoneLinkChallenge(
+        context: Context,
+        session: SupabaseSession,
+        phoneE164: String
+    ): TransportCallResult<String> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        val params = JSONObject().put("p_phone", cleanPhone)
+        return when (val res = callRpc(session, "create_phone_link_challenge", params)) {
+            is TransportCallResult.Success -> {
+                val secret = res.data.optString("challenge_secret", "").trim()
+                if (secret.isBlank()) {
+                    TransportCallResult.HttpError(500, "Missing challenge_secret from create_phone_link_challenge", false)
+                } else {
+                    TransportCallResult.Success(secret)
+                }
+            }
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun completePhoneLinkChallenge(
+        context: Context,
+        session: SupabaseSession,
+        challengeSecret: String
+    ): TransportCallResult<ServerAccountStatus> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val params = JSONObject().put("p_challenge_secret", challengeSecret.trim())
+        return when (val res = callRpc(session, "complete_phone_link_challenge", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun sendPasswordResetEmail(
+        context: Context,
+        email: String
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanEmail = normalizeDigitsAndStripBidi(email).replace(" ", "").lowercase()
+        if (!isValidAuthContact(cleanEmail) || !cleanEmail.contains("@")) {
+            return TransportCallResult.HttpError(400, "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("email", cleanEmail)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/recover")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Content-Type", "application/json")
+                .post(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "sendPasswordResetEmail HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                Log.d(TAG_AUTH, "sendPasswordResetEmail succeeded")
+                TransportCallResult.Success(true)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "sendPasswordResetEmail NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun updateUserPassword(
+        context: Context,
+        session: SupabaseSession,
+        newPassword: String
+    ): TransportCallResult<SupabaseSession> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (newPassword.length < 6) {
+            return TransportCallResult.HttpError(400, "weak_password: كلمة المرور يجب أن تكون 6 أحرف على الأقل", false)
+        }
+        return try {
+            val payload = JSONObject()
+                .put("password", newPassword)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/auth/v1/user")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .put(payload)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e(TAG_AUTH, "updateUserPassword HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+            }
+            val updated = session.copy(isAnonymous = false)
+            saveSession(context, updated)
+            Log.d(TAG_AUTH, "updateUserPassword succeeded for userId=${updated.userId}")
+            TransportCallResult.Success(updated)
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "updateUserPassword NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
     private fun executePasswordGrantSignIn(
         context: Context,
         loginEmail: String,
@@ -1734,6 +1993,19 @@ object SupabaseClient : SupabaseTransport {
         val activeSub = obj.optJSONObject("active_subscription")
         val planName = activeSub?.optString("plan_name", "") ?: ""
 
+        val linkedUids = mutableListOf<String>()
+        val linkedArr = obj.optJSONArray("linked_auth_user_ids")
+        if (linkedArr != null) {
+            for (i in 0 until linkedArr.length()) {
+                val uid = linkedArr.optString(i, "").trim()
+                if (uid.isNotBlank()) linkedUids.add(uid)
+            }
+        }
+        val ownerAuthUid = obj.optString("owner_auth_user_id", "").trim()
+        if (ownerAuthUid.isNotBlank() && !linkedUids.contains(ownerAuthUid)) {
+            linkedUids.add(0, ownerAuthUid)
+        }
+
         return ServerAccountStatus(
             found = obj.optBoolean("found", true),
             profileId = obj.optString("profile_id", ""),
@@ -1765,8 +2037,19 @@ object SupabaseClient : SupabaseTransport {
             recentPayments = paymentsList,
             serverNow = obj.optLong("server_now", System.currentTimeMillis()),
             ackedEventIds = acked,
-            deferredEventIds = deferred
+            deferredEventIds = deferred,
+            ownerAuthUserId = ownerAuthUid,
+            linkedAuthUserIds = linkedUids
         )
+    }
+
+    private fun ensureValidUuid(candidate: String?): String {
+        val trimmed = candidate.orEmpty().trim()
+        return try {
+            java.util.UUID.fromString(trimmed).toString()
+        } catch (_: Exception) {
+            java.util.UUID.randomUUID().toString()
+        }
     }
 
     override suspend fun bootstrapOfflineAccount(
@@ -1776,10 +2059,12 @@ object SupabaseClient : SupabaseTransport {
         device: DeviceMetadata,
         firstInstall: LocalInstallEventEntity?
     ): TransportCallResult<ServerAccountStatus> {
+        val safeLocalUserId = ensureValidUuid(account.localUserId)
+        val safeInstallId = ensureValidUuid(firstInstall?.installId)
         val params = JSONObject()
-            .put("p_local_user_id", account.localUserId)
+            .put("p_local_user_id", safeLocalUserId)
             .put("p_device_id", device.deviceId)
-            .put("p_install_id", firstInstall?.installId ?: java.util.UUID.randomUUID().toString())
+            .put("p_install_id", safeInstallId)
             .put("p_installed_at", isoUtc(firstInstall?.installedAt ?: account.createdAt))
             .put("p_account_created_at", isoUtc(account.createdAt))
             .put("p_app_version", device.appVersion)
@@ -2053,6 +2338,58 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    private fun parseProfileRowToAccountStatus(row: JSONObject, session: SupabaseSession): ServerAccountStatus {
+        val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
+        val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L
+        val accessUntil = parseIsoOrEpochMs(row.opt("access_until")) ?: 0L
+        val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
+        val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
+        val graceDays = row.optInt("grace_days", 3)
+        val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
+        val opsUsed = row.optInt("trial_operations_used", 0)
+        val now = System.currentTimeMillis()
+        val canWrite = when (rawStatus) {
+            AccountStatus.BLOCKED, AccountStatus.SUSPENDED, AccountStatus.PENDING_PAYMENT, AccountStatus.EXPIRED -> false
+            AccountStatus.ACTIVE -> accessUntil <= 0L || accessUntil >= now || (graceUntil != null && graceUntil >= now)
+            AccountStatus.GRACE_PERIOD -> graceUntil == null || graceUntil >= now
+            AccountStatus.TRIAL -> (trialEnds <= 0L || trialEnds >= now) && (opsLimit <= 0 || opsUsed < opsLimit)
+            else -> false
+        }
+        val isAdmin = row.optBoolean("is_admin", false)
+        val ownerAuthUid = row.optString("auth_user_id", "").trim()
+        val linkedUids = listOf(ownerAuthUid, session.userId)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return ServerAccountStatus(
+            found = true,
+            profileId = row.optString("id", ""),
+            localUserId = row.optString("local_user_id", ""),
+            displayName = row.optString("display_name", ""),
+            phone = row.optString("phone", ""),
+            email = row.optString("email", ""),
+            accountStatus = rawStatus,
+            canWrite = canWrite,
+            trialStartedAt = trialStarted,
+            trialEndsAt = trialEnds,
+            accessUntil = accessUntil,
+            graceDays = graceDays,
+            graceUntil = graceUntil,
+            trialOperationsLimit = opsLimit,
+            trialOperationsUsed = opsUsed,
+            adminNote = row.optString("admin_note", ""),
+            accountTier = row.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+            maxWorkers = row.optInt("max_workers", 1).coerceAtLeast(1),
+            lastBackupAtMs = parseIsoOrEpochMs(row.opt("last_backup_at")),
+            lastBackupStatus = row.optString("last_backup_status", ""),
+            lastBackupError = row.optString("last_backup_error", ""),
+            isAdmin = isAdmin,
+            serverNow = now,
+            ownerAuthUserId = ownerAuthUid,
+            linkedAuthUserIds = linkedUids
+        )
+    }
+
     override suspend fun fetchOwnProfileFallback(
         context: Context,
         session: SupabaseSession
@@ -2062,8 +2399,10 @@ object SupabaseClient : SupabaseTransport {
             return TransportCallResult.HttpError(401, "Missing session userId", false)
         }
         return try {
+            // Rely on RLS (is_profile_owned_by_auth_uid) instead of hardcoded auth_user_id=eq.
+            // so secondary linked auth identities (e.g. phone OTP + email/Google) resolve the same canonical profile.
             val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles?select=*&auth_user_id=eq.${android.net.Uri.encode(session.userId)}&limit=1")
+                .url("${baseUrl()}/rest/v1/profiles?select=*&limit=1")
                 .addHeader("apikey", publishableKey())
                 .addHeader("Authorization", "Bearer ${session.accessToken}")
                 .get()
@@ -2076,58 +2415,104 @@ object SupabaseClient : SupabaseTransport {
                 }
                 val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
                 if (arr.length() == 0) {
-                    Log.w(TAG_AUTH, "fetchOwnProfileFallback: no profiles row returned for auth_user_id=${session.userId}")
+                    Log.w(TAG_AUTH, "fetchOwnProfileFallback: no profiles row returned for userId=${session.userId}")
                     return TransportCallResult.Success(ServerAccountStatus(found = false))
                 }
                 val row = arr.optJSONObject(0) ?: JSONObject()
-                val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
-                val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L
-                val accessUntil = parseIsoOrEpochMs(row.opt("access_until")) ?: 0L
-                val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
-                val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
-                val graceDays = row.optInt("grace_days", 3)
-                val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
-                val opsUsed = row.optInt("trial_operations_used", 0)
-                val now = System.currentTimeMillis()
-                val canWrite = when (rawStatus) {
-                    AccountStatus.BLOCKED, AccountStatus.SUSPENDED, AccountStatus.PENDING_PAYMENT, AccountStatus.EXPIRED -> false
-                    AccountStatus.ACTIVE -> accessUntil <= 0L || accessUntil >= now || (graceUntil != null && graceUntil >= now)
-                    AccountStatus.GRACE_PERIOD -> graceUntil == null || graceUntil >= now
-                    AccountStatus.TRIAL -> (trialEnds <= 0L || trialEnds >= now) && (opsLimit <= 0 || opsUsed < opsLimit)
-                    else -> false
-                }
-                val isAdmin = row.optBoolean("is_admin", false)
-                Log.d(TAG_AUTH, "fetchOwnProfileFallback success: profileId=${row.optString("id")}, status=$rawStatus, isAdmin=$isAdmin")
-                TransportCallResult.Success(
-                    ServerAccountStatus(
-                        found = true,
-                        profileId = row.optString("id", ""),
-                        localUserId = row.optString("local_user_id", ""),
-                        displayName = row.optString("display_name", ""),
-                        phone = row.optString("phone", ""),
-                        email = row.optString("email", ""),
-                        accountStatus = rawStatus,
-                        canWrite = canWrite,
-                        trialStartedAt = trialStarted,
-                        trialEndsAt = trialEnds,
-                        accessUntil = accessUntil,
-                        graceDays = graceDays,
-                        graceUntil = graceUntil,
-                        trialOperationsLimit = opsLimit,
-                        trialOperationsUsed = opsUsed,
-                        adminNote = row.optString("admin_note", ""),
-                        accountTier = row.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
-                        maxWorkers = row.optInt("max_workers", 1).coerceAtLeast(1),
-                        lastBackupAtMs = parseIsoOrEpochMs(row.opt("last_backup_at")),
-                        lastBackupStatus = row.optString("last_backup_status", ""),
-                        lastBackupError = row.optString("last_backup_error", ""),
-                        isAdmin = isAdmin,
-                        serverNow = now
-                    )
-                )
+                val parsed = parseProfileRowToAccountStatus(row, session)
+                Log.d(TAG_AUTH, "fetchOwnProfileFallback success: profileId=${parsed.profileId}, status=${parsed.accountStatus}, isAdmin=${parsed.isAdmin}")
+                TransportCallResult.Success(parsed)
             }
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "fetchOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun ensureOwnProfileFallback(
+        context: Context,
+        session: SupabaseSession,
+        account: LocalAccountEntity
+    ): TransportCallResult<ServerAccountStatus> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (session.userId.isBlank()) {
+            return TransportCallResult.HttpError(401, "Missing session userId", false)
+        }
+        val cleanEmail = session.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && !isSyntheticPhoneEmail(it) }
+            .orEmpty()
+            .ifBlank { account.email.trim().lowercase().takeIf { !isSyntheticPhoneEmail(it) }.orEmpty() }
+        val cleanPhone = account.phone.trim()
+
+        // 1) Try SECURITY DEFINER RPC ensure_current_profile first (handles linking & trial defaults server-side).
+        val rpcParams = JSONObject()
+            .put("p_display_name", account.displayName.trim())
+            .put("p_phone", cleanPhone)
+            .put("p_email", cleanEmail)
+        val rpcRes = callRpc(session, "ensure_current_profile", rpcParams)
+        if (rpcRes is TransportCallResult.Success) {
+            val status = parseAccountStatus(rpcRes.data)
+            if (status.found) {
+                return TransportCallResult.Success(status)
+            }
+        } else if (rpcRes is TransportCallResult.HttpError) {
+            Log.w(TAG_AUTH, "ensure_current_profile HttpError: code=${rpcRes.code}, msg=${sanitizeAuthBodyForLog(rpcRes.message)}")
+        }
+
+        // 2) Re-check fetchOwnProfileFallback in case a trigger created the row concurrently.
+        val existingFetch = fetchOwnProfileFallback(context, session)
+        if (existingFetch is TransportCallResult.Success && existingFetch.data.found) {
+            return existingFetch
+        }
+
+        // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
+        return try {
+            val nowMs = System.currentTimeMillis()
+            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
+            val insertBody = JSONObject()
+                .put("auth_user_id", session.userId)
+                .put("local_user_id", java.util.UUID.randomUUID().toString())
+                .put("display_name", account.displayName.trim())
+                .put("phone", cleanPhone)
+                .put("email", cleanEmail)
+                .put("account_status", AccountStatus.TRIAL)
+                .put("is_admin", false)
+                .put("trial_started_at", isoUtc(nowMs))
+                .put("trial_ends_at", isoUtc(trialEndMs))
+                .put("access_until", isoUtc(trialEndMs))
+                .put("app_version", account.appVersion.ifBlank { "1.3.3" })
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("${baseUrl()}/rest/v1/profiles")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Prefer", "return=representation")
+                .addHeader("Content-Type", "application/json")
+                .post(insertBody)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty().trim()
+                if (resp.isSuccessful) {
+                    val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
+                    val row = arr.optJSONObject(0)
+                    if (row != null) {
+                        return TransportCallResult.Success(parseProfileRowToAccountStatus(row, session))
+                    }
+                    return fetchOwnProfileFallback(context, session)
+                }
+                if (resp.code == 409) {
+                    return fetchOwnProfileFallback(context, session)
+                }
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                if (rpcRes is TransportCallResult.HttpError) {
+                    TransportCallResult.HttpError(rpcRes.code, rpcRes.message, rpcRes.isRetryable)
+                } else {
+                    TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }
@@ -2141,51 +2526,43 @@ object SupabaseClient : SupabaseTransport {
             return TransportCallResult.Success(false)
         }
         return try {
-            // 1. Inspect current user's row in public.profiles
+            // 1. Check server RPC is_current_admin() first (authoritative for both primary & linked identities)
+            when (val rpc = callRpcRaw(session, "is_current_admin", JSONObject())) {
+                is TransportCallResult.Success -> {
+                    val confirmed = rpc.data.trim().equals("true", ignoreCase = true)
+                    Log.d(TAG_AUTH, "checkProfileIsAdmin: is_current_admin=$confirmed")
+                    return TransportCallResult.Success(confirmed)
+                }
+                is TransportCallResult.HttpError -> {
+                    val missingRpc = rpc.code == 404 || rpc.message.contains("PGRST202", ignoreCase = true)
+                    if (!missingRpc) {
+                        Log.e(TAG_AUTH, "checkProfileIsAdmin RPC error: code=${rpc.code}, detail=${sanitizeAuthBodyForLog(rpc.message)}")
+                        return rpc
+                    }
+                    Log.w(TAG_AUTH, "checkProfileIsAdmin: is_current_admin RPC unavailable (HTTP ${rpc.code}); falling back to RLS-protected profiles query")
+                }
+                is TransportCallResult.NetworkError -> {
+                    Log.e(TAG_AUTH, "checkProfileIsAdmin RPC network error: ${rpc.message}")
+                    return rpc
+                }
+                TransportCallResult.NotConfigured -> return TransportCallResult.NotConfigured
+            }
+            // 2. Fallback to RLS-protected public.profiles query (no hardcoded auth_user_id filter)
             val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles?select=is_admin&auth_user_id=eq.${android.net.Uri.encode(session.userId)}&limit=1")
+                .url("${baseUrl()}/rest/v1/profiles?select=is_admin&limit=1")
                 .addHeader("apikey", publishableKey())
                 .addHeader("Authorization", "Bearer ${session.accessToken}")
                 .get()
                 .build()
-            val profileIsAdmin = httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty().trim()
                 if (!resp.isSuccessful) {
                     Log.e(TAG_AUTH, "checkProfileIsAdmin REST profiles HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
                 val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
-                if (arr.length() == 0) {
-                    Log.w(TAG_AUTH, "checkProfileIsAdmin: no profiles row returned for auth_user_id=${session.userId}")
-                }
-                arr.length() > 0 && arr.optJSONObject(0)?.optBoolean("is_admin", false) == true
-            }
-            if (!profileIsAdmin) {
-                Log.d(TAG_AUTH, "checkProfileIsAdmin: profiles.is_admin=false for userId=${session.userId}")
-                return TransportCallResult.Success(false)
-            }
-            // 2. Verify with server RPC is_current_admin()
-            when (val rpc = callRpcRaw(session, "is_current_admin", JSONObject())) {
-                is TransportCallResult.Success -> {
-                    val confirmed = rpc.data.trim().equals("true", ignoreCase = true)
-                    Log.d(TAG_AUTH, "checkProfileIsAdmin: is_current_admin=$confirmed")
-                    TransportCallResult.Success(confirmed)
-                }
-                is TransportCallResult.HttpError -> {
-                    val missingRpc = rpc.code == 404 || rpc.message.contains("PGRST202", ignoreCase = true)
-                    if (missingRpc) {
-                        Log.w(TAG_AUTH, "checkProfileIsAdmin: is_current_admin RPC unavailable (HTTP ${rpc.code}); using RLS-protected profiles.is_admin=true")
-                        TransportCallResult.Success(true)
-                    } else {
-                        Log.e(TAG_AUTH, "checkProfileIsAdmin RPC error: code=${rpc.code}, detail=${sanitizeAuthBodyForLog(rpc.message)}")
-                        rpc
-                    }
-                }
-                is TransportCallResult.NetworkError -> {
-                    Log.e(TAG_AUTH, "checkProfileIsAdmin RPC network error: ${rpc.message}")
-                    rpc
-                }
-                TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+                val isAdmin = arr.length() > 0 && arr.optJSONObject(0)?.optBoolean("is_admin", false) == true
+                TransportCallResult.Success(isAdmin)
             }
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "checkProfileIsAdmin NetworkError: ${e.javaClass.simpleName}: ${e.message}")

@@ -234,7 +234,7 @@ fun AdminWorkerAccountsTab(
                                         contentDescription = "اسم العامل",
                                         tint = EmeraldGreen
                                     )
-                                    Column {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = "اسم العامل: ${worker.employeeName.ifBlank { worker.localWorkerKey }}",
                                             fontWeight = FontWeight.Bold,
@@ -245,6 +245,14 @@ fun AdminWorkerAccountsTab(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = LocalAppColors.current.textMuted
                                         )
+                                        if (worker.ownerPhone.isNotBlank()) {
+                                            PhoneWithCarrierBadge(
+                                                rawPhone = worker.ownerPhone,
+                                                textStyle = MaterialTheme.typography.labelSmall,
+                                                textColor = LocalAppColors.current.textMuted,
+                                                compact = true
+                                            )
+                                        }
                                     }
                                 }
                                 Surface(

@@ -178,13 +178,14 @@ object CloudBackupManager {
                 )
             )
 
-        resetStatusForAccountSwitch(context, session.userId)
+        val canonicalOwnerId = SyncManager.resolveCloudBackupOwnerId(context, session.userId)
+        resetStatusForAccountSwitch(context, canonicalOwnerId)
         val activeStatus = getCurrentStatus(context)
-        saveStatus(context, activeStatus.copy(status = "RUNNING", lastError = ""), ownerUserId = session.userId)
+        saveStatus(context, activeStatus.copy(status = "RUNNING", lastError = ""), ownerUserId = canonicalOwnerId)
 
         val (summary, gzBytes) = BackupManager.exportCloudBackupJsonGzBytes(
             context = context,
-            ownerUserId = session.userId,
+            ownerUserId = canonicalOwnerId,
             ownerEmail = session.email
         )
         if (summary == null || gzBytes == null || gzBytes.isEmpty()) {
@@ -193,11 +194,11 @@ object CloudBackupManager {
                 "CLOUDBKP-PREP-FAIL"
             )
             val failed = activeStatus.copy(status = "FAILED", lastError = err)
-            saveStatus(context, failed, ownerUserId = session.userId)
+            saveStatus(context, failed, ownerUserId = canonicalOwnerId)
             return@withLock CloudBackupOutcome.PermanentError(err)
         }
 
-        val objectPath = "${session.userId}/latest_backup.json.gz"
+        val objectPath = "$canonicalOwnerId/latest_backup.json.gz"
         val transport = SyncManager.currentTransport()
 
         return@withLock when (val uploadRes = transport.uploadCloudBackupBytes(context, session, objectPath, gzBytes)) {
@@ -220,7 +221,7 @@ object CloudBackupManager {
                     lastSizeBytes = summary.sizeBytes,
                     workersCount = summary.workersCount
                 )
-                saveStatus(context, successStatus, ownerUserId = session.userId)
+                saveStatus(context, successStatus, ownerUserId = canonicalOwnerId)
                 Log.d(TAG, "Cloud backup uploaded: path=${uploadRes.data}, size=${summary.sizeBytes}, workers=${summary.workersCount}")
                 CloudBackupOutcome.Success(
                     status = successStatus,
@@ -234,7 +235,7 @@ object CloudBackupManager {
                 )
                 Log.e(TAG, errMsg)
                 val failed = activeStatus.copy(status = "FAILED", lastError = errMsg)
-                saveStatus(context, failed, ownerUserId = session.userId)
+                saveStatus(context, failed, ownerUserId = canonicalOwnerId)
                 transport.recordCloudBackupMetadata(
                     context = context,
                     session = session,
@@ -257,12 +258,12 @@ object CloudBackupManager {
                 )
                 Log.w(TAG, errMsg)
                 val failed = activeStatus.copy(status = "FAILED", lastError = errMsg)
-                saveStatus(context, failed, ownerUserId = session.userId)
+                saveStatus(context, failed, ownerUserId = canonicalOwnerId)
                 CloudBackupOutcome.RetryableError(errMsg)
             }
             TransportCallResult.NotConfigured -> {
                 val errMsg = AppErrorFormatter.withCode("التخزين السحابي غير مهيأ.", "CLOUDBKP-CFG-MISSING")
-                saveStatus(context, activeStatus.copy(status = "FAILED", lastError = errMsg), ownerUserId = session.userId)
+                saveStatus(context, activeStatus.copy(status = "FAILED", lastError = errMsg), ownerUserId = canonicalOwnerId)
                 CloudBackupOutcome.PermanentError(errMsg)
             }
         }
@@ -274,34 +275,52 @@ object CloudBackupManager {
         mergeWithExisting: Boolean = true
     ): RestoreOutcome {
         val transport = SyncManager.currentTransport()
-        val ownerPrefix = "${session.userId}/"
-        val candidatePath = when (val listRes = transport.listCloudBackupObjects(context, session, session.userId)) {
-            is TransportCallResult.Success -> {
-                val ownedObjects = listRes.data.filter { path ->
-                    path.startsWith(ownerPrefix) || !path.contains('/')
-                }.map { path ->
-                    if (path.startsWith(ownerPrefix)) path else "$ownerPrefix$path"
-                }
-                ownedObjects.firstOrNull { it.endsWith("latest_backup.json.gz", ignoreCase = true) }
-                    ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.gz", ignoreCase = true) }
-                    ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
-                    ?: ownedObjects.firstOrNull()
-                    ?: "${session.userId}/latest_backup.json.gz"
-            }
-            else -> "${session.userId}/latest_backup.json.gz"
-        }
+        val canonicalOwnerId = SyncManager.resolveCloudBackupOwnerId(context, session.userId)
+        val knownLinkedIds = SyncManager.getKnownLinkedAuthUserIds(context)
+        val allowedOwners = (knownLinkedIds + setOf(session.userId.trim(), canonicalOwnerId.trim()))
+            .filter { it.isNotBlank() }
+            .toSet()
+        val candidateFolders = (listOf(canonicalOwnerId, session.userId) + knownLinkedIds)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
 
-        var usedPath = candidatePath
-        var dlRes = transport.downloadCloudBackupBytes(context, session, usedPath)
-        if (dlRes is TransportCallResult.HttpError &&
-            dlRes.code == 404 &&
-            usedPath.endsWith("latest_backup.json.gz", ignoreCase = true)
-        ) {
-            val legacyZipPath = "${session.userId}/latest_backup.zip"
-            val legacyRes = transport.downloadCloudBackupBytes(context, session, legacyZipPath)
-            if (legacyRes is TransportCallResult.Success) {
-                usedPath = legacyZipPath
-                dlRes = legacyRes
+        var usedPath = "$canonicalOwnerId/latest_backup.json.gz"
+        var dlRes: TransportCallResult<ByteArray> = TransportCallResult.HttpError(404, "Not found", false)
+
+        for (folderUid in candidateFolders) {
+            val ownerPrefix = "$folderUid/"
+            val candidatePath = when (val listRes = transport.listCloudBackupObjects(context, session, folderUid)) {
+                is TransportCallResult.Success -> {
+                    val ownedObjects = listRes.data.filter { path ->
+                        path.startsWith(ownerPrefix) || !path.contains('/')
+                    }.map { path ->
+                        if (path.startsWith(ownerPrefix)) path else "$ownerPrefix$path"
+                    }
+                    ownedObjects.firstOrNull { it.endsWith("latest_backup.json.gz", ignoreCase = true) }
+                        ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.gz", ignoreCase = true) }
+                        ?: ownedObjects.firstOrNull { it.endsWith("latest_backup.zip", ignoreCase = true) }
+                        ?: ownedObjects.firstOrNull()
+                        ?: "${folderUid}/latest_backup.json.gz"
+                }
+                else -> "${folderUid}/latest_backup.json.gz"
+            }
+
+            usedPath = candidatePath
+            dlRes = transport.downloadCloudBackupBytes(context, session, usedPath)
+            if (dlRes is TransportCallResult.HttpError &&
+                dlRes.code == 404 &&
+                usedPath.endsWith("latest_backup.json.gz", ignoreCase = true)
+            ) {
+                val legacyZipPath = "${folderUid}/latest_backup.zip"
+                val legacyRes = transport.downloadCloudBackupBytes(context, session, legacyZipPath)
+                if (legacyRes is TransportCallResult.Success) {
+                    usedPath = legacyZipPath
+                    dlRes = legacyRes
+                }
+            }
+            if (dlRes !is TransportCallResult.HttpError || dlRes.code != 404) {
+                break
             }
         }
 
@@ -352,7 +371,7 @@ object CloudBackupManager {
 
         if (inspected is InspectedBackup.MultiWorkerGzipJsonBackup) {
             val payloadOwner = inspected.payload.ownerUserId?.trim()
-            if (!payloadOwner.isNullOrBlank() && payloadOwner != session.userId) {
+            if (!payloadOwner.isNullOrBlank() && !allowedOwners.contains(payloadOwner)) {
                 BackupManager.cleanupInspectedBackup(inspected)
                 return RestoreOutcome.Error(
                     AppErrorFormatter.withCode(
@@ -367,7 +386,9 @@ object CloudBackupManager {
             context = context,
             inspected = inspected,
             selectedWorkers = null,
-            mergeWithExisting = mergeWithExisting
+            mergeWithExisting = mergeWithExisting,
+            expectedOwnerUserId = canonicalOwnerId,
+            allowedOwnerUserIds = allowedOwners
         )
     }
 

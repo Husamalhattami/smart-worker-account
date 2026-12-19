@@ -19,13 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
@@ -34,6 +37,10 @@ import com.example.util.AppErrorFormatter
 import com.example.util.PhoneCountryAndCarrierHelper
 import com.example.util.PhoneCountryOption
 import com.example.util.YemenTelecomCarrier
+import com.example.viewmodel.PasswordResetStep
+import com.example.viewmodel.PasswordResetUiState
+import com.example.viewmodel.PhoneLinkStep
+import com.example.viewmodel.PhoneLinkUiState
 import com.example.viewmodel.PhoneOtpStep
 import com.example.viewmodel.PhoneOtpUiState
 
@@ -58,7 +65,8 @@ fun PhoneAuthSection(
         referredByCode: String
     ) -> Unit,
     onResetPhoneOtp: (keepPhoneDigits: Boolean) -> Unit,
-    onPhoneSignIn: (phoneE164: String, password: String) -> Unit
+    onPhoneSignIn: (phoneE164: String, password: String) -> Unit,
+    onForgotPasswordClick: () -> Unit = {}
 ) {
     var localError by remember { mutableStateOf<String?>(null) }
     var otpCode by remember(phoneOtpState.step) { mutableStateOf("") }
@@ -602,6 +610,33 @@ fun PhoneAuthSection(
                     )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onForgotPasswordClick,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("forgot_password_phone_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LockReset,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = EarnedBlue
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "نسيت كلمة المرور؟ استعادة عبر SMS",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = EarnedBlue
+                    )
+                }
+            }
         }
     }
 }
@@ -872,9 +907,730 @@ private fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
                     text = "الشبكة",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = carrier.onBrandColor,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun YemenCarrierLogoBadge(
+    carrier: YemenTelecomCarrier,
+    modifier: Modifier = Modifier,
+    showName: Boolean = true,
+    compact: Boolean = false
+) {
+    val iconSize = if (compact) 20.dp else 24.dp
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = carrier.brandColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, carrier.brandColor.copy(alpha = 0.45f)),
+        modifier = modifier.testTag("carrier_badge_${carrier.name.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.dp else 4.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Image(
+                painter = painterResource(id = carrier.logoResId),
+                contentDescription = carrier.nameAr,
+                modifier = Modifier
+                    .size(iconSize)
+                    .clip(RoundedCornerShape(5.dp))
+            )
+            if (showName) {
+                Text(
+                    text = carrier.nameAr,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneWithCarrierBadge(
+    rawPhone: String,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = MaterialTheme.typography.bodySmall,
+    textColor: Color = LocalAppColors.current.textSub,
+    compact: Boolean = true,
+    showCarrierName: Boolean = true
+) {
+    val cleanPhone = rawPhone.trim()
+    if (cleanPhone.isEmpty()) return
+    val carrier = remember(cleanPhone) {
+        PhoneCountryAndCarrierHelper.detectYemenCarrierFromAnyPhone(cleanPhone)
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(
+                text = cleanPhone,
+                style = textStyle,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (carrier != null) {
+            YemenCarrierLogoBadge(
+                carrier = carrier,
+                showName = showCarrierName,
+                compact = compact
+            )
+        }
+    }
+}
+
+@Composable
+fun PasswordRecoverySection(
+    state: PasswordResetUiState,
+    isBusy: Boolean,
+    errorMessage: String?,
+    onSwitchMode: (isPhoneMode: Boolean) -> Unit,
+    onUpdateEmail: (String) -> Unit,
+    onUpdatePhoneDigits: (String) -> Unit,
+    onSendEmailReset: () -> Unit,
+    onSendPhoneOtp: () -> Unit,
+    onVerifyPhoneOtp: (String) -> Unit,
+    onCompletePhoneReset: (newPassword: String, confirmPassword: String) -> Unit,
+    onBackToSignIn: () -> Unit
+) {
+    val isPhoneMode = state.step == PasswordResetStep.PHONE_ENTER ||
+        state.step == PasswordResetStep.PHONE_VERIFY_OTP ||
+        state.step == PasswordResetStep.PHONE_NEW_PASSWORD
+    var otpCode by remember(state.step) { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var newPassVisible by remember { mutableStateOf(false) }
+    var confirmPassVisible by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val detectedCarrier = remember(state.localDigits) {
+        PhoneCountryAndCarrierHelper.detectYemenCarrier(state.localDigits)
+    }
+    val displayError = localError ?: errorMessage
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("password_recovery_section"),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            color = EarnedBlue.copy(alpha = 0.10f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LockReset,
+                        contentDescription = "استعادة كلمة المرور",
+                        tint = EarnedBlue
+                    )
+                    Column {
+                        Text(
+                            text = "استعادة كلمة المرور",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Text(
+                            text = if (isPhoneMode) "عبر رمز SMS على رقم الهاتف المرتبط" else "عبر رابط الاستعادة إلى البريد الإلكتروني",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onBackToSignIn,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("password_reset_back_button")
+                ) {
+                    Text("العودة للدخول", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !isPhoneMode,
+                onClick = {
+                    if (!isBusy) {
+                        localError = null
+                        onSwitchMode(false)
+                    }
+                },
+                label = { Text("عبر البريد الإلكتروني") },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("password_reset_mode_email")
+            )
+            FilterChip(
+                selected = isPhoneMode,
+                onClick = {
+                    if (!isBusy) {
+                        localError = null
+                        onSwitchMode(true)
+                    }
+                },
+                label = { Text("عبر رقم الهاتف SMS") },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("password_reset_mode_phone")
+            )
+        }
+
+        when (state.step) {
+            PasswordResetStep.IDLE, PasswordResetStep.EMAIL_INPUT -> {
+                OutlinedTextField(
+                    value = state.email,
+                    onValueChange = {
+                        localError = null
+                        onUpdateEmail(it)
+                    },
+                    enabled = !isBusy,
+                    label = { Text("البريد الإلكتروني المسجل") },
+                    placeholder = { Text("name@example.com") },
+                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("password_reset_email_input")
+                )
+                PhoneAuthErrorBanner(message = displayError)
+                Button(
+                    onClick = {
+                        localError = null
+                        onSendEmailReset()
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("password_reset_send_email_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Default.MarkEmailRead, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("إرسال رابط استعادة كلمة المرور", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+
+            PasswordResetStep.EMAIL_SENT -> {
+                Surface(
+                    color = EmeraldGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("password_reset_email_sent_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "✅ تم إرسال رابط استعادة كلمة المرور",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                        Text(
+                            text = "تحقق من البريد (${state.email}) وافتح الرابط لتعيين كلمة مرور جديدة ثم عُد لتسجيل الدخول.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.text
+                        )
+                    }
+                }
+                Button(
+                    onClick = onBackToSignIn,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("العودة لتسجيل الدخول", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+
+            PasswordResetStep.PHONE_ENTER -> {
+                YemenPhoneNineDigitField(
+                    localDigits = state.localDigits,
+                    dialCode = PhoneCountryAndCarrierHelper.YEMEN_DIAL_CODE,
+                    enabled = !isBusy,
+                    carrier = detectedCarrier,
+                    onDigitsChanged = { raw ->
+                        localError = null
+                        onUpdatePhoneDigits(raw)
+                    }
+                )
+                AnimatedVisibility(visible = detectedCarrier != null) {
+                    detectedCarrier?.let { DetectedCarrierBanner(carrier = it) }
+                }
+                PhoneAuthErrorBanner(message = displayError)
+                Button(
+                    onClick = {
+                        val err = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
+                            PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
+                            state.localDigits
+                        )
+                        if (err != null) {
+                            localError = err
+                            return@Button
+                        }
+                        localError = null
+                        onSendPhoneOtp()
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("password_reset_send_otp_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Icon(Icons.Default.Sms, contentDescription = null, tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("إرسال رمز الاستعادة عبر SMS", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+
+            PasswordResetStep.PHONE_VERIFY_OTP -> {
+                Surface(
+                    color = EarnedBlue.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "تم إرسال رمز التحقق إلى:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textSub
+                        )
+                        PhoneWithCarrierBadge(
+                            rawPhone = state.pendingPhoneE164,
+                            textStyle = MaterialTheme.typography.titleSmall,
+                            textColor = EarnedBlue
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = otpCode,
+                    onValueChange = { raw ->
+                        otpCode = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(raw).take(6)
+                        localError = null
+                    },
+                    label = { Text("رمز التحقق (6 أرقام)") },
+                    leadingIcon = { Icon(Icons.Default.Pin, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("password_reset_otp_input")
+                )
+
+                PhoneAuthErrorBanner(message = displayError)
+
+                Button(
+                    onClick = {
+                        val clean = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
+                        if (clean.length < 4) {
+                            localError = AppErrorFormatter.withCode("يرجى إدخال رمز التحقق المرسل عبر SMS", "AUTH-RESET-OTP-LEN")
+                            return@Button
+                        }
+                        localError = null
+                        onVerifyPhoneOtp(clean)
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("password_reset_verify_otp_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text("تأكيد الرمز", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSendPhoneOtp,
+                    enabled = state.resendCooldownSeconds <= 0 && !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    val label = if (state.resendCooldownSeconds > 0) {
+                        "إعادة إرسال الرمز (${state.resendCooldownSeconds}ث)"
+                    } else {
+                        "إعادة إرسال رمز الاستعادة"
+                    }
+                    Text(label, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            PasswordResetStep.PHONE_NEW_PASSWORD -> {
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it; localError = null },
+                    label = { Text("كلمة المرور الجديدة (6 أحرف فأكثر)") },
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { newPassVisible = !newPassVisible }) {
+                            Icon(
+                                imageVector = if (newPassVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "إظهار/إخفاء كلمة المرور"
+                            )
+                        }
+                    },
+                    visualTransformation = if (newPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("password_reset_new_pass_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; localError = null },
+                    label = { Text("تأكيد كلمة المرور الجديدة") },
+                    leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { confirmPassVisible = !confirmPassVisible }) {
+                            Icon(
+                                imageVector = if (confirmPassVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "إظهار/إخفاء تأكيد كلمة المرور"
+                            )
+                        }
+                    },
+                    visualTransformation = if (confirmPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("password_reset_confirm_pass_input")
+                )
+                PhoneAuthErrorBanner(message = displayError)
+                Button(
+                    onClick = {
+                        if (newPassword.length < 6) {
+                            localError = AppErrorFormatter.withCode("كلمة المرور يجب أن تكون 6 أحرف على الأقل", "AUTH-VAL-PASSWORD")
+                            return@Button
+                        }
+                        if (newPassword != confirmPassword) {
+                            localError = AppErrorFormatter.withCode("كلمة المرور وتأكيدها غير متطابقتين", "AUTH-VAL-PASSWORD-MATCH")
+                            return@Button
+                        }
+                        localError = null
+                        onCompletePhoneReset(newPassword, confirmPassword)
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("password_reset_complete_button")
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text("حفظ كلمة المرور الجديدة والدخول", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneLinkingSection(
+    currentPhone: String,
+    phoneLinkState: PhoneLinkUiState,
+    isBusy: Boolean,
+    errorMessage: String?,
+    onStartPhoneLink: (initialPhone: String) -> Unit,
+    onUpdatePhoneDigits: (String) -> Unit,
+    onSendPhoneLinkOtp: () -> Unit,
+    onConfirmPhoneLinkOtp: (String) -> Unit,
+    onCancelPhoneLink: () -> Unit
+) {
+    var otpCode by remember(phoneLinkState.step) { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
+    val detectedCarrier = remember(phoneLinkState.localDigits) {
+        PhoneCountryAndCarrierHelper.detectYemenCarrier(phoneLinkState.localDigits)
+    }
+    val displayError = localError ?: errorMessage
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = LocalAppColors.current.bg,
+        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.40f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("account_phone_link_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.PhonelinkLock, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ربط وتوثيق رقم الهاتف بحسابك السحابي",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    Text(
+                        text = "يتيح لك الدخول برقم الهاتف أو بالبريد/Google على نفس الحساب والبيانات.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalAppColors.current.textMuted
+                    )
+                }
+            }
+
+            if (currentPhone.isNotBlank()) {
+                PhoneWithCarrierBadge(
+                    rawPhone = currentPhone,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    textColor = EmeraldGreen
+                )
+            }
+
+            when (phoneLinkState.step) {
+                PhoneLinkStep.IDLE -> {
+                    OutlinedButton(
+                        onClick = {
+                            localError = null
+                            onStartPhoneLink(currentPhone)
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("account_sync_start_phone_link_button")
+                    ) {
+                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (currentPhone.isBlank()) "ربط وتوثيق رقم هاتف يمني عبر SMS" else "تغيير / إعادة توثيق رقم الهاتف عبر SMS",
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldGreen
+                        )
+                    }
+                }
+
+                PhoneLinkStep.ENTER_PHONE -> {
+                    YemenPhoneNineDigitField(
+                        localDigits = phoneLinkState.localDigits,
+                        dialCode = PhoneCountryAndCarrierHelper.YEMEN_DIAL_CODE,
+                        enabled = !isBusy,
+                        carrier = detectedCarrier,
+                        onDigitsChanged = { raw ->
+                            localError = null
+                            onUpdatePhoneDigits(raw)
+                        }
+                    )
+                    AnimatedVisibility(visible = detectedCarrier != null) {
+                        detectedCarrier?.let { DetectedCarrierBanner(carrier = it) }
+                    }
+                    PhoneAuthErrorBanner(message = displayError)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                localError = null
+                                onCancelPhoneLink()
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .heightIn(min = 48.dp)
+                                .testTag("phone_link_cancel_button")
+                        ) {
+                            Text("إلغاء")
+                        }
+                        Button(
+                            onClick = {
+                                val err = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
+                                    PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
+                                    phoneLinkState.localDigits
+                                )
+                                if (err != null) {
+                                    localError = err
+                                    return@Button
+                                }
+                                localError = null
+                                onSendPhoneLinkOtp()
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            modifier = Modifier
+                                .weight(1.6f)
+                                .heightIn(min = 48.dp)
+                                .testTag("phone_link_send_otp_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Text("إرسال رمز التحقق SMS", fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                PhoneLinkStep.VERIFY_OTP -> {
+                    Surface(
+                        color = EarnedBlue.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "أدخل رمز SMS المرسل لربط الرقم بحسابك:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                            PhoneWithCarrierBadge(
+                                rawPhone = phoneLinkState.pendingPhoneE164,
+                                textStyle = MaterialTheme.typography.titleSmall,
+                                textColor = EarnedBlue
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = otpCode,
+                        onValueChange = { raw ->
+                            otpCode = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(raw).take(6)
+                            localError = null
+                        },
+                        label = { Text("رمز التحقق (6 أرقام)") },
+                        leadingIcon = { Icon(Icons.Default.Pin, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("phone_link_otp_input")
+                    )
+
+                    PhoneAuthErrorBanner(message = displayError)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                localError = null
+                                onCancelPhoneLink()
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .weight(0.8f)
+                                .heightIn(min = 48.dp)
+                                .testTag("phone_link_cancel_button")
+                        ) {
+                            Text("إلغاء")
+                        }
+                        Button(
+                            onClick = {
+                                val clean = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
+                                if (clean.length < 4) {
+                                    localError = AppErrorFormatter.withCode("يرجى إدخال رمز التحقق", "AUTH-LINK-OTP-LEN")
+                                    return@Button
+                                }
+                                localError = null
+                                onConfirmPhoneLinkOtp(clean)
+                            },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            modifier = Modifier
+                                .weight(1.7f)
+                                .heightIn(min = 48.dp)
+                                .testTag("phone_link_confirm_otp_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Text("تأكيد وربط الرقم الآن", fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onSendPhoneLinkOtp,
+                        enabled = phoneLinkState.resendCooldownSeconds <= 0 && !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        val label = if (phoneLinkState.resendCooldownSeconds > 0) {
+                            "إعادة إرسال الرمز (${phoneLinkState.resendCooldownSeconds}ث)"
+                        } else {
+                            "إعادة إرسال رمز التحقق"
+                        }
+                        Text(label, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }

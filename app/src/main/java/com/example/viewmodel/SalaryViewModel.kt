@@ -108,6 +108,37 @@ data class PhoneOtpUiState(
     val resendCooldownSeconds: Int = 0
 )
 
+enum class PhoneLinkStep {
+    IDLE,
+    ENTER_PHONE,
+    VERIFY_OTP
+}
+
+data class PhoneLinkUiState(
+    val step: PhoneLinkStep = PhoneLinkStep.IDLE,
+    val localDigits: String = "",
+    val pendingPhoneE164: String = "",
+    val resendCooldownSeconds: Int = 0
+)
+
+enum class PasswordResetStep {
+    IDLE,
+    EMAIL_INPUT,
+    EMAIL_SENT,
+    PHONE_ENTER,
+    PHONE_VERIFY_OTP,
+    PHONE_NEW_PASSWORD
+}
+
+data class PasswordResetUiState(
+    val step: PasswordResetStep = PasswordResetStep.IDLE,
+    val email: String = "",
+    val localDigits: String = "",
+    val pendingPhoneE164: String = "",
+    val verifiedSession: SupabaseSession? = null,
+    val resendCooldownSeconds: Int = 0
+)
+
 class SalaryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sharedPrefs = application.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
@@ -323,6 +354,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _phoneOtpState = MutableStateFlow(PhoneOtpUiState())
     val phoneOtpState: StateFlow<PhoneOtpUiState> = _phoneOtpState.asStateFlow()
     private var phoneOtpCooldownJob: Job? = null
+
+    private val _phoneLinkState = MutableStateFlow(PhoneLinkUiState())
+    val phoneLinkState: StateFlow<PhoneLinkUiState> = _phoneLinkState.asStateFlow()
+    private var phoneLinkCooldownJob: Job? = null
+
+    private val _passwordResetState = MutableStateFlow(PasswordResetUiState())
+    val passwordResetState: StateFlow<PasswordResetUiState> = _passwordResetState.asStateFlow()
+    private var passwordResetCooldownJob: Job? = null
 
     private val _cloudAuthCompleted = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val cloudAuthCompleted: SharedFlow<Unit> = _cloudAuthCompleted.asSharedFlow()
@@ -704,6 +743,359 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun startPhoneLinkFlow(initialPhone: String = "") {
+        phoneLinkCooldownJob?.cancel()
+        SyncManager.clearPendingPhoneLinkState()
+        _cloudAuthError.value = null
+        val sanitized = PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput(initialPhone)
+        _phoneLinkState.value = PhoneLinkUiState(
+            step = PhoneLinkStep.ENTER_PHONE,
+            localDigits = sanitized,
+            pendingPhoneE164 = "",
+            resendCooldownSeconds = 0
+        )
+    }
+
+    fun updatePhoneLinkDigits(raw: String) {
+        val sanitized = PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput(raw)
+        _phoneLinkState.update { it.copy(localDigits = sanitized) }
+        _cloudAuthError.value = null
+    }
+
+    fun resetPhoneLinkFlow() {
+        phoneLinkCooldownJob?.cancel()
+        SyncManager.clearPendingPhoneLinkState()
+        _cloudAuthError.value = null
+        _phoneLinkState.value = PhoneLinkUiState(step = PhoneLinkStep.IDLE)
+    }
+
+    private fun startPhoneLinkCooldown(seconds: Int = 60) {
+        phoneLinkCooldownJob?.cancel()
+        phoneLinkCooldownJob = viewModelScope.launch {
+            for (rem in seconds downTo 0) {
+                _phoneLinkState.update { it.copy(resendCooldownSeconds = rem) }
+                if (rem > 0) delay(1000L)
+            }
+        }
+    }
+
+    fun sendPhoneLinkOtp() {
+        if (_cloudAuthBusy.value) return
+        val current = _phoneLinkState.value
+        val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
+            PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
+            current.localDigits
+        )
+        if (validationMsg != null) {
+            _cloudAuthError.value = validationMsg
+            return
+        }
+        val phoneE164 = PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PHONE_LINK"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.startAuthenticatedPhoneLinkOtp(getApplication(), phoneE164)) {
+                    is SyncManager.PhoneOtpSendResult.Sent -> {
+                        withContext(Dispatchers.Main) {
+                            _phoneLinkState.update {
+                                it.copy(
+                                    step = PhoneLinkStep.VERIFY_OTP,
+                                    pendingPhoneE164 = res.phoneE164
+                                )
+                            }
+                            startPhoneLinkCooldown(60)
+                            _userNotice.tryEmit("📩 تم إرسال رمز التحقق SMS لربط رقم الهاتف ${res.phoneE164}")
+                        }
+                    }
+                    is SyncManager.PhoneOtpSendResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun confirmPhoneLinkOtp(otpCode: String, onSuccess: () -> Unit = {}) {
+        if (_cloudAuthBusy.value) return
+        val current = _phoneLinkState.value
+        val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
+        if (cleanOtp.length < 4) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى إدخال رمز التحقق المكون من 6 أرقام",
+                "AUTH-LINK-OTP-LEN"
+            )
+            return
+        }
+        val phoneE164 = current.pendingPhoneE164.ifBlank {
+            PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PHONE_LINK"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.verifyAndCompletePhoneLinkOtp(getApplication(), phoneE164, cleanOtp)) {
+                    is AuthActionResult.Success -> {
+                        val baseMsg = "✅ تم توثيق وربط رقم الهاتف بحسابك بنجاح"
+                        val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
+                        withContext(Dispatchers.Main) {
+                            resetPhoneLinkFlow()
+                            _userNotice.tryEmit(msg)
+                            onSuccess()
+                        }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun resetPasswordRecoveryState(isPhoneMode: Boolean, prefillEmail: String = "", prefillPhone: String = "") {
+        passwordResetCooldownJob?.cancel()
+        _cloudAuthError.value = null
+        _passwordResetState.value = PasswordResetUiState(
+            step = if (isPhoneMode) PasswordResetStep.PHONE_ENTER else PasswordResetStep.EMAIL_INPUT,
+            email = prefillEmail.trim(),
+            localDigits = PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput(prefillPhone),
+            pendingPhoneE164 = "",
+            verifiedSession = null,
+            resendCooldownSeconds = 0
+        )
+    }
+
+    fun closePasswordRecovery() {
+        passwordResetCooldownJob?.cancel()
+        _cloudAuthError.value = null
+        _passwordResetState.value = PasswordResetUiState(step = PasswordResetStep.IDLE)
+    }
+
+    fun updatePasswordResetEmail(email: String) {
+        _passwordResetState.update { it.copy(email = email) }
+        _cloudAuthError.value = null
+    }
+
+    fun updatePasswordResetPhoneDigits(raw: String) {
+        val sanitized = PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput(raw)
+        _passwordResetState.update { it.copy(localDigits = sanitized) }
+        _cloudAuthError.value = null
+    }
+
+    private fun startPasswordResetCooldown(seconds: Int = 60) {
+        passwordResetCooldownJob?.cancel()
+        passwordResetCooldownJob = viewModelScope.launch {
+            for (rem in seconds downTo 0) {
+                _passwordResetState.update { it.copy(resendCooldownSeconds = rem) }
+                if (rem > 0) delay(1000L)
+            }
+        }
+    }
+
+    fun sendEmailPasswordReset() {
+        if (_cloudAuthBusy.value) return
+        val email = _passwordResetState.value.email.trim()
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PASSWORD_RESET"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.sendEmailPasswordReset(getApplication(), email)) {
+                    is SyncManager.PasswordResetSendResult.Sent -> {
+                        withContext(Dispatchers.Main) {
+                            _passwordResetState.update {
+                                it.copy(step = PasswordResetStep.EMAIL_SENT, email = res.target)
+                            }
+                            _userNotice.tryEmit("📧 تم إرسال رابط استعادة كلمة المرور إلى ${res.target}")
+                        }
+                    }
+                    is SyncManager.PasswordResetSendResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun sendPhonePasswordResetOtp() {
+        if (_cloudAuthBusy.value) return
+        val current = _passwordResetState.value
+        val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
+            PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
+            current.localDigits
+        )
+        if (validationMsg != null) {
+            _cloudAuthError.value = validationMsg
+            return
+        }
+        val phoneE164 = PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PASSWORD_RESET"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.sendPhonePasswordResetOtp(getApplication(), phoneE164)) {
+                    is SyncManager.PhoneOtpSendResult.Sent -> {
+                        withContext(Dispatchers.Main) {
+                            _passwordResetState.update {
+                                it.copy(
+                                    step = PasswordResetStep.PHONE_VERIFY_OTP,
+                                    pendingPhoneE164 = res.phoneE164
+                                )
+                            }
+                            startPasswordResetCooldown(60)
+                            _userNotice.tryEmit("📩 تم إرسال رمز استعادة كلمة المرور إلى ${res.phoneE164}")
+                        }
+                    }
+                    is SyncManager.PhoneOtpSendResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun verifyPhonePasswordResetOtp(otpCode: String) {
+        if (_cloudAuthBusy.value) return
+        val current = _passwordResetState.value
+        val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
+        if (cleanOtp.length < 4) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى إدخال رمز التحقق المكون من 6 أرقام",
+                "AUTH-RESET-OTP-LEN"
+            )
+            return
+        }
+        val phoneE164 = current.pendingPhoneE164.ifBlank {
+            PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PASSWORD_RESET"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.verifyPhoneSignupOtp(getApplication(), phoneE164, cleanOtp)) {
+                    is SyncManager.PhoneOtpVerifyResult.Verified -> {
+                        withContext(Dispatchers.Main) {
+                            passwordResetCooldownJob?.cancel()
+                            _passwordResetState.update {
+                                it.copy(
+                                    step = PasswordResetStep.PHONE_NEW_PASSWORD,
+                                    pendingPhoneE164 = res.phoneE164,
+                                    verifiedSession = res.session,
+                                    resendCooldownSeconds = 0
+                                )
+                            }
+                            _userNotice.tryEmit("✅ تم التحقق من الرمز، أدخل كلمة المرور الجديدة الآن")
+                        }
+                    }
+                    is SyncManager.PhoneOtpVerifyResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
+    fun completePhonePasswordReset(
+        newPassword: String,
+        confirmPassword: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (_cloudAuthBusy.value) return
+        val current = _passwordResetState.value
+        val session = current.verifiedSession
+        if (session == null) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "يرجى التحقق من رمز SMS أولاً",
+                "AUTH-RESET-NO-SESSION"
+            )
+            return
+        }
+        if (newPassword.length < 6) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل",
+                "AUTH-VAL-PASSWORD"
+            )
+            return
+        }
+        if (newPassword != confirmPassword) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "كلمة المرور وتأكيدها غير متطابقتين",
+                "AUTH-VAL-PASSWORD-MATCH"
+            )
+            return
+        }
+        val phoneE164 = current.pendingPhoneE164.ifBlank {
+            PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeAuthMethod.value = "PASSWORD_RESET"
+            _cloudAuthBusy.value = true
+            _cloudAuthError.value = null
+            try {
+                when (val res = SyncManager.completePhonePasswordReset(getApplication(), session, phoneE164, newPassword)) {
+                    is AuthActionResult.Success -> {
+                        ensureRecoveredActiveWorkerRoomSettings()
+                        val baseMsg = "✅ تم تعيين كلمة المرور الجديدة وتسجيل الدخول بنجاح"
+                        val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
+                        withContext(Dispatchers.Main) {
+                            reloadRegisteredUsersFromPrefs()
+                            if (res.account.canWrite) {
+                                _requireSubscriptionPaywall.value = false
+                            }
+                            closePasswordRecovery()
+                            _userNotice.tryEmit(msg)
+                            _cloudAuthCompleted.tryEmit(Unit)
+                            onSuccess()
+                        }
+                    }
+                    is AuthActionResult.Error -> {
+                        _cloudAuthError.value = res.message
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ ${res.message}")
+                        }
+                    }
+                }
+            } finally {
+                _cloudAuthBusy.value = false
+                _activeAuthMethod.value = null
+            }
+        }
+    }
+
     fun refreshSubscriptionStatus(isManual: Boolean = false) {
         if (_isPlansRefreshing.value) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -885,20 +1277,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     is GoogleIdTokenResult.Error -> {
-                        if (tokenRes.isTechnicalFailure && onTechnicalFallback != null) {
-                            // Hand off seamlessly to Chrome Custom Tabs PKCE with zero error banner flash
-                            handedOffToBrowser = true
-                            _cloudAuthError.value = null
-                            _offerGoogleBrowserFallback.value = false
-                            _isCloudRecoveryBusy.value = false
-                            _cloudAuthBusy.value = false
-                            onTechnicalFallback(tokenRes.message)
-                        } else {
-                            _cloudAuthError.value = tokenRes.message
-                            _offerGoogleBrowserFallback.value = tokenRes.suggestBrowserFallback
-                            val prefix = if (tokenRes.isCancelled) "⚠️ " else "❌ "
-                            _userNotice.tryEmit("$prefix${tokenRes.message}")
-                        }
+                        _cloudAuthError.value = tokenRes.message
+                        _offerGoogleBrowserFallback.value =
+                            tokenRes.suggestBrowserFallback || tokenRes.isTechnicalFailure
+                        val prefix = if (tokenRes.isCancelled) "⚠️ " else "❌ "
+                        _userNotice.tryEmit("$prefix${tokenRes.message}")
                     }
                 }
             } finally {

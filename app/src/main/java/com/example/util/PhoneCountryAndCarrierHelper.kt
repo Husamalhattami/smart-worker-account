@@ -18,27 +18,31 @@ enum class YemenTelecomCarrier(
     val nameAr: String,
     val nameEn: String,
     val brandColor: Color,
+    val onBrandColor: Color,
     @DrawableRes val logoResId: Int
 ) {
     YEMEN_MOBILE(
         prefixes = listOf("77", "78"),
         nameAr = "يمن موبايل",
         nameEn = "Yemen Mobile",
-        brandColor = Color(0xFFB71C1C),
+        brandColor = Color(0xFFC62828),
+        onBrandColor = Color.White,
         logoResId = R.drawable.ic_carrier_yemen_mobile
     ),
     SABAFON(
         prefixes = listOf("71"),
         nameAr = "سبأفون",
         nameEn = "Sabafon",
-        brandColor = Color(0xFF0D47A1),
+        brandColor = Color(0xFF0052A5),
+        onBrandColor = Color.White,
         logoResId = R.drawable.ic_carrier_sabafon
     ),
     YOU(
         prefixes = listOf("73"),
         nameAr = "شركة YOU",
         nameEn = "YOU",
-        brandColor = Color(0xFFEF6C00),
+        brandColor = Color(0xFFFFC400),
+        onBrandColor = Color(0xFF1A1A1A),
         logoResId = R.drawable.ic_carrier_you
     ),
     Y_TELECOM(
@@ -46,6 +50,7 @@ enum class YemenTelecomCarrier(
         nameAr = "شركة Y",
         nameEn = "Y",
         brandColor = Color(0xFF6A1B9A),
+        onBrandColor = Color.White,
         logoResId = R.drawable.ic_carrier_y
     )
 }
@@ -70,6 +75,9 @@ object PhoneCountryAndCarrierHelper {
 
     val DEFAULT_COUNTRY: PhoneCountryOption = SUPPORTED_COUNTRIES.first()
 
+    fun stripBidiControls(input: String): String =
+        input.replace(Regex("[\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\uFEFF]"), "")
+
     fun normalizeAsciiDigits(input: String): String {
         val sb = StringBuilder(input.length)
         for (ch in input) {
@@ -86,7 +94,9 @@ object PhoneCountryAndCarrierHelper {
      * Extracts up to 9 local Yemeni mobile digits (stripping +967 / 00967 / 967 / leading 0 if pasted).
      */
     fun sanitizeYemeniLocalInput(raw: String): String {
-        var digits = normalizeAsciiDigits(raw)
+        val cleaned = stripBidiControls(raw).trim()
+        if (cleaned.contains('@')) return ""
+        var digits = normalizeAsciiDigits(cleaned)
         if (digits.startsWith("00967") && digits.length > 5) {
             digits = digits.drop(5)
         } else if (digits.startsWith("967") && digits.length > 9) {
@@ -99,8 +109,44 @@ object PhoneCountryAndCarrierHelper {
     }
 
     fun detectYemenCarrier(localDigitsRaw: String): YemenTelecomCarrier? {
-        val digits = sanitizeYemeniLocalInput(localDigitsRaw)
+        val cleaned = stripBidiControls(localDigitsRaw).trim()
+        if (cleaned.isEmpty() || cleaned.contains('@')) return null
+        if (cleaned.startsWith("+") && !cleaned.startsWith("+967")) return null
+        val rawDigitsOnly = normalizeAsciiDigits(cleaned)
+        if (rawDigitsOnly.startsWith("00") && !rawDigitsOnly.startsWith("00967")) return null
+
+        val digits = sanitizeYemeniLocalInput(cleaned)
         if (digits.length < 2) return null
+        val prefix = digits.take(2)
+        return YemenTelecomCarrier.entries.firstOrNull { carrier ->
+            carrier.prefixes.contains(prefix)
+        }
+    }
+
+    /**
+     * Strictly detects a Yemeni carrier from any stored/displayed phone string (+967..., 00967..., 07..., 7...).
+     * Rejects emails, letters, foreign dial codes, < 2 digits, > 9 local digits, and non-Yemen prefixes.
+     */
+    fun detectYemenCarrierFromAnyPhone(rawPhone: String): YemenTelecomCarrier? {
+        val cleaned = stripBidiControls(rawPhone).trim()
+        if (cleaned.isEmpty() || cleaned.contains('@')) return null
+        if (cleaned.any { it.isLetter() }) return null
+        val compact = cleaned.replace(Regex("[\\s\\-().]"), "")
+        if (compact.startsWith("+") && !compact.startsWith("+967")) return null
+        var digits = normalizeAsciiDigits(compact)
+        if (digits.isEmpty()) return null
+        if (digits.startsWith("00")) {
+            if (!digits.startsWith("00967")) return null
+            digits = digits.drop(5)
+        } else if (compact.startsWith("+967")) {
+            digits = digits.drop(3)
+        } else if (digits.startsWith("967") && digits.length >= 11) {
+            digits = digits.drop(3)
+        }
+        if (digits.startsWith("07") && digits.length >= 9) {
+            digits = digits.drop(1)
+        }
+        if (digits.length < 2 || digits.length > YEMEN_LOCAL_LENGTH) return null
         val prefix = digits.take(2)
         return YemenTelecomCarrier.entries.firstOrNull { carrier ->
             carrier.prefixes.contains(prefix)
