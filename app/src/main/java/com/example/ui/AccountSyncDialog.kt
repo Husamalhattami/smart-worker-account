@@ -1,30 +1,40 @@
 package com.example.ui
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -78,24 +88,38 @@ fun AccountSyncDialog(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val colors = LocalAppColors.current
+
     val effectiveInviteCode = remember(myInviteCode, account?.localUserId) {
         myInviteCode.ifBlank {
             account?.localUserId?.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) }.orEmpty()
         }
     }
     var inviteCopied by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
+    var showTechDetails by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+
     val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(context, account)
     val remainingDays = SyncManager.remainingTrialOrAccessDays(context, account)
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+
+    val primaryEmail = remember(account?.email) {
+        InviteReferralHelper.sanitizeRealEmail(account?.email)
+    }
+    val linkedPhone = remember(account?.phone) {
+        account?.phone.orEmpty().trim()
+    }
+    val referredByCode = remember(account?.displayName) {
+        InviteReferralHelper.extractReferredByCode(account?.displayName)
+    }
 
     var displayNameInput by remember(account?.displayName) {
         mutableStateOf(InviteReferralHelper.cleanDisplayName(account?.displayName.orEmpty()))
     }
-    var contactInput by remember(account?.contactInfo, account?.email, account?.phone) {
-        mutableStateOf(
-            account?.contactInfo?.ifBlank { account.email.ifBlank { account.phone } }.orEmpty()
-        )
+    val preservedContact = remember(primaryEmail, linkedPhone, account?.contactInfo) {
+        primaryEmail.ifBlank { linkedPhone.ifBlank { account?.contactInfo.orEmpty() } }
     }
 
     val statusColor = when (effectiveStatus) {
@@ -107,10 +131,10 @@ fun AccountSyncDialog(
     }
 
     val statusArabic = when (effectiveStatus) {
-        AccountStatus.ACTIVE -> "مفعّل ($remainingDays يوم متبقي)"
+        AccountStatus.ACTIVE -> "اشتراك مفعّل ($remainingDays يوم متبقي)"
         AccountStatus.TRIAL -> "فترة مجانية ($remainingDays يوم متبقي)"
         AccountStatus.GRACE_PERIOD -> "فترة سماح ($remainingDays يوم متبقي)"
-        AccountStatus.PENDING_PAYMENT -> "بانتظار تأكيد الدفع"
+        AccountStatus.PENDING_PAYMENT -> "بانتظار مراجعة الدفع"
         AccountStatus.EXPIRED -> "منتهي الصلاحية"
         AccountStatus.SUSPENDED -> "موقوف مؤقتاً"
         AccountStatus.BLOCKED -> "محظور"
@@ -123,20 +147,22 @@ fun AccountSyncDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 540.dp)
+                .fillMaxWidth(0.95f)
+                .widthIn(max = 560.dp)
+                .heightIn(max = 760.dp)
                 .testTag("account_sync_dialog"),
             shape = RoundedCornerShape(24.dp),
-            color = LocalAppColors.current.surface,
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.border)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -144,156 +170,441 @@ fun AccountSyncDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            imageVector = if (account?.accountLinked == true) Icons.Default.CloudDone else Icons.Default.CloudQueue,
-                            contentDescription = null,
-                            tint = statusColor,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = statusColor.copy(alpha = 0.14f)
+                        ) {
+                            Icon(
+                                imageVector = if (account?.accountLinked == true) Icons.Default.CloudDone else Icons.Default.CloudQueue,
+                                contentDescription = "حالة الاتصال بالسحابة",
+                                tint = statusColor,
+                                modifier = Modifier
+                                    .padding(10.dp)
+                                    .size(24.dp)
+                            )
+                        }
                         Column {
                             Text(
                                 text = "الحساب والمزامنة السحابية",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
+                                color = colors.text
                             )
                             Text(
-                                text = if (account?.isAuthenticatedUser == true) {
-                                    "حساب مركزي موثق (متزامن)"
-                                } else if (account?.accountLinked == true) {
-                                    "مرتبط بالسحابة (يعمل دون إنترنت)"
-                                } else {
-                                    "حساب محلي بانتظار أول اتصال"
+                                text = when {
+                                    account?.isAuthenticatedUser == true -> "متصل بحساب سحابي موثق"
+                                    account?.accountLinked == true -> "مرتبط بالسحابة (يعمل بدون إنترنت)"
+                                    else -> "وضع محلي على الجهاز فقط"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textMuted
+                                color = colors.textMuted
                             )
                         }
                     }
-                    TextButton(onClick = onDismiss) {
-                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("إغلاق", color = colors.textSub, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                // Status & Trial Summary Card
+                // SECTION 1: Subscription & Account Status Summary
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = statusColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
+                    color = statusColor.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.42f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("account_status_summary_card")
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = statusColor, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = statusColor,
+                                modifier = Modifier.size(20.dp)
+                            )
                             Text(
-                                text = "حالة الحساب: $statusArabic",
+                                text = statusArabic,
                                 fontWeight = FontWeight.Bold,
                                 color = statusColor,
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.titleSmall
                             )
                         }
+
                         if (account != null) {
+                            val maxWorkers = SyncManager.getMaxAllowedWorkers(account)
+                            val tierAr = if (account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+                                "مؤسسة ($workersCount / $maxWorkers عمال)"
+                            } else {
+                                "فردي (عامل واحد)"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AccountInfoMiniTile(
+                                    label = "نوع الباقة",
+                                    value = tierAr,
+                                    accent = EarnedBlue,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AccountInfoMiniTile(
+                                    label = "صالح حتى",
+                                    value = dayFmt.format(Date(account.accessUntil)),
+                                    accent = statusColor,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
                             if (account.trialOperationsLimit > 0 && effectiveStatus == AccountStatus.TRIAL) {
                                 val used = account.trialOperationsUsed.coerceAtMost(account.trialOperationsLimit)
                                 Text(
-                                    text = "استهلاك العمليات التجريبية: $used من ${account.trialOperationsLimit}",
+                                    text = "استخدام الفترة التجريبية: $used من ${account.trialOperationsLimit} عملية",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = LocalAppColors.current.text
+                                    color = colors.text
                                 )
                                 LinearProgressIndicator(
                                     progress = { used.toFloat() / account.trialOperationsLimit.toFloat().coerceAtLeast(1f) },
                                     modifier = Modifier.fillMaxWidth(),
-                                    color = statusColor
+                                    color = statusColor,
+                                    trackColor = colors.border.copy(alpha = 0.4f)
                                 )
                             }
-                            val maxWorkers = SyncManager.getMaxAllowedWorkers(account)
-                            val tierAr = if (account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
-                                "حساب مؤسسة ($workersCount / $maxWorkers عمال)"
-                            } else {
-                                "حساب فردي (عامل واحد)"
-                            }
-                            Text(
-                                text = "نوع الحساب: $tierAr",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = EarnedBlue
-                            )
+
                             Text(
                                 text = "تاريخ بدء التجربة: ${dayFmt.format(Date(account.trialStartedAt))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textSub
-                            )
-                            Text(
-                                text = "ساري حتى تاريخ: ${dayFmt.format(Date(account.accessUntil))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.text
-                            )
-                            Text(
-                                text = "العمليات بالانتظار (sync_queue): $pendingCount عملية",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (pendingCount > 0) AmberOrange else EmeraldGreen,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "آخر مزامنة: ${account.lastSyncAt?.let { dateFmt.format(Date(it)) } ?: "لم تتم بعد"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textMuted
-                            )
-                            if (account.email.isNotBlank()) {
-                                Text(
-                                    text = "البريد المرتبط: ${account.email}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LocalAppColors.current.text
-                                )
-                            }
-                            if (account.phone.isNotBlank()) {
-                                PhoneWithCarrierBadge(
-                                    rawPhone = account.phone,
-                                    textStyle = MaterialTheme.typography.bodySmall,
-                                    textColor = LocalAppColors.current.text
-                                )
-                            }
-                            Text(
-                                text = "معرف الحساب المحلي: ${account.localUserId.take(12)}...",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LocalAppColors.current.textMuted
-                            )
-                            Text(
-                                text = "معرف الجهاز: ${account.deviceId.take(12)}... • v${account.appVersion}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LocalAppColors.current.textMuted
+                                color = colors.textSub
                             )
                         }
                     }
                 }
 
-                if (account?.isAuthenticatedUser == true) {
-                    PhoneLinkingSection(
-                        currentPhone = account.phone,
-                        phoneLinkState = phoneLinkState,
-                        isBusy = isPhoneLinkBusy,
-                        errorMessage = phoneLinkError,
-                        onStartPhoneLink = onStartPhoneLink,
-                        onUpdatePhoneDigits = onUpdatePhoneLinkDigits,
-                        onSendPhoneLinkOtp = onSendPhoneLinkOtp,
-                        onConfirmPhoneLinkOtp = onConfirmPhoneLinkOtp,
-                        onCancelPhoneLink = onCancelPhoneLink
-                    )
+                // SECTION 2: Linked Identity (No Duplicates)
+                if (account != null) {
+                    SectionCard(
+                        title = "الهوية المرتبطة بالحساب",
+                        icon = Icons.Default.Person,
+                        accent = EarnedBlue
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Default.AlternateEmail,
+                                    contentDescription = "البريد الإلكتروني الأساسي",
+                                    tint = EarnedBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "البريد الإلكتروني الأساسي",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                    Text(
+                                        text = primaryEmail.ifBlank { "غير مرتبط ببريد إلكتروني بعد" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (primaryEmail.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (primaryEmail.isNotBlank()) colors.text else colors.textMuted
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+
+                            if (linkedPhone.isNotBlank()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "رقم الهاتف المرتبط",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                    PhoneWithCarrierBadge(
+                                        rawPhone = linkedPhone,
+                                        textStyle = MaterialTheme.typography.bodySmall,
+                                        textColor = colors.text
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "رقم الهاتف: غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted
+                                )
+                            }
+
+                            if (account.isAuthenticatedUser) {
+                                PhoneLinkingSection(
+                                    currentPhone = linkedPhone,
+                                    phoneLinkState = phoneLinkState,
+                                    isBusy = isPhoneLinkBusy,
+                                    errorMessage = phoneLinkError,
+                                    onStartPhoneLink = onStartPhoneLink,
+                                    onUpdatePhoneDigits = onUpdatePhoneLinkDigits,
+                                    onSendPhoneLinkOtp = onSendPhoneLinkOtp,
+                                    onConfirmPhoneLinkOtp = onConfirmPhoneLinkOtp,
+                                    onCancelPhoneLink = onCancelPhoneLink
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+
+                            OutlinedTextField(
+                                value = displayNameInput,
+                                onValueChange = { displayNameInput = it },
+                                label = { Text("الاسم الظاهر في الحساب") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_profile_name_input")
+                            )
+                            OutlinedButton(
+                                onClick = { onSaveProfile(displayNameInput.trim(), preservedContact) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("save_cloud_profile_button")
+                            ) {
+                                Text("حفظ الاسم الظاهر", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
 
+                // SECTION 3: Cloud Sync & Backup (Clear, Non-Technical)
+                SectionCard(
+                    title = "المزامنة والنسخ الاحتياطي",
+                    icon = Icons.Default.Sync,
+                    accent = EmeraldGreen
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // Sync Status
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            border = BorderStroke(1.dp, if (pendingCount > 0) AmberOrange.copy(alpha = 0.5f) else EmeraldGreen.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (pendingCount > 0) Icons.Default.Warning else Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = if (pendingCount > 0) AmberOrange else EmeraldGreen,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (pendingCount > 0) {
+                                            "توجد $pendingCount عملية محفوظة محلياً بانتظار الرفع"
+                                        } else {
+                                            "جميع عملياتك متزامنة ومحدثة"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (pendingCount > 0) AmberOrange else EmeraldGreen
+                                    )
+                                }
+                                Text(
+                                    text = "آخر مزامنة: ${account?.lastSyncAt?.let { dateFmt.format(Date(it)) } ?: "لم تتم بعد"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSub
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = !isSyncing,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("manual_sync_now_button")
+                        ) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("جاري المزامنة...", color = Color.White, fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("مزامنة الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        // Cloud Backup Status
+                        if (cloudBackupStatus != null) {
+                            val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
+                            val bColor = when (cloudBackupStatus.status) {
+                                "SUCCESS" -> EmeraldGreen
+                                "FAILED" -> CrimsonRed
+                                "RUNNING", "IN_PROGRESS" -> EarnedBlue
+                                else -> colors.textSub
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.bg,
+                                border = BorderStroke(1.dp, bColor.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("cloud_backup_status_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "النسخ الاحتياطي السحابي التلقائي (كل 48 ساعة)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.text
+                                    )
+                                    val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { dateFmt.format(Date(it)) } ?: "لم يُنشأ بعد"
+                                    val statusText = when (cloudBackupStatus.status) {
+                                        "SUCCESS" -> "نسختك الاحتياطية محفوظة وآمنة"
+                                        "FAILED" -> "تعذر آخر نسخ احتياطي: ${cloudBackupStatus.lastError.ifBlank { "تحقق من الإنترنت" }}"
+                                        "RUNNING", "IN_PROGRESS" -> "جاري رفع النسخة الآن..."
+                                        else -> "بانتظار إنشاء أول نسخة احتياطية"
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = bColor,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "آخر نسخة محفوظة: $lastAtTxt",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSub
+                                    )
+                                    if (account?.isAuthenticatedUser == true) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onTriggerCloudBackup,
+                                                enabled = !isCloudBackupRunning && !isRecovering,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("manual_cloud_backup_button")
+                                            ) {
+                                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("نسخ الآن", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showRestoreConfirm = true },
+                                                enabled = !isCloudBackupRunning && !isRecovering,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("restore_cloud_backup_storage_button")
+                                            ) {
+                                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("استعادة", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Plain Arabic Explanation Guide (Sync vs Backup vs Restore)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = EarnedBlue.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showGuide = !showGuide }
+                                .testTag("sync_backup_guide_toggle")
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Default.Info, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = "ما الفرق بين المزامنة والنسخ الاحتياطي والاستعادة؟",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EarnedBlue
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (showGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (showGuide) "إخفاء الشرح" else "إظهار الشرح",
+                                        tint = EarnedBlue
+                                    )
+                                }
+                                AnimatedVisibility(visible = showGuide) {
+                                    Column(
+                                        modifier = Modifier.padding(top = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "• المزامنة السحابية: ترفع وتحدّث عملياتك اليومية تلقائياً عند توفر الإنترنت دون تكرار.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSub
+                                        )
+                                        Text(
+                                            text = "• النسخ الاحتياطي: يحفظ نسخة كاملة وآمنة من كل العمال والحسابات في السحابة كل 48 ساعة.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSub
+                                        )
+                                        Text(
+                                            text = "• الاستعادة: تسترجع بياناتك المحفوظة في السحابة إلى هذا الجهاز بعد تأكيدك المسبق.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSub
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // SECTION 4: Referrals & Rewards (Clear Rules & Attribution)
                 if (effectiveInviteCode.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = EarnedBlue.copy(alpha = 0.08f),
-                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.38f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("user_invite_code_card")
@@ -308,17 +619,59 @@ fun AccountSyncDialog(
                             ) {
                                 Icon(Icons.Default.CardGiftcard, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(20.dp))
                                 Text(
-                                    text = "رمز الدعوة والمكافآت الخاص بك",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "برنامج الدعوات والمكافآت",
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = EarnedBlue
                                 )
                             }
-                            Text(
-                                text = "شارك هذا الرمز مع أصدقائك عند التسجيل ليظهر للإدارة أنهم سجلوا عن طريقك وتستحق المكافأة.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textSub
-                            )
+
+                            if (!referredByCode.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = EmeraldGreen.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "تم تسجيلك عبر رمز دعوة: $referredByCode",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldGreen,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "المكافأة: ${InviteReferralHelper.REWARD_VALUE_LABEL}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGreen
+                                    )
+                                    Text(
+                                        text = "• لمن تُمنح: ${InviteReferralHelper.REWARD_TARGET_LABEL}.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSub
+                                    )
+                                    Text(
+                                        text = "• الشروط: ${InviteReferralHelper.REWARD_CONDITION_LABEL}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -326,14 +679,14 @@ fun AccountSyncDialog(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = LocalAppColors.current.surface,
+                                    color = colors.surface,
                                     border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.5f))
                                 ) {
                                     Text(
                                         text = effectiveInviteCode,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = LocalAppColors.current.text,
+                                        color = colors.text,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                                     )
                                 }
@@ -377,80 +730,7 @@ fun AccountSyncDialog(
                     }
                 }
 
-                if (cloudBackupStatus != null) {
-                    val isCloudBackupRunning = cloudBackupStatus.status == "RUNNING" || cloudBackupStatus.status == "IN_PROGRESS"
-                    val bColor = when (cloudBackupStatus.status) {
-                        "SUCCESS" -> EmeraldGreen
-                        "FAILED" -> CrimsonRed
-                        "RUNNING", "IN_PROGRESS" -> EarnedBlue
-                        else -> LocalAppColors.current.textSub
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = LocalAppColors.current.bg,
-                        border = BorderStroke(1.dp, bColor.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloud_backup_status_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "النسخ السحابي الموحد (.json.gz) — تلقائي كل 48 ساعة",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
-                            )
-                            val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { dateFmt.format(Date(it)) } ?: "لم يتم الرفع بعد"
-                            val statusText = when (cloudBackupStatus.status) {
-                                "SUCCESS" -> "مكتمل وآمن"
-                                "FAILED" -> "فشل آخر رفع: ${cloudBackupStatus.lastError}"
-                                "RUNNING", "IN_PROGRESS" -> "جاري الرفع الآن..."
-                                else -> "بانتظار أول نسخة"
-                            }
-                            Text(
-                                text = "الحالة: $statusText • آخر نسخة: $lastAtTxt",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = bColor
-                            )
-                            if (account?.isAuthenticatedUser == true) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onTriggerCloudBackup,
-                                        enabled = !isCloudBackupRunning && !isRecovering,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("manual_cloud_backup_button")
-                                    ) {
-                                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("نسخ سحابي الآن", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                    OutlinedButton(
-                                        onClick = onRestoreCloudBackup,
-                                        enabled = !isCloudBackupRunning && !isRecovering,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("restore_cloud_backup_storage_button")
-                                    ) {
-                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("استعادة من السحابة", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Auth & Subscription Navigation Row
+                // SECTION 5: Account Management Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -464,7 +744,7 @@ fun AccountSyncDialog(
                     ) {
                         Icon(Icons.Default.LockPerson, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول بالحساب")
+                        Text(if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول")
                     }
 
                     FilledTonalButton(
@@ -489,15 +769,16 @@ fun AccountSyncDialog(
                             .heightIn(min = 48.dp)
                             .testTag("account_sync_admin_dashboard_button")
                     ) {
-                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("إدارة النظام", fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("فتح لوحة إدارة النظام", fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
                 if (account?.isAuthenticatedUser == true) {
                     OutlinedButton(
                         onClick = onSignOut,
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -509,64 +790,157 @@ fun AccountSyncDialog(
                     }
                 }
 
-                // Optional Profile Details
-                OutlinedTextField(
-                    value = displayNameInput,
-                    onValueChange = { displayNameInput = it },
-                    label = { Text("الاسم (اختياري)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("cloud_profile_name_input")
-                )
-
-                OutlinedTextField(
-                    value = contactInput,
-                    onValueChange = { contactInput = it },
-                    label = { Text("رقم الهاتف أو البريد الإلكتروني (اختياري)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("cloud_profile_contact_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { onSaveProfile(displayNameInput, contactInput) },
+                // Collapsible Technical Details (hidden by default for clean user UX)
+                if (account != null) {
+                    TextButton(
+                        onClick = { showTechDetails = !showTechDetails },
                         modifier = Modifier
-                            .weight(1f)
+                            .align(Alignment.CenterHorizontally)
                             .heightIn(min = 48.dp)
-                            .testTag("save_cloud_profile_button")
+                            .testTag("account_tech_details_toggle")
                     ) {
-                        Text("حفظ البيانات")
+                        Text(
+                            text = if (showTechDetails) "إخفاء التفاصيل التقنية" else "تفاصيل تقنية للدعم الفني",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
                     }
-
-                    Button(
-                        onClick = onSyncNow,
-                        enabled = !isSyncing,
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("manual_sync_now_button")
-                    ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                        } else {
-                            Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("مزامنة الآن")
+                    AnimatedVisibility(visible = showTechDetails) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "إصدار التطبيق: ${account.appVersion.ifBlank { "غير معروف" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = "مرجع الجهاز: ${account.deviceId.take(12)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = "مرجع الحساب: ${account.localUserId.take(12)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.text,
+            textContentColor = colors.textSub,
+            icon = {
+                Icon(Icons.Default.CloudDownload, contentDescription = null, tint = EarnedBlue)
+            },
+            title = {
+                Text("تأكيد استعادة البيانات من السحابة", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    "سيتم التحقق من هوية مالك النسخة السحابية ثم دمج/استعادة بيانات هذا الحساب على جهازك دون حذف بيانات حسابات أخرى. هل تريد المتابعة؟"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRestoreConfirm = false
+                        onRestoreCloudBackup()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                    modifier = Modifier.testTag("confirm_cloud_restore_dialog_button")
+                ) {
+                    Text("نعم، استعادة الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("إلغاء", color = colors.textSub)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionCard(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = LocalAppColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AccountInfoMiniTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = colors.surface.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textMuted
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.text
+            )
         }
     }
 }

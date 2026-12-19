@@ -39,8 +39,9 @@ import java.util.Locale
 
 private enum class AdminTab(val title: String, val tag: String) {
     USERS("المستخدمون", "admin_tab_users"),
-    WORKER_ACCOUNTS("حسابات العمال داخل المستخدمين", "admin_tab_worker_accounts"),
+    WORKER_ACCOUNTS("العمال", "admin_tab_worker_accounts"),
     PAYMENTS("المدفوعات", "admin_tab_payments"),
+    REFERRALS("الدعوات", "admin_tab_referrals"),
     PLANS("الباقات", "admin_tab_plans"),
     TRIAL("التجربة والدفع", "admin_tab_trial"),
     AUDIT("السجل", "admin_tab_audit")
@@ -81,6 +82,7 @@ internal fun translateActionType(actionType: String): String = when (actionType.
     "UPDATE_TRIAL_CONFIG" -> "تحديث إعدادات التجربة والدفع"
     "SET_WORKER_SUSPENDED" -> "تحديث حالة إيقاف عامل"
     "UPDATE_USER_TIER" -> "تحديث فئة الحساب وحد العمال"
+    "GRANT_REFERRAL_REWARD" -> "منح مكافأة دعوة"
     else -> actionType
 }
 
@@ -179,6 +181,31 @@ fun AdminDashboardDialog(
     var editingPlan by remember { mutableStateOf<AdminPlanDto?>(null) }
     var showNewPlanModal by remember { mutableStateOf(false) }
     var reviewingPayment by remember { mutableStateOf<AdminPaymentDto?>(null) }
+    val locallyRewardedInvitedIds = remember { mutableStateListOf<String>() }
+
+    val grantedInvitedIds = remember(snapshot?.referrals, snapshot?.adminActions, locallyRewardedInvitedIds.size) {
+        buildSet {
+            addAll(locallyRewardedInvitedIds)
+            snapshot?.referrals.orEmpty()
+                .filter { it.status == InviteReferralHelper.ReferralStatus.GRANTED }
+                .forEach { add(it.invitedProfileId) }
+            snapshot?.adminActions.orEmpty().forEach { act ->
+                if (act.actionType.equals("GRANT_REFERRAL_REWARD", ignoreCase = true) ||
+                    act.reason.contains("مكافأة دعوة")
+                ) {
+                    val match = Regex("invited_profile_id\"\\s*:\\s*\"([^\"]+)\"").find(act.newValueJson)
+                    match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+    }
+    val effectiveReferrals = remember(snapshot?.referrals, snapshot?.users, grantedInvitedIds) {
+        resolveEffectiveReferrals(
+            serverReferrals = snapshot?.referrals.orEmpty(),
+            users = snapshot?.users.orEmpty(),
+            grantedInvitedIds = grantedInvitedIds
+        )
+    }
 
     LaunchedEffect(isAuthorizedAdmin) {
         if (isAuthorizedAdmin && snapshot == null) {
@@ -419,10 +446,12 @@ fun AdminDashboardDialog(
                             AdminTab.USERS -> Icons.Default.People
                             AdminTab.WORKER_ACCOUNTS -> Icons.Default.Badge
                             AdminTab.PAYMENTS -> Icons.Default.Payments
+                            AdminTab.REFERRALS -> Icons.Default.CardGiftcard
                             AdminTab.PLANS -> Icons.Default.WorkspacePremium
                             AdminTab.TRIAL -> Icons.Default.Tune
                             AdminTab.AUDIT -> Icons.Default.History
                         }
+                        val colors = LocalAppColors.current
                         FilterChip(
                             selected = selectedTab == tab,
                             onClick = { selectedTab = tab },
@@ -431,16 +460,31 @@ fun AdminDashboardDialog(
                                     imageVector = tabIcon,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
-                                    tint = if (isPaymentsWithBadge && selectedTab != tab) AmberOrange else LocalContentColor.current
+                                    tint = when {
+                                        selectedTab == tab -> EmeraldGreen
+                                        isPaymentsWithBadge -> AmberOrange
+                                        else -> colors.textSub
+                                    }
                                 )
                             },
                             label = {
                                 Text(
                                     text = label,
-                                    fontWeight = if (selectedTab == tab || isPaymentsWithBadge) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isPaymentsWithBadge && selectedTab != tab) AmberOrange else Color.Unspecified
+                                    fontWeight = if (selectedTab == tab || isPaymentsWithBadge) FontWeight.Bold else FontWeight.Medium
                                 )
                             },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = colors.bg,
+                                labelColor = if (isPaymentsWithBadge) AmberOrange else colors.textSub,
+                                selectedContainerColor = EmeraldGreen.copy(alpha = 0.22f),
+                                selectedLabelColor = EmeraldGreen
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedTab == tab,
+                                borderColor = colors.border,
+                                selectedBorderColor = EmeraldGreen.copy(alpha = 0.7f)
+                            ),
                             modifier = Modifier.testTag(tab.tag)
                         )
                     }
@@ -503,15 +547,19 @@ fun AdminDashboardDialog(
                                         "تفعيل يدوي سريع ($days يوم)"
                                     ) {}
                                 },
+                                grantedInvitedIds = grantedInvitedIds,
                                 onRewardReferrer = { referrer, invitedUser ->
-                                    val invitedClean = InviteReferralHelper.cleanDisplayName(invitedUser.displayName)
-                                        .ifBlank { invitedUser.email.ifBlank { invitedUser.phone } }
-                                    onManualActivate(
-                                        referrer.id,
-                                        null,
-                                        30,
-                                        "مكافأة دعوة مستخدم جديد: $invitedClean"
-                                    ) {}
+                                    if (invitedUser.id !in grantedInvitedIds && referrer.id != invitedUser.id) {
+                                        val invitedClean = InviteReferralHelper.cleanDisplayName(invitedUser.displayName)
+                                            .ifBlank { InviteReferralHelper.sanitizeRealEmail(invitedUser.email).ifBlank { invitedUser.phone } }
+                                        locallyRewardedInvitedIds.add(invitedUser.id)
+                                        onManualActivate(
+                                            referrer.id,
+                                            null,
+                                            InviteReferralHelper.DEFAULT_REWARD_DAYS,
+                                            "مكافأة دعوة مستخدم جديد: $invitedClean"
+                                        ) {}
+                                    }
                                 }
                             )
                             AdminTab.WORKER_ACCOUNTS -> AdminWorkerAccountsTab(
@@ -528,6 +576,22 @@ fun AdminDashboardDialog(
                                 isLoading = isLoading,
                                 onLoadMore = onLoadMorePayments,
                                 onOpenReview = { reviewingPayment = it }
+                            )
+                            AdminTab.REFERRALS -> AdminReferralsTab(
+                                referrals = effectiveReferrals,
+                                isBusy = isLoading,
+                                isOnline = isOnline,
+                                onGrantReward = { ref ->
+                                    if (ref.invitedProfileId !in grantedInvitedIds && ref.referrerProfileId != ref.invitedProfileId) {
+                                        locallyRewardedInvitedIds.add(ref.invitedProfileId)
+                                        onManualActivate(
+                                            ref.referrerProfileId,
+                                            null,
+                                            ref.rewardDays,
+                                            "مكافأة دعوة مستخدم جديد: ${ref.invitedName.ifBlank { ref.inviteCode }}"
+                                        ) {}
+                                    }
+                                }
                             )
                             AdminTab.PLANS -> AdminPlansTab(
                                 plans = snapshot.plans,
@@ -850,6 +914,7 @@ private fun AdminUsersTab(
     onManageUser: (AdminUserDto) -> Unit,
     onQuickStatusChange: (AdminUserDto, String, String) -> Unit,
     onQuickActivate: (AdminUserDto, Int) -> Unit,
+    grantedInvitedIds: Set<String> = emptySet(),
     onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> }
 ) {
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
@@ -919,10 +984,17 @@ private fun AdminUsersTab(
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(statusFilters) { (code, label) ->
+                val colors = LocalAppColors.current
                 FilterChip(
                     selected = filterStatus == code,
                     onClick = { filterStatus = code },
-                    label = { Text(label) }
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = colors.bg,
+                        labelColor = colors.textSub,
+                        selectedContainerColor = EmeraldGreen.copy(alpha = 0.22f),
+                        selectedLabelColor = EmeraldGreen
+                    )
                 )
             }
         }
@@ -973,6 +1045,7 @@ private fun AdminUsersTab(
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
+                                    val realEmail = InviteReferralHelper.sanitizeRealEmail(user.email)
                                     if (user.phone.isNotBlank()) {
                                         PhoneWithCarrierBadge(
                                             rawPhone = user.phone,
@@ -981,9 +1054,9 @@ private fun AdminUsersTab(
                                             compact = true
                                         )
                                     }
-                                    if (user.email.isNotBlank()) {
+                                    if (realEmail.isNotBlank()) {
                                         Text(
-                                            text = user.email,
+                                            text = realEmail,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = LocalAppColors.current.textMuted
                                         )
@@ -1136,19 +1209,35 @@ private fun AdminUsersTab(
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (referrer != null && referrer.id != user.id) {
-                                            TextButton(
-                                                onClick = { onRewardReferrer(referrer, user) },
-                                                enabled = !isBusy && isOnline,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("admin_reward_referrer_${user.id}")
-                                            ) {
-                                                Text(
-                                                    text = "مكافأة المُحيل (+30 يوم)",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = EmeraldGreen
-                                                )
+                                            if (user.id in grantedInvitedIds) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = EmeraldGreen.copy(alpha = 0.14f),
+                                                    modifier = Modifier.testTag("admin_reward_granted_${user.id}")
+                                                ) {
+                                                    Text(
+                                                        text = "تم منح المكافأة ✓",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = EmeraldGreen,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                TextButton(
+                                                    onClick = { onRewardReferrer(referrer, user) },
+                                                    enabled = !isBusy && isOnline,
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("admin_reward_referrer_${user.id}")
+                                                ) {
+                                                    Text(
+                                                        text = "مكافأة المُحيل (+30 يوم)",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = EmeraldGreen
+                                                    )
+                                                }
                                             }
                                         }
                                     }

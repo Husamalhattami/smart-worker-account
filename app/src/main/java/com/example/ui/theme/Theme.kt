@@ -12,28 +12,76 @@ import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme =
+internal val AppDarkColorScheme =
   darkColorScheme(
     primary = EmeraldGreen,
+    onPrimary = Color(0xFF022C22),
+    primaryContainer = Color(0xFF064E3B),
+    onPrimaryContainer = Color(0xFFD1FAE5),
     secondary = EarnedBlue,
+    onSecondary = Color(0xFF0C1E3A),
+    secondaryContainer = Color(0xFF1E3A5F),
+    onSecondaryContainer = Color(0xFFDBEAFE),
     tertiary = AmberOrange,
+    onTertiary = Color(0xFF2B1A02),
+    tertiaryContainer = Color(0xFF78350F),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2),
     background = DarkSlateBackground,
+    onBackground = DarkSlateTextPrimary,
     surface = DarkSlateSurface,
-    onPrimary = Color.White,
-    onBackground = Color.White,
-    onSurface = Color.White
+    onSurface = DarkSlateTextPrimary,
+    surfaceVariant = DarkSlateSurfaceVariant,
+    onSurfaceVariant = DarkSlateTextSecondary,
+    surfaceContainerLowest = Color(0xFF0B1120),
+    surfaceContainerLow = Color(0xFF162032),
+    surfaceContainer = DarkSlateSurface,
+    surfaceContainerHigh = DarkSlateSurfaceVariant,
+    surfaceContainerHighest = DarkSlateSurfaceHighest,
+    outline = DarkSlateOutline,
+    outlineVariant = DarkSlateOutlineVariant,
+    inverseSurface = LightSlateCard,
+    inverseOnSurface = LightSlateTextPrimary,
+    scrim = Color.Black
   )
 
-private val LightColorScheme =
+internal val AppLightColorScheme =
   lightColorScheme(
     primary = EmeraldGreen,
-    secondary = EarnedBlue,
-    tertiary = AmberOrange,
-    background = Color(0xFFF8FAFC),
-    surface = Color.White,
     onPrimary = Color.White,
-    onBackground = Color(0xFF0F172A),
-    onSurface = Color(0xFF0F172A)
+    primaryContainer = Color(0xFFD1FAE5),
+    onPrimaryContainer = Color(0xFF064E3B),
+    secondary = EarnedBlue,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDBEAFE),
+    onSecondaryContainer = Color(0xFF1E3A8A),
+    tertiary = AmberOrange,
+    onTertiary = Color(0xFF1C1917),
+    tertiaryContainer = Color(0xFFFEF3C7),
+    onTertiaryContainer = Color(0xFF78350F),
+    error = CrimsonRed,
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    background = Color(0xFFF8FAFC),
+    onBackground = LightSlateTextPrimary,
+    surface = LightSlateCard,
+    onSurface = LightSlateTextPrimary,
+    surfaceVariant = LightSlateSurfaceVariant,
+    onSurfaceVariant = LightSlateTextSecondary,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = LightSlateBackground,
+    surfaceContainerHigh = LightSlateSurfaceVariant,
+    surfaceContainerHighest = Color(0xFFDCE3EC),
+    outline = LightSlateOutline,
+    outlineVariant = LightSlateOutlineVariant,
+    inverseSurface = DarkSlateSurface,
+    inverseOnSurface = DarkSlateTextPrimary,
+    scrim = Color.Black
   )
 
 @Composable
@@ -50,8 +98,8 @@ fun MyApplicationTheme(
         if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
       }
 
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
+      darkTheme -> AppDarkColorScheme
+      else -> AppLightColorScheme
     }
 
   MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)

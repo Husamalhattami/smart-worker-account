@@ -102,10 +102,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 data class AppColors(
     val bg: Color = DarkSlateBackground,
     val surface: Color = DarkSlateSurface,
-    val text: Color = Color.White,
-    val textSub: Color = Color.LightGray,
-    val textMuted: Color = Color.Gray,
-    val border: Color = Color.Gray.copy(alpha = 0.3f)
+    val text: Color = Color(0xFFF8FAFC),
+    val textSub: Color = Color(0xFFCBD5E1),
+    val textMuted: Color = Color(0xFF94A3B8),
+    val border: Color = Color(0xFF475569).copy(alpha = 0.55f)
 )
 
 val LocalAppColors = staticCompositionLocalOf { AppColors() }
@@ -409,22 +409,23 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         "LIGHT" -> false
         "DARK" -> true
         "SYSTEM" -> systemInDark
-        else -> true
+        else -> systemInDark
     }
 
     val appColors = AppColors(
         bg = if (isDark) DarkSlateBackground else Color(0xFFF1F5F9),
         surface = if (isDark) DarkSlateSurface else Color.White,
-        text = if (isDark) Color.White else Color(0xFF0F172A),
-        textSub = if (isDark) Color.LightGray else Color(0xFF334155),
-        textMuted = if (isDark) Color.Gray else Color(0xFF64748B),
-        border = if (isDark) Color.Gray.copy(alpha = 0.3f) else Color.LightGray.copy(alpha = 0.5f)
+        text = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
+        textSub = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
+        textMuted = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
+        border = if (isDark) Color(0xFF475569).copy(alpha = 0.55f) else Color(0xFFCBD5E1)
     )
 
     val langCode = settingsState?.appLanguage ?: "ar"
     val appLang = AppLanguage.fromCode(langCode)
     val layoutDirection = if (appLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
+    com.example.ui.theme.MyApplicationTheme(darkTheme = isDark) {
     CompositionLocalProvider(
         LocalAppColors provides appColors,
         LocalLayoutDirection provides layoutDirection
@@ -2033,6 +2034,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             containerColor = LocalAppColors.current.surface,
             shape = RoundedCornerShape(22.dp)
         )
+    }
     }
     }
 

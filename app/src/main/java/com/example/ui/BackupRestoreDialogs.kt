@@ -93,7 +93,7 @@ fun BackupDialog(
                             color = LocalAppColors.current.text
                         )
                         Text(
-                            text = "يحفظ جميع حسابات العمال بصيغة JSON مضغوطة (.json.gz) ويدعم استعادة (.json.gz و .zip و .db)",
+                            text = "يحفظ جميع حسابات العمال ويدعم استعادة النسخ المحفوظة محلياً أو في السحابة بأمان",
                             style = MaterialTheme.typography.labelSmall,
                             color = LocalAppColors.current.textMuted
                         )
@@ -167,7 +167,7 @@ fun BackupDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "☁️ النسخ السحابي التلقائي (كل 48 ساعة)",
+                                text = "☁️ النسخ الاحتياطي السحابي التلقائي (كل 48 ساعة)",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold,
                                 color = cloudColor
@@ -186,7 +186,7 @@ fun BackupDialog(
                     HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
 
                     Text(
-                        text = "📥 إنشاء ومشاركة نسخة احتياطية مضغوطة (.json.gz)",
+                        text = "📥 إنشاء ومشاركة نسخة احتياطية كاملة",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = EmeraldGreen,
@@ -264,7 +264,7 @@ fun BackupDialog(
                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
 
                 Text(
-                    text = "🔄 استعادة البيانات من نسخة محفوظة (.json.gz أو .zip أو .db)",
+                    text = "🔄 استعادة البيانات من نسخة محفوظة",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = EarnedBlue,
@@ -329,10 +329,10 @@ fun BackupDialog(
                                     )
                                     val dateStr = dateFmt.format(Date(file.lastModified()))
                                     val badge = when {
-                                        isGzipJson -> "شامل مضغوط (.json.gz)"
-                                        isZip -> "أرشيف سابق (.zip)"
-                                        isPlainJson -> "ملف JSON (.json)"
-                                        else -> "قاعدة مفردة (.db)"
+                                        isGzipJson -> "نسخة شاملة مضغوطة"
+                                        isZip -> "أرشيف سابق"
+                                        isPlainJson -> "ملف بيانات قديم"
+                                        else -> "قاعدة بيانات مفردة"
                                     }
                                     Text(
                                         text = "$badge • $dateStr • ${BackupManager.formatFileSize(file.length())}",
@@ -468,7 +468,7 @@ fun BackupSelectionDialog(
                 sizeBytes = inspected.sizeBytes,
                 createdAtMs = inspected.payload.createdAtMs,
                 workers = inspected.workers,
-                subtitleBadge = "نسخة JSON مضغوطة (.json.gz) — دمج ومنع التكرار",
+                subtitleBadge = "نسخة شاملة مضغوطة — دمج ذكي ومنع التكرار",
                 isBusy = isBusy,
                 dateFmt = dateFmt,
                 onConfirmRestore = onConfirmRestore,

@@ -261,6 +261,24 @@ data class AdminWorkerAccountDto(
     val pieceTypes: List<AdminWorkerPieceTypeDto> = emptyList()
 )
 
+data class AdminReferralDto(
+    val id: String = "",
+    val referrerProfileId: String = "",
+    val referrerName: String = "",
+    val referrerEmail: String = "",
+    val referrerPhone: String = "",
+    val invitedProfileId: String = "",
+    val invitedName: String = "",
+    val invitedEmail: String = "",
+    val invitedPhone: String = "",
+    val inviteCode: String = "",
+    val status: String = "PENDING", // PENDING, ELIGIBLE, GRANTED, REJECTED
+    val rewardDays: Int = 30,
+    val rewardTarget: String = "REFERRER",
+    val rewardedAtMs: Long? = null,
+    val createdAtMs: Long? = null
+)
+
 data class AdminDashboardSnapshot(
     val trialConfig: AdminTrialConfigDto = AdminTrialConfigDto(),
     val plans: List<AdminPlanDto> = emptyList(),
@@ -268,6 +286,7 @@ data class AdminDashboardSnapshot(
     val payments: List<AdminPaymentDto> = emptyList(),
     val adminActions: List<AdminActionLogDto> = emptyList(),
     val workerAccounts: List<AdminWorkerAccountDto> = emptyList(),
+    val referrals: List<AdminReferralDto> = emptyList(),
     val paymentsTotal: Int = 0,
     val actionsTotal: Int = 0,
     val revenueByCurrency: Map<String, Double> = emptyMap(),
@@ -2644,7 +2663,7 @@ object SupabaseClient : SupabaseTransport {
                         localUserId = u.optString("local_user_id", ""),
                         displayName = u.optString("display_name", ""),
                         phone = u.optString("phone", ""),
-                        email = u.optString("email", ""),
+                        email = com.example.util.InviteReferralHelper.sanitizeRealEmail(u.optString("email", "")),
                         accountStatus = u.optString("account_status", AccountStatus.TRIAL),
                         rawStatus = u.optString("raw_status", u.optString("account_status", AccountStatus.TRIAL)),
                         trialStartedAtMs = parseIsoOrEpochMs(u.opt("trial_started_at")),
@@ -2687,7 +2706,7 @@ object SupabaseClient : SupabaseTransport {
                         clientUuid = py.optString("client_uuid", ""),
                         userId = py.optString("user_id", ""),
                         userName = py.optString("user_name", ""),
-                        userEmail = py.optString("user_email", ""),
+                        userEmail = com.example.util.InviteReferralHelper.sanitizeRealEmail(py.optString("user_email", "")),
                         userPhone = py.optString("user_phone", ""),
                         planId = if (py.isNull("plan_id")) null else py.optString("plan_id").takeIf(String::isNotBlank),
                         planName = py.optString("plan_name", ""),
@@ -2815,7 +2834,7 @@ object SupabaseClient : SupabaseTransport {
                         id = w.optString("id", "${w.optString("user_id")}_$workerKey"),
                         userId = w.optString("user_id", ""),
                         ownerDisplayName = w.optString("owner_display_name", ""),
-                        ownerEmail = w.optString("owner_email", ""),
+                        ownerEmail = com.example.util.InviteReferralHelper.sanitizeRealEmail(w.optString("owner_email", "")),
                         ownerPhone = w.optString("owner_phone", ""),
                         ownerLocalUserId = w.optString("owner_local_user_id", ""),
                         localWorkerKey = workerKey,
@@ -2843,6 +2862,33 @@ object SupabaseClient : SupabaseTransport {
             }
         }
 
+        val referralsList = mutableListOf<AdminReferralDto>()
+        val refArr = obj.optJSONArray("referrals")
+        if (refArr != null) {
+            for (i in 0 until refArr.length()) {
+                val r = refArr.optJSONObject(i) ?: continue
+                referralsList.add(
+                    AdminReferralDto(
+                        id = r.optString("id", r.optString("invited_profile_id", "")),
+                        referrerProfileId = r.optString("referrer_profile_id", ""),
+                        referrerName = com.example.util.InviteReferralHelper.cleanDisplayName(r.optString("referrer_name", "")),
+                        referrerEmail = com.example.util.InviteReferralHelper.sanitizeRealEmail(r.optString("referrer_email", "")),
+                        referrerPhone = r.optString("referrer_phone", ""),
+                        invitedProfileId = r.optString("invited_profile_id", ""),
+                        invitedName = com.example.util.InviteReferralHelper.cleanDisplayName(r.optString("invited_name", "")),
+                        invitedEmail = com.example.util.InviteReferralHelper.sanitizeRealEmail(r.optString("invited_email", "")),
+                        invitedPhone = r.optString("invited_phone", ""),
+                        inviteCode = r.optString("invite_code", ""),
+                        status = r.optString("status", "PENDING").ifBlank { "PENDING" }.uppercase(),
+                        rewardDays = r.optInt("reward_days", 30).coerceAtLeast(1),
+                        rewardTarget = r.optString("reward_target", "REFERRER"),
+                        rewardedAtMs = parseIsoOrEpochMs(r.opt("rewarded_at")),
+                        createdAtMs = parseIsoOrEpochMs(r.opt("created_at"))
+                    )
+                )
+            }
+        }
+
         val approvedCount = if (obj.has("approved_payments_count") && !obj.isNull("approved_payments_count")) {
             obj.optInt("approved_payments_count", 0)
         } else {
@@ -2856,6 +2902,7 @@ object SupabaseClient : SupabaseTransport {
             payments = paymentsList,
             adminActions = actionsList,
             workerAccounts = workerAccountsList,
+            referrals = referralsList,
             paymentsTotal = obj.optInt("payments_total", paymentsList.size),
             actionsTotal = obj.optInt("actions_total", actionsList.size),
             revenueByCurrency = revByCurr,

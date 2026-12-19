@@ -50,6 +50,35 @@ object InviteReferralHelper {
         return extracted.takeIf { it.isNotBlank() }?.let(::normalizeCode)
     }
 
+    const val DEFAULT_REWARD_DAYS = 30
+    const val REWARD_TARGET_LABEL = "يُمنح للداعي (صاحب الرمز) عند تأكيد الاشتراك أو موافقة الإدارة"
+    const val REWARD_VALUE_LABEL = "+$DEFAULT_REWARD_DAYS يوم اشتراك مجاني"
+    const val REWARD_CONDITION_LABEL = "تُحتسب الدعوة مرة واحدة لكل حساب جديد حقيقي، وتُمنع دعوة النفس أو تكرار المكافأة لنفس الحساب."
+
+    object ReferralStatus {
+        const val PENDING = "PENDING"
+        const val ELIGIBLE = "ELIGIBLE"
+        const val GRANTED = "GRANTED"
+        const val REJECTED = "REJECTED"
+    }
+
+    fun statusArabic(status: String): String = when (status.uppercase(Locale.US)) {
+        ReferralStatus.GRANTED -> "تم منح المكافأة"
+        ReferralStatus.ELIGIBLE -> "مستحقة للمنح"
+        ReferralStatus.REJECTED -> "مرفوضة"
+        else -> "معلقة بانتظار المراجعة"
+    }
+
+    fun sanitizeRealEmail(rawEmail: String?): String {
+        val clean = rawEmail.orEmpty().trim()
+        if (clean.isBlank()) return ""
+        val lower = clean.lowercase(Locale.US)
+        if (lower.endsWith("@phone.smartworker.app") || lower.endsWith("@smartworker.local")) {
+            return ""
+        }
+        return clean
+    }
+
     fun encodeDisplayNameWithReferral(
         displayName: String,
         referredByCode: String?,

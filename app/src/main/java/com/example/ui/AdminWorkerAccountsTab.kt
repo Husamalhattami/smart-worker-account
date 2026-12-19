@@ -185,7 +185,10 @@ fun AdminWorkerAccountsTab(
                 val cardKey = worker.id.ifBlank { "${worker.userId}_${worker.localWorkerKey}" }
                 val isExpanded = expandedWorkerIds[cardKey] == true
                 val ownerLabel = InviteReferralHelper.cleanDisplayName(worker.ownerDisplayName).ifBlank { "مستخدم بدون اسم" }
-                val ownerContact = worker.ownerEmail.ifBlank { worker.ownerPhone }.ifBlank { worker.ownerLocalUserId.take(14) }
+                val ownerEmailClean = InviteReferralHelper.sanitizeRealEmail(worker.ownerEmail)
+                val ownerContact = ownerEmailClean.ifBlank {
+                    if (worker.ownerPhone.isBlank()) worker.ownerLocalUserId.take(12) else ""
+                }
                 val statusColor = when {
                     worker.isDeleted -> CrimsonRed
                     worker.isSuspended -> CrimsonRed
@@ -241,7 +244,7 @@ fun AdminWorkerAccountsTab(
                                             color = LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "المستخدم المستقل (profile): $ownerLabel${if (ownerContact.isNotBlank()) " • $ownerContact" else ""}",
+                                            text = "صاحب الحساب: $ownerLabel${if (ownerContact.isNotBlank()) " • $ownerContact" else ""}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = LocalAppColors.current.textMuted
                                         )
