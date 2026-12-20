@@ -124,9 +124,9 @@ CREATE POLICY referrals_select_own_or_admin ON public.referrals
     FOR SELECT
     TO authenticated
     USING (
-        referrer_profile_id = auth.uid()
-        OR invited_profile_id = auth.uid()
-        OR public.is_admin_uid()
+        public.is_profile_owned_by_auth_uid(referrer_profile_id)
+        OR public.is_profile_owned_by_auth_uid(invited_profile_id)
+        OR public.is_current_admin()
     );
 
 -- منع أي كتابة مباشرة من التطبيق؛ كل التعديلات عبر دوال RPC محمية (SECURITY DEFINER)
@@ -363,33 +363,117 @@ CREATE INDEX IF NOT EXISTS idx_reward_sms_gateway_queue
 CREATE INDEX IF NOT EXISTS idx_reward_sms_beneficiary
     ON public.reward_sms_requests (beneficiary_profile_id, created_at DESC);
 
--- حارس إضافي على مستوى قاعدة البيانات: يمنع أي عملية إدراج غير موثوقة من تفعيل is_authorized = true
--- أو استخدام source_app غير معتمد
+-- حارس قاعدة بيانات غير قابل للتزوير (لا يعتمد على current_setting أو set_config مطلقاً):
+--   - الدالة SECURITY INVOKER حتى يظل current_user هو الدور الفعلي الذي ينفذ الأمر.
+--   - تمنع أي كتابة مباشرة من anon / authenticated / public.
+--   - تمنع إنشاء صف is_authorized = true إلا من مالك دالة grant_referral_reward الموثوقة
+--     وبعد التحقق الفعلي من أن الدعوة مرتبطة وحالتها GRANTED والمنفذ مدير حقيقي.
+--   - تجعل is_authorized و request_id و source_app وبيانات المكافأة غير قابلة للتعديل بعد الإنشاء.
 CREATE OR REPLACE FUNCTION public.enforce_reward_sms_security()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+    v_trusted_owner text;
+    v_ref_valid boolean := false;
+    v_is_admin_requester boolean := false;
 BEGIN
+    IF current_user IN ('anon', 'authenticated', 'public') THEN
+        RAISE EXCEPTION 'Direct writes to reward_sms_requests are forbidden for role %', current_user;
+    END IF;
+
     IF NEW.source_app IS DISTINCT FROM 'SMART_WORKER_ACCOUNT' THEN
         RAISE EXCEPTION 'Unauthorized source_app for reward_sms_requests: %', NEW.source_app;
     END IF;
 
-    IF TG_OP = 'INSERT' AND NEW.is_authorized = true THEN
-        IF current_setting('app.trusted_reward_sms_rpc', true) IS DISTINCT FROM 'on' THEN
-            RAISE EXCEPTION 'Direct creation of authorized reward SMS requests is forbidden';
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.is_authorized = true THEN
+            -- منع service_role أو أي دور غير مالك الدالة الخادمية الموثوقة من إنشاء طلب مصرح به
+            IF current_user = 'service_role' THEN
+                RAISE EXCEPTION 'service_role cannot create authorized reward SMS requests';
+            END IF;
+
+            SELECT pg_get_userbyid(p.proowner) INTO v_trusted_owner
+            FROM pg_proc p
+            WHERE p.oid = to_regprocedure(
+                'public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean)'
+            );
+
+            IF v_trusted_owner IS NULL OR current_user IS DISTINCT FROM v_trusted_owner THEN
+                RAISE EXCEPTION 'Only trusted RPC grant_referral_reward may create authorized reward SMS requests (caller: %)', current_user;
+            END IF;
+
+            IF NEW.referral_id IS NULL
+               OR NEW.beneficiary_profile_id IS NULL
+               OR NEW.requested_by IS NULL THEN
+                RAISE EXCEPTION 'Authorized reward SMS requires referral_id, beneficiary_profile_id, and requested_by';
+            END IF;
+
+            IF NEW.request_id IS DISTINCT FROM ('reward-ref-' || NEW.referral_id::text) THEN
+                RAISE EXCEPTION 'Authorized reward SMS request_id must match reward-ref-<referral_id>';
+            END IF;
+
+            -- التحقق الفعلي من حالة الدعوة في قاعدة البيانات قبل قبول التفويض
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.referrals r
+                WHERE r.id = NEW.referral_id
+                  AND r.status = 'GRANTED'
+                  AND r.referrer_profile_id <> r.invited_profile_id
+                  AND r.beneficiary_profile_id = NEW.beneficiary_profile_id
+                  AND r.rewarded_by = NEW.requested_by
+                  AND r.rewarded_at IS NOT NULL
+            ) INTO v_ref_valid;
+
+            IF NOT v_ref_valid THEN
+                RAISE EXCEPTION 'Authorized reward SMS requires a GRANTED referral matching beneficiary and admin';
+            END IF;
+
+            -- التحقق الفعلي من أن requested_by يمتلك صلاحية مدير في public.profiles
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.profiles p
+                WHERE COALESCE(p.is_admin, false) = true
+                  AND (
+                      p.auth_user_id = NEW.requested_by
+                      OR EXISTS (
+                          SELECT 1
+                          FROM public.profile_auth_identities pai
+                          WHERE pai.profile_id = p.id
+                            AND pai.auth_user_id = NEW.requested_by
+                      )
+                  )
+            ) INTO v_is_admin_requester;
+
+            IF NOT v_is_admin_requester THEN
+                RAISE EXCEPTION 'Authorized reward SMS requested_by must be an active admin user';
+            END IF;
         END IF;
     END IF;
 
-    IF TG_OP = 'UPDATE' AND NEW.is_authorized IS DISTINCT FROM OLD.is_authorized THEN
-        IF current_setting('app.trusted_reward_sms_rpc', true) IS DISTINCT FROM 'on' THEN
-            RAISE EXCEPTION 'Direct modification of is_authorized is forbidden';
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.is_authorized IS DISTINCT FROM OLD.is_authorized THEN
+            RAISE EXCEPTION 'is_authorized is immutable and cannot be modified';
         END IF;
-    END IF;
 
-    IF TG_OP = 'UPDATE' AND NEW.request_id IS DISTINCT FROM OLD.request_id THEN
-        RAISE EXCEPTION 'request_id is immutable and cannot be changed';
+        IF NEW.request_id IS DISTINCT FROM OLD.request_id THEN
+            RAISE EXCEPTION 'request_id is immutable and cannot be changed';
+        END IF;
+
+        IF NEW.source_app IS DISTINCT FROM OLD.source_app
+           OR NEW.referral_id IS DISTINCT FROM OLD.referral_id
+           OR NEW.beneficiary_profile_id IS DISTINCT FROM OLD.beneficiary_profile_id
+           OR NEW.requested_by IS DISTINCT FROM OLD.requested_by
+           OR NEW.phone IS DISTINCT FROM OLD.phone
+           OR NEW.message IS DISTINCT FROM OLD.message
+           OR NEW.reward_type IS DISTINCT FROM OLD.reward_type
+           OR NEW.reward_value IS DISTINCT FROM OLD.reward_value
+           OR NEW.reward_reason IS DISTINCT FROM OLD.reward_reason
+           OR NEW.reward_details IS DISTINCT FROM OLD.reward_details THEN
+            RAISE EXCEPTION 'Reward SMS authorization and payload fields are immutable';
+        END IF;
     END IF;
 
     NEW.updated_at := now();
@@ -411,7 +495,7 @@ DROP POLICY IF EXISTS reward_sms_admin_select ON public.reward_sms_requests;
 CREATE POLICY reward_sms_admin_select ON public.reward_sms_requests
     FOR SELECT
     TO authenticated
-    USING (public.is_admin_uid() AND source_app = 'SMART_WORKER_ACCOUNT');
+    USING (public.is_current_admin() AND source_app = 'SMART_WORKER_ACCOUNT');
 
 DROP POLICY IF EXISTS reward_sms_deny_direct_insert ON public.reward_sms_requests;
 CREATE POLICY reward_sms_deny_direct_insert ON public.reward_sms_requests
@@ -426,10 +510,22 @@ CREATE POLICY reward_sms_deny_direct_delete ON public.reward_sms_requests
 -- صلاحيات الجدول:
 --   - PUBLIC و anon: لا صلاحيات إطلاقاً
 --   - authenticated: قراءة فقط (مقيدة بـ RLS للمدير فقط ومصدر SMART_WORKER_ACCOUNT)
---   - service_role (بوابة Smart SMS Gateway على الخادم فقط): قراءة وتحديث حالة الطلبات المصرح بها
-REVOKE ALL ON TABLE public.reward_sms_requests FROM PUBLIC, anon, authenticated;
+--   - service_role (بوابة Smart SMS Gateway على الخادم فقط): قراءة وتحديث أعمدة حالة التسليم فقط
+--     (ممنوع INSERT أو DELETE أو تعديل is_authorized/request_id/source_app/payload)
+REVOKE ALL ON TABLE public.reward_sms_requests FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON TABLE public.reward_sms_requests TO authenticated;
-GRANT SELECT, UPDATE ON TABLE public.reward_sms_requests TO service_role;
+GRANT SELECT ON TABLE public.reward_sms_requests TO service_role;
+GRANT UPDATE (
+    status,
+    retry_count,
+    next_retry_at,
+    error_message,
+    external_message_id,
+    gateway_id,
+    sim_info,
+    sent_at,
+    updated_at
+) ON TABLE public.reward_sms_requests TO service_role;
 
 -- ملاحظة مرجعية لبوابة Smart SMS Gateway (يجب أن تتحقق البوابة دائماً من):
 --   WHERE source_app = 'SMART_WORKER_ACCOUNT'
@@ -719,8 +815,8 @@ BEGIN
                 ELSE ''
             END || '.';
 
-        PERFORM set_config('app.trusted_reward_sms_rpc', 'on', true);
-
+        -- الإدراج هنا يتم مباشرة من الدالة الموثوقة (SECURITY DEFINER) وبعد تحديث الدعوة إلى GRANTED،
+        -- ويتحقق مشغّل trg_reward_sms_security (SECURITY INVOKER) من current_user وحالة الدعوة وصلاحية المدير.
         INSERT INTO public.reward_sms_requests (
             request_id,
             phone,

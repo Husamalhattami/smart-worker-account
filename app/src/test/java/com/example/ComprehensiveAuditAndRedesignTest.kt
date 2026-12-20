@@ -543,16 +543,50 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue(sql.contains("ALTER COLUMN is_authorized SET DEFAULT false"))
         assertTrue(sql.contains("CHECK (source_app = 'SMART_WORKER_ACCOUNT')"))
         assertTrue(sql.contains("trg_reward_sms_security"))
-        assertTrue(sql.contains("app.trusted_reward_sms_rpc"))
+        assertFalse(
+            "SQL must NOT rely on spoofable session GUC app.trusted_reward_sms_rpc",
+            sql.contains("app.trusted_reward_sms_rpc")
+        )
+        assertFalse(
+            "SQL must NOT reference non-existent public.is_admin_uid()",
+            sql.contains("is_admin_uid(")
+        )
+        assertTrue(sql.contains("public.is_current_admin()"))
+        assertTrue(sql.contains("public.is_profile_owned_by_auth_uid(referrer_profile_id)"))
+        assertTrue(sql.contains("public.is_profile_owned_by_auth_uid(invited_profile_id)"))
 
-        // 3. Explicit privilege lockdown on all 3 sensitive RPCs + service_role gateway access
+        // Trigger must be SECURITY INVOKER so current_user reflects the real DML caller role
+        val triggerStart = sql.indexOf("CREATE OR REPLACE FUNCTION public.enforce_reward_sms_security()")
+        val triggerEnd = sql.indexOf("$$;", triggerStart).coerceAtLeast(triggerStart)
+        val triggerBody = sql.substring(triggerStart, triggerEnd)
+        assertTrue(triggerBody.contains("SECURITY INVOKER"))
+        assertFalse(triggerBody.contains("SECURITY DEFINER"))
+        assertTrue(triggerBody.contains("current_user IN ('anon', 'authenticated', 'public')"))
+        assertTrue(triggerBody.contains("current_user = 'service_role'"))
+        assertTrue(triggerBody.contains("pg_get_userbyid(p.proowner)"))
+        assertTrue(triggerBody.contains("r.status = 'GRANTED'"))
+        assertTrue(triggerBody.contains("r.beneficiary_profile_id = NEW.beneficiary_profile_id"))
+        assertTrue(triggerBody.contains("r.rewarded_by = NEW.requested_by"))
+        assertTrue(triggerBody.contains("COALESCE(p.is_admin, false) = true"))
+        assertTrue(triggerBody.contains("is_authorized is immutable"))
+        assertTrue(triggerBody.contains("request_id is immutable"))
+        assertFalse(triggerBody.contains("current_setting("))
+
+        // 3. Explicit privilege lockdown on all 3 sensitive RPCs + column-level service_role gateway access
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM PUBLIC;"))
         assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM anon;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM PUBLIC;"))
         assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM anon;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM PUBLIC;"))
         assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM anon;"))
-        assertTrue(sql.contains("GRANT SELECT, UPDATE ON TABLE public.reward_sms_requests TO service_role;"))
+        assertTrue(sql.contains("REVOKE ALL ON TABLE public.reward_sms_requests FROM PUBLIC, anon, authenticated, service_role;"))
+        assertTrue(sql.contains("GRANT SELECT ON TABLE public.reward_sms_requests TO service_role;"))
+        assertFalse(
+            "service_role must NOT receive table-wide UPDATE on reward_sms_requests",
+            sql.contains("GRANT SELECT, UPDATE ON TABLE public.reward_sms_requests TO service_role;")
+        )
+        assertTrue(sql.contains("GRANT UPDATE ("))
+        assertTrue(sql.contains(") ON TABLE public.reward_sms_requests TO service_role;"))
 
         // 4. Strict retry state guard (FAILED only, blocks PROCESSING/SENDING/SENT, checks auth & max_retries, preserves request_id)
         val retryStart = sql.indexOf("CREATE OR REPLACE FUNCTION public.admin_retry_reward_sms")
@@ -573,6 +607,10 @@ class ComprehensiveAuditAndRedesignTest {
         val grantEnd = sql.indexOf("$$;", grantStart).coerceAtLeast(grantStart)
         val grantBody = sql.substring(grantStart, grantEnd)
         assertFalse("grant_referral_reward must not contain magic 30 fallback", grantBody.contains("duration_days, 30"))
+        assertFalse(
+            "grant_referral_reward must not set app.trusted_reward_sms_rpc",
+            grantBody.contains("app.trusted_reward_sms_rpc")
+        )
         assertTrue(grantBody.contains("reward_type"))
         assertTrue(grantBody.contains("reward_target"))
         assertTrue(grantBody.contains("'reward-ref-' || v_ref.id::text"))
@@ -585,5 +623,32 @@ class ComprehensiveAuditAndRedesignTest {
         assertFalse(sql.uppercase().contains("TRUNCATE "))
         assertFalse("SQL must NOT alter otp_requests", sql.contains("ALTER TABLE public.otp_requests"))
         assertFalse("SQL must NOT create otp_requests", sql.contains("CREATE TABLE IF NOT EXISTS public.otp_requests"))
+    }
+
+    @Test
+    fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
+        val candidates = listOf(
+            File(".github/workflows/build-debug-apk.yml"),
+            File("../.github/workflows/build-debug-apk.yml")
+        )
+        val workflowFile = candidates.firstOrNull { it.exists() }
+            ?: error("Missing .github/workflows/build-debug-apk.yml")
+        val yml = workflowFile.readText()
+
+        val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
+        val keystoreIdx = yml.indexOf("- name: Restore fixed debug keystore")
+        val assembleIdx = yml.indexOf("run: ./gradlew :app:assembleDebug")
+        assertTrue("Unit test step must exist", testIdx > 0)
+        assertTrue("Keystore step must exist", keystoreIdx > 0)
+        assertTrue("Assemble step must exist", assembleIdx > 0)
+        assertTrue("Unit tests must run before keystore restore", testIdx < keystoreIdx)
+        assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
+
+        assertTrue(yml.contains("tr -d '[:space:]'"))
+        assertTrue(yml.contains("if: steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
+        assertTrue(yml.contains("rm -f debug.keystore"))
+        assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
+        assertFalse("Workflow must not echo raw DEBUG_KEYSTORE_BASE64 secret", yml.contains("echo \"${'$'}DEBUG_KEYSTORE_BASE64\""))
     }
 }

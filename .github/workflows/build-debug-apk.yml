@@ -42,31 +42,71 @@ jobs:
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Restore fixed debug keystore
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            echo "Missing fixed debug.keystore / debug.keystore.base64" >&2
-            exit 1
-          fi
-          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "Alias|SHA1:|SHA256:"
-
-      - name: Run unit tests & build debug APK
+      - name: Run unit tests
         env:
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Restore fixed debug keystore
+        id: keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          MODE="fixed"
+          SOURCE=""
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+            SOURCE="github-secret"
+          elif [ -s debug.keystore.base64 ]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            SOURCE="repo-base64"
+          elif [ -s debug.keystore ]; then
+            SOURCE="repo-file"
+          else
+            echo "::warning::Missing fixed debug keystore (set DEBUG_KEYSTORE_BASE64 in GitHub Secrets or commit debug.keystore.base64). Generating an ephemeral CI-only debug keystore to verify APK compilation; this build will NOT be published as a Release."
+            keytool -genkeypair -noprompt \
+              -keystore debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            MODE="ephemeral"
+            SOURCE="ci-ephemeral"
+          fi
+          if [ ! -s debug.keystore ]; then
+            echo "Decoded debug.keystore is empty or invalid" >&2
+            exit 1
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          echo "Keystore mode=$MODE source=$SOURCE"
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "Alias|SHA1:|SHA256:"
+
+      - name: Build debug APK
+        env:
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Verify debug APK signature
         run: |
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
           DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           "$APKSIGNER" verify --verbose --print-certs "$DEBUG_APK"
+
+      - name: Clean temporary debug keystore
+        if: always()
+        env:
+          KEYSTORE_SOURCE: ${{ steps.keystore.outputs.source }}
+        run: |
+          if [ "${KEYSTORE_SOURCE:-}" = "github-secret" ] || [ "${KEYSTORE_SOURCE:-}" = "repo-base64" ] || [ "${KEYSTORE_SOURCE:-}" = "ci-ephemeral" ]; then
+            rm -f debug.keystore
+          fi
 
       - name: Extract versionName
         id: version
@@ -77,12 +117,13 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: smart-worker-account-debug-apk
+          name: smart-worker-account-debug-apk-${{ steps.keystore.outputs.mode }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
 
       - name: Publish direct APK download
+        if: steps.keystore.outputs.mode == 'fixed'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}-debug.${{ github.run_number }}
@@ -90,3 +131,7 @@ jobs:
           body: Automated debug APK built from commit ${{ github.sha }} after passing unit tests.
           prerelease: true
           files: app/build/outputs/apk/debug/*.apk
+
+      - name: Warn if Release was skipped due to ephemeral keystore
+        if: steps.keystore.outputs.mode != 'fixed'
+        run: echo "::warning::Skipped GitHub Release publication because the build used an ephemeral CI debug keystore. Configure secrets.DEBUG_KEYSTORE_BASE64 to publish upgrade-compatible builds."
