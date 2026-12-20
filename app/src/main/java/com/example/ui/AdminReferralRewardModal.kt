@@ -47,20 +47,29 @@ import java.util.Locale
 internal fun AdminSmsStatusBadge(
     smsStatus: String,
     attempts: Int = 0,
+    maxRetries: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val norm = smsStatus.trim().uppercase(Locale.US)
     if (norm.isBlank()) return
     val (accent, icon) = when (norm) {
         InviteReferralHelper.SmsRequestStatus.SENT -> EmeraldGreen to Icons.Default.CheckCircle
-        InviteReferralHelper.SmsRequestStatus.FAILED -> CrimsonRed to Icons.Default.ErrorOutline
-        InviteReferralHelper.SmsRequestStatus.RETRY -> AmberOrange to Icons.Default.Refresh
+        InviteReferralHelper.SmsRequestStatus.FAILED,
+        InviteReferralHelper.SmsRequestStatus.REJECTED,
+        InviteReferralHelper.SmsRequestStatus.CANCELLED -> CrimsonRed to Icons.Default.ErrorOutline
+        InviteReferralHelper.SmsRequestStatus.RETRY,
+        InviteReferralHelper.SmsRequestStatus.SENDING -> AmberOrange to Icons.Default.Refresh
+        InviteReferralHelper.SmsRequestStatus.PROCESSING -> EarnedBlue to Icons.Default.HourglassTop
         else -> EarnedBlue to Icons.Default.HourglassTop
     }
     val label = buildString {
         append("SMS: ")
         append(InviteReferralHelper.smsStatusArabic(norm))
-        if (attempts > 0) append(" ($attempts)")
+        if (maxRetries > 0) {
+            append(" ($attempts/$maxRetries)")
+        } else if (attempts > 0) {
+            append(" ($attempts)")
+        }
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -316,6 +325,13 @@ internal fun AdminUserReferralsModal(
                                         }
                                     }
 
+                                    val canRetry = InviteReferralHelper.canRetrySms(
+                                        status = ref.smsStatus,
+                                        isAuthorized = ref.smsIsAuthorized,
+                                        sourceApp = ref.smsSourceApp,
+                                        retryCount = ref.smsAttempts,
+                                        maxRetries = ref.smsMaxRetries
+                                    )
                                     Column(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -323,7 +339,15 @@ internal fun AdminUserReferralsModal(
                                         if (ref.smsStatus.isNotBlank()) {
                                             AdminSmsStatusBadge(
                                                 smsStatus = ref.smsStatus,
-                                                attempts = ref.smsAttempts
+                                                attempts = ref.smsAttempts,
+                                                maxRetries = ref.smsMaxRetries
+                                            )
+                                        }
+                                        if (ref.smsRequestKey.isNotBlank()) {
+                                            Text(
+                                                text = "معرّف الطلب: ${ref.smsRequestKey}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textMuted
                                             )
                                         }
                                         if (ref.smsLastError.isNotBlank() && ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED) {
@@ -333,8 +357,20 @@ internal fun AdminUserReferralsModal(
                                                 color = CrimsonRed
                                             )
                                         }
-
-                                        if (ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED && ref.smsRequestId.isNotBlank()) {
+                                        if (ref.smsStatus.isNotBlank() && !ref.smsIsAuthorized && ref.smsStatus != InviteReferralHelper.SmsRequestStatus.SENT) {
+                                            Text(
+                                                text = "طلب غير مصرح به للإرسال — لا يمكن إعادة المحاولة.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CrimsonRed,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        } else if (ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED && ref.smsMaxRetries > 0 && ref.smsAttempts >= ref.smsMaxRetries) {
+                                            Text(
+                                                text = "تم الوصول إلى الحد الأقصى لمحاولات الإرسال (${ref.smsAttempts}/${ref.smsMaxRetries}).",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CrimsonRed
+                                            )
+                                        } else if (canRetry && ref.smsRequestId.isNotBlank()) {
                                             OutlinedButton(
                                                 onClick = { onRetryRewardSms(ref.smsRequestId, "إعادة محاولة إرسال رسالة المكافأة") },
                                                 enabled = !isBusy && isOnline,

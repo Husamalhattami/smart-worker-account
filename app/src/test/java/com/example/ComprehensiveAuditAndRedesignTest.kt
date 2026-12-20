@@ -18,6 +18,8 @@ import com.example.ui.theme.DarkSlateBackground
 import com.example.ui.theme.DarkSlateSurface
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.InviteReferralHelper
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -67,6 +69,118 @@ class ComprehensiveAuditAndRedesignTest {
         assertEquals("", InviteReferralHelper.sanitizeRealEmail("967770123456@smartworker.local"))
         assertEquals("", InviteReferralHelper.sanitizeRealEmail("  "))
         assertEquals("owner@example.com", InviteReferralHelper.sanitizeRealEmail("owner@example.com"))
+    }
+
+    @Test
+    fun retryEligibilityStrictlyBlocksProcessingSendingUnauthorizedWrongSourceAndExhausted() {
+        val src = InviteReferralHelper.SOURCE_APP_SMART_WORKER
+        // Allowed ONLY when FAILED + authorized + approved source + under max_retries
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 0, 3))
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 2, 3))
+
+        // Strictly blocked in all other states
+        assertFalse(InviteReferralHelper.canRetrySms("PROCESSING", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENDING", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENT", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("PENDING", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("RETRY", true, src, 1, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("REJECTED", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("CANCELLED", true, src, 0, 3))
+
+        // Strictly blocked if unauthorized, wrong source_app, or max retries reached
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", false, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "OTHER_APP", 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "", 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, 3, 3))
+    }
+
+    @Test
+    fun parseAdminSnapshotParsesUnifiedRewardSmsGatewaySchemaAndFailClosedAuthDefault() {
+        val payload = JSONObject()
+            .put("referrals", JSONArray().put(
+                JSONObject()
+                    .put("id", "ref-uuid-1")
+                    .put("referrer_profile_id", "u-ref")
+                    .put("invited_profile_id", "u-inv")
+                    .put("invite_code", "SW-112233")
+                    .put("status", "GRANTED")
+                    .put("reward_type", "PLAN")
+                    .put("reward_value", "باقة التميز (15 يوم)")
+                    .put("reward_days", 15)
+                    .put("reward_plan_name", "باقة التميز")
+                    .put("reward_target", "INVITED")
+                    .put("sms_request_id", "sms-uuid-1")
+                    .put("sms_request_key", "reward-ref-ref-uuid-1")
+                    .put("sms_status", "SENDING")
+                    .put("sms_recipient_phone", "+967771112233")
+                    .put("sms_is_authorized", true)
+                    .put("sms_source_app", "SMART_WORKER_ACCOUNT")
+                    .put("sms_retry_count", 1)
+                    .put("sms_max_retries", 3)
+                    .put("sms_gateway_id", "gw-ye-01")
+                    .put("sms_sim_info", "SIM1-YM")
+                    .put("sms_external_message_id", "ext-778")
+            ))
+            .put("reward_sms_requests", JSONArray()
+                .put(
+                    JSONObject()
+                        .put("id", "sms-uuid-1")
+                        .put("request_id", "reward-ref-ref-uuid-1")
+                        .put("phone", "+967771112233")
+                        .put("recipient_name", "أحمد")
+                        .put("reward_type", "PLAN")
+                        .put("reward_value", "باقة التميز (15 يوم)")
+                        .put("reward_reason", "مكافأة دعوة")
+                        .put("reward_details", JSONObject().put("reward_days", 15))
+                        .put("message", "مبروك")
+                        .put("source_app", "SMART_WORKER_ACCOUNT")
+                        .put("is_authorized", true)
+                        .put("status", "SENDING")
+                        .put("retry_count", 1)
+                        .put("max_retries", 3)
+                        .put("error_message", "")
+                        .put("external_message_id", "ext-778")
+                        .put("gateway_id", "gw-ye-01")
+                        .put("sim_info", "SIM1-YM")
+                        .put("referral_id", "ref-uuid-1")
+                        .put("beneficiary_profile_id", "u-inv")
+                        .put("requested_by", "admin-uid")
+                )
+                .put(
+                    // Missing is_authorized must default to false (fail-closed!)
+                    JSONObject()
+                        .put("id", "sms-uuid-unauth")
+                        .put("request_id", "unauth-1")
+                        .put("phone", "+967770000000")
+                        .put("message", "غير مصرح")
+                        .put("source_app", "SMART_WORKER_ACCOUNT")
+                        .put("status", "FAILED")
+                )
+            )
+
+        val snap = SupabaseClient.parseAdminSnapshot(payload)
+        assertEquals(1, snap.referrals.size)
+        val ref = snap.referrals.first()
+        assertEquals("reward-ref-ref-uuid-1", ref.smsRequestKey)
+        assertTrue(ref.smsIsAuthorized)
+        assertEquals("SMART_WORKER_ACCOUNT", ref.smsSourceApp)
+        assertEquals("SENDING", ref.smsStatus)
+        assertEquals(1, ref.smsAttempts)
+        assertEquals(3, ref.smsMaxRetries)
+        assertEquals("gw-ye-01", ref.smsGatewayId)
+        assertEquals("SIM1-YM", ref.smsSimInfo)
+
+        assertEquals(2, snap.rewardSmsRequests.size)
+        val req1 = snap.rewardSmsRequests[0]
+        assertEquals("reward-ref-ref-uuid-1", req1.requestId)
+        assertEquals("+967771112233", req1.phone)
+        assertEquals("أحمد", req1.recipientName)
+        assertTrue(req1.isAuthorized)
+        assertEquals("gw-ye-01", req1.gatewayId)
+        assertEquals("SIM1-YM", req1.simInfo)
+
+        val reqUnauth = snap.rewardSmsRequests[1]
+        assertFalse("Missing is_authorized must fail closed to false", reqUnauth.isAuthorized)
     }
 
     @Test
@@ -137,7 +251,7 @@ class ComprehensiveAuditAndRedesignTest {
     }
 
     @Test
-    fun adminDashboardSupportsManualReferralRewardsSmsRetryWithoutReGrantAndUserReferralsModal() {
+    fun adminDashboardSupportsManualReferralRewardsSmsRetryGuardsAndUserReferralsModal() {
         SyncManager.setTestHooks(isOnline = { true })
         val grantedRequests = mutableListOf<GrantReferralRewardRequest>()
         val retriedSmsIds = mutableListOf<String>()
@@ -191,10 +305,59 @@ class ComprehensiveAuditAndRedesignTest {
             rewardReason = "مكافأة نقاط معتمدة",
             rewardedAtMs = nowMs - 86_400_000L,
             smsRequestId = "sms-req-2",
+            smsRequestKey = "reward-ref-srv-ref-2",
             smsStatus = InviteReferralHelper.SmsRequestStatus.FAILED,
             smsRecipientPhone = "+967771112233",
-            smsAttempts = 2,
+            smsIsAuthorized = true,
+            smsSourceApp = InviteReferralHelper.SOURCE_APP_SMART_WORKER,
+            smsAttempts = 1,
+            smsMaxRetries = 3,
             smsLastError = "GATEWAY_TIMEOUT"
+        )
+        val invitedGrantedUnauthorizedSms = AdminReferralDto(
+            id = "srv-ref-3",
+            referrerProfileId = referrer.id,
+            referrerName = "أحمد الداعي",
+            referrerPhone = "+967771112233",
+            invitedProfileId = "inv-3",
+            invitedName = "سعيد غير مصرح",
+            inviteCode = inviteCode,
+            status = InviteReferralHelper.ReferralStatus.GRANTED,
+            rewardType = InviteReferralHelper.RewardType.OTHER,
+            rewardValue = "قسيمة خاصة",
+            rewardTarget = InviteReferralHelper.RewardTarget.REFERRER,
+            rewardReason = "مكافأة خاصة",
+            smsRequestId = "sms-req-unauth",
+            smsRequestKey = "reward-ref-srv-ref-3",
+            smsStatus = InviteReferralHelper.SmsRequestStatus.FAILED,
+            smsRecipientPhone = "+967771112233",
+            smsIsAuthorized = false,
+            smsSourceApp = InviteReferralHelper.SOURCE_APP_SMART_WORKER,
+            smsAttempts = 0,
+            smsMaxRetries = 3,
+            smsLastError = "UNAUTHORIZED"
+        )
+        val invitedGrantedSendingSms = AdminReferralDto(
+            id = "srv-ref-4",
+            referrerProfileId = referrer.id,
+            referrerName = "أحمد الداعي",
+            referrerPhone = "+967771112233",
+            invitedProfileId = "inv-4",
+            invitedName = "ياسر قيد الإرسال",
+            inviteCode = inviteCode,
+            status = InviteReferralHelper.ReferralStatus.GRANTED,
+            rewardType = InviteReferralHelper.RewardType.DAYS,
+            rewardDays = 7,
+            rewardTarget = InviteReferralHelper.RewardTarget.REFERRER,
+            rewardReason = "أيام إضافية",
+            smsRequestId = "sms-req-sending",
+            smsRequestKey = "reward-ref-srv-ref-4",
+            smsStatus = InviteReferralHelper.SmsRequestStatus.SENDING,
+            smsRecipientPhone = "+967771112233",
+            smsIsAuthorized = true,
+            smsSourceApp = InviteReferralHelper.SOURCE_APP_SMART_WORKER,
+            smsAttempts = 1,
+            smsMaxRetries = 3
         )
         val adminAccount = LocalAccountEntity(
             localUserId = "admin-local",
@@ -232,7 +395,7 @@ class ComprehensiveAuditAndRedesignTest {
         val snapshot = AdminDashboardSnapshot(
             users = listOf(referrer, invitedPending),
             plans = listOf(plan),
-            referrals = listOf(invitedGrantedFailedSms),
+            referrals = listOf(invitedGrantedFailedSms, invitedGrantedUnauthorizedSms, invitedGrantedSendingSms),
             workerAccounts = listOf(worker)
         )
 
@@ -304,16 +467,25 @@ class ComprehensiveAuditAndRedesignTest {
             .performScrollToNode(hasTestTag("admin_referral_granted_badge_inv-1"))
         composeRule.onNodeWithTag("admin_referral_granted_badge_inv-1").assertExists()
 
-        // 3. Failed SMS shows retry button that calls onRetryRewardSms WITHOUT re-granting reward
+        // 3. Authorized FAILED SMS shows retry button and NEVER re-grants reward
         composeRule.onNodeWithTag("admin_referrals_list")
             .performScrollToNode(hasTestTag("admin_retry_sms_btn_sms-req-2"))
         composeRule.onNodeWithTag("admin_referral_sms_badge_inv-2").assertExists()
         composeRule.onNodeWithTag("admin_retry_sms_btn_sms-req-2").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("sms-req-2"), retriedSmsIds)
-        assertEquals(1, grantedRequests.size) // MUST NOT re-grant reward!
+        assertEquals(1, grantedRequests.size)
 
-        // 4. Open referrer invites drill-down modal and verify invitee details
+        // 4. Unauthorized FAILED SMS and SENDING SMS must NEVER expose retry button
+        composeRule.onNodeWithTag("admin_referrals_list")
+            .performScrollToNode(hasTestTag("admin_referral_card_inv-3"))
+        composeRule.onNodeWithTag("admin_retry_sms_btn_sms-req-unauth").assertDoesNotExist()
+        composeRule.onNodeWithTag("admin_sms_unauthorized_note_inv-3").assertExists()
+        composeRule.onNodeWithTag("admin_referrals_list")
+            .performScrollToNode(hasTestTag("admin_referral_card_inv-4"))
+        composeRule.onNodeWithTag("admin_retry_sms_btn_sms-req-sending").assertDoesNotExist()
+
+        // 5. Open referrer invites drill-down modal and verify invitee details
         composeRule.onNodeWithTag("admin_referrals_list")
             .performScrollToNode(hasTestTag("admin_view_referrer_invites_inv-1"))
         composeRule.onNodeWithTag("admin_view_referrer_invites_inv-1").performScrollTo().performClick()
@@ -327,7 +499,7 @@ class ComprehensiveAuditAndRedesignTest {
         composeRule.onNodeWithTag("admin_user_referrals_close_button").performClick()
         composeRule.waitForIdle()
 
-        // 5. Verify Worker Accounts tab filters synthetic email
+        // 6. Verify Worker Accounts tab filters synthetic email
         composeRule.onNodeWithTag("admin_tabs_row")
             .performScrollToNode(hasTestTag("admin_tab_worker_accounts"))
         composeRule.onNodeWithTag("admin_tab_worker_accounts").performClick()
@@ -339,7 +511,7 @@ class ComprehensiveAuditAndRedesignTest {
     }
 
     @Test
-    fun referralsSqlUpgradeIsNonDestructiveEnforcesSecurityAndSmsQueueRetryIsolation() {
+    fun referralsSqlUpgradeEnforcesUnifiedGatewaySchemaMigrationAuthAndPermissions() {
         val candidates = listOf(
             File("supabase/audit_and_referrals_upgrade.sql"),
             File("../supabase/audit_and_referrals_upgrade.sql")
@@ -348,30 +520,70 @@ class ComprehensiveAuditAndRedesignTest {
             ?: error("Missing supabase/audit_and_referrals_upgrade.sql")
         val sql = sqlFile.readText()
 
-        assertTrue(sql.contains("CREATE TABLE IF NOT EXISTS public.referrals"))
-        assertTrue(sql.contains("CREATE TABLE IF NOT EXISTS public.reward_sms_requests"))
-        assertTrue(sql.contains("points_balance"))
-        assertTrue(sql.contains("referrals_no_self_referral"))
-        assertTrue(sql.contains("referrals_unique_invited"))
-        assertTrue(sql.contains("ENABLE ROW LEVEL SECURITY"))
-        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.grant_referral_reward"))
-        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.admin_retry_reward_sms"))
-        assertTrue(sql.contains("public.require_admin_uid()"))
-        assertTrue(sql.contains("FOR UPDATE"))
-        assertTrue(sql.contains("ON CONFLICT (referral_id) DO NOTHING"))
-        assertTrue(sql.contains("sanitize_real_email"))
-        assertTrue(sql.contains("'reward_sms_requests'"))
+        // 1. Unified public.reward_sms_requests columns + audit links
+        val requiredColumns = listOf(
+            "request_id", "phone", "recipient_name", "reward_type", "reward_value",
+            "reward_reason", "reward_details", "message", "source_app", "is_authorized",
+            "status", "retry_count", "max_retries", "next_retry_at", "error_message",
+            "external_message_id", "gateway_id", "sim_info", "sent_at", "created_at",
+            "updated_at", "referral_id", "beneficiary_profile_id", "requested_by"
+        )
+        requiredColumns.forEach { col ->
+            assertTrue("Missing unified column '$col' in reward_sms_requests", sql.contains(col))
+        }
 
-        // Verify admin_retry_reward_sms only updates reward_sms_requests status to RETRY and NEVER touches referrals/profiles
+        // 2. Non-destructive schema migration (ALTER TABLE + legacy column backfill)
+        assertTrue(sql.contains("ALTER TABLE public.reward_sms_requests"))
+        assertTrue(sql.contains("ADD COLUMN IF NOT EXISTS request_id"))
+        assertTrue(sql.contains("recipient_phone"))
+        assertTrue(sql.contains("message_body"))
+        assertTrue(sql.contains("reward_summary"))
+        assertTrue(sql.contains("last_error"))
+        assertTrue(sql.contains("is_authorized boolean NOT NULL DEFAULT false"))
+        assertTrue(sql.contains("ALTER COLUMN is_authorized SET DEFAULT false"))
+        assertTrue(sql.contains("CHECK (source_app = 'SMART_WORKER_ACCOUNT')"))
+        assertTrue(sql.contains("trg_reward_sms_security"))
+        assertTrue(sql.contains("app.trusted_reward_sms_rpc"))
+
+        // 3. Explicit privilege lockdown on all 3 sensitive RPCs + service_role gateway access
+        assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM PUBLIC;"))
+        assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM anon;"))
+        assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM PUBLIC;"))
+        assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM anon;"))
+        assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM PUBLIC;"))
+        assertTrue(sql.contains("REVOKE EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM anon;"))
+        assertTrue(sql.contains("GRANT SELECT, UPDATE ON TABLE public.reward_sms_requests TO service_role;"))
+
+        // 4. Strict retry state guard (FAILED only, blocks PROCESSING/SENDING/SENT, checks auth & max_retries, preserves request_id)
         val retryStart = sql.indexOf("CREATE OR REPLACE FUNCTION public.admin_retry_reward_sms")
         val retryEnd = sql.indexOf("$$;", retryStart).coerceAtLeast(retryStart)
         val retryBody = sql.substring(retryStart, retryEnd)
+        assertTrue(retryBody.contains("v_sms.is_authorized IS DISTINCT FROM true"))
+        assertTrue(retryBody.contains("v_sms.source_app IS DISTINCT FROM 'SMART_WORKER_ACCOUNT'"))
+        assertTrue(retryBody.contains("IN ('PROCESSING', 'SENDING')"))
+        assertTrue(retryBody.contains("v_sms.status <> 'FAILED'"))
+        assertTrue(retryBody.contains("COALESCE(v_sms.retry_count, 0) >= v_sms.max_retries"))
         assertTrue(retryBody.contains("status = 'RETRY'"))
         assertFalse(retryBody.contains("UPDATE public.referrals"))
         assertFalse(retryBody.contains("UPDATE public.profiles"))
+        assertFalse(retryBody.contains("SET request_id"))
 
-        // Must NEVER destructively drop tables or delete profiles
+        // 5. No hardcoded +30 fallback in grant_referral_reward & no destructive DDL or OTP mutations
+        val grantStart = sql.indexOf("CREATE OR REPLACE FUNCTION public.grant_referral_reward")
+        val grantEnd = sql.indexOf("$$;", grantStart).coerceAtLeast(grantStart)
+        val grantBody = sql.substring(grantStart, grantEnd)
+        assertFalse("grant_referral_reward must not contain magic 30 fallback", grantBody.contains("duration_days, 30"))
+        assertTrue(grantBody.contains("reward_type"))
+        assertTrue(grantBody.contains("reward_target"))
+        assertTrue(grantBody.contains("'reward-ref-' || v_ref.id::text"))
+        assertTrue(grantBody.contains("FOR UPDATE"))
+        assertTrue(grantBody.contains("ON CONFLICT (referral_id) DO NOTHING"))
+        assertTrue(grantBody.contains("SET search_path = public, pg_temp"))
+
         assertFalse(sql.uppercase().contains("DROP TABLE"))
         assertFalse(sql.uppercase().contains("DELETE FROM PUBLIC.PROFILES"))
+        assertFalse(sql.uppercase().contains("TRUNCATE "))
+        assertFalse("SQL must NOT alter otp_requests", sql.contains("ALTER TABLE public.otp_requests"))
+        assertFalse("SQL must NOT create otp_requests", sql.contains("CREATE TABLE IF NOT EXISTS public.otp_requests"))
     }
 }

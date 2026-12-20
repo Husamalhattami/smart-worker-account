@@ -73,11 +73,33 @@ object InviteReferralHelper {
         const val INVITED = "INVITED"
     }
 
+    const val SOURCE_APP_SMART_WORKER = "SMART_WORKER_ACCOUNT"
+
     object SmsRequestStatus {
         const val PENDING = "PENDING"
+        const val PROCESSING = "PROCESSING"
+        const val SENDING = "SENDING"
         const val SENT = "SENT"
         const val FAILED = "FAILED"
         const val RETRY = "RETRY"
+        const val REJECTED = "REJECTED"
+        const val CANCELLED = "CANCELLED"
+    }
+
+    fun canRetrySms(
+        status: String,
+        isAuthorized: Boolean,
+        sourceApp: String,
+        retryCount: Int,
+        maxRetries: Int
+    ): Boolean {
+        val normStatus = status.trim().uppercase(Locale.US)
+        val normSource = sourceApp.trim().uppercase(Locale.US)
+        val underLimit = maxRetries <= 0 || retryCount < maxRetries
+        return normStatus == SmsRequestStatus.FAILED &&
+            isAuthorized &&
+            normSource == SOURCE_APP_SMART_WORKER &&
+            underLimit
     }
 
     fun statusArabic(status: String): String = when (status.uppercase(Locale.US)) {
@@ -102,9 +124,13 @@ object InviteReferralHelper {
 
     fun smsStatusArabic(status: String): String = when (status.uppercase(Locale.US)) {
         SmsRequestStatus.PENDING -> "بانتظار الإرسال"
+        SmsRequestStatus.PROCESSING -> "قيد المعالجة"
+        SmsRequestStatus.SENDING -> "جاري الإرسال"
         SmsRequestStatus.SENT -> "تم الإرسال"
         SmsRequestStatus.FAILED -> "فشل الإرسال"
         SmsRequestStatus.RETRY -> "إعادة المحاولة"
+        SmsRequestStatus.REJECTED -> "مرفوض"
+        SmsRequestStatus.CANCELLED -> "ملغى"
         else -> "غير مسجل"
     }
 

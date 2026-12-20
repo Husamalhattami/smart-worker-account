@@ -295,27 +295,47 @@ data class AdminReferralDto(
     val rewardedAtMs: Long? = null,
     val createdAtMs: Long? = null,
     val smsRequestId: String = "",
-    val smsStatus: String = "", // "", PENDING, SENT, FAILED, RETRY
+    val smsRequestKey: String = "",
+    val smsStatus: String = "", // "", PENDING, PROCESSING, SENDING, SENT, FAILED, RETRY, REJECTED, CANCELLED
     val smsRecipientPhone: String = "",
+    val smsIsAuthorized: Boolean = false,
+    val smsSourceApp: String = "",
     val smsAttempts: Int = 0,
+    val smsMaxRetries: Int = 3,
+    val smsNextRetryAtMs: Long? = null,
     val smsLastError: String = "",
+    val smsExternalMessageId: String = "",
+    val smsGatewayId: String = "",
+    val smsSimInfo: String = "",
     val smsSentAtMs: Long? = null
 )
 
 data class AdminRewardSmsRequestDto(
     val id: String = "",
-    val referralId: String = "",
-    val beneficiaryProfileId: String = "",
-    val recipientPhone: String = "",
-    val messageBody: String = "",
-    val rewardSummary: String = "",
+    val requestId: String = "",
+    val phone: String = "",
+    val recipientName: String = "",
+    val rewardType: String = "DAYS",
+    val rewardValue: String = "",
+    val rewardReason: String = "",
+    val rewardDetailsJson: String = "{}",
+    val message: String = "",
+    val sourceApp: String = "SMART_WORKER_ACCOUNT",
+    val isAuthorized: Boolean = false,
     val status: String = "PENDING",
-    val attempts: Int = 0,
-    val lastError: String = "",
+    val retryCount: Int = 0,
+    val maxRetries: Int = 3,
+    val nextRetryAtMs: Long? = null,
+    val errorMessage: String = "",
     val externalMessageId: String = "",
+    val gatewayId: String = "",
+    val simInfo: String = "",
+    val sentAtMs: Long? = null,
     val createdAtMs: Long? = null,
     val updatedAtMs: Long? = null,
-    val sentAtMs: Long? = null
+    val referralId: String = "",
+    val beneficiaryProfileId: String = "",
+    val requestedBy: String = ""
 )
 
 data class GrantReferralRewardRequest(
@@ -2969,10 +2989,18 @@ object SupabaseClient : SupabaseTransport {
                         rewardedAtMs = parseIsoOrEpochMs(r.opt("rewarded_at")),
                         createdAtMs = parseIsoOrEpochMs(r.opt("created_at")),
                         smsRequestId = if (r.isNull("sms_request_id")) "" else r.optString("sms_request_id", ""),
+                        smsRequestKey = if (r.isNull("sms_request_key")) "" else r.optString("sms_request_key", ""),
                         smsStatus = if (r.isNull("sms_status")) "" else r.optString("sms_status", "").uppercase(),
                         smsRecipientPhone = if (r.isNull("sms_recipient_phone")) "" else r.optString("sms_recipient_phone", ""),
-                        smsAttempts = r.optInt("sms_attempts", 0).coerceAtLeast(0),
+                        smsIsAuthorized = r.optBoolean("sms_is_authorized", false),
+                        smsSourceApp = if (r.isNull("sms_source_app")) "" else r.optString("sms_source_app", ""),
+                        smsAttempts = r.optInt("sms_retry_count", r.optInt("sms_attempts", 0)).coerceAtLeast(0),
+                        smsMaxRetries = r.optInt("sms_max_retries", 3).coerceAtLeast(0),
+                        smsNextRetryAtMs = parseIsoOrEpochMs(r.opt("sms_next_retry_at")),
                         smsLastError = if (r.isNull("sms_last_error")) "" else r.optString("sms_last_error", ""),
+                        smsExternalMessageId = if (r.isNull("sms_external_message_id")) "" else r.optString("sms_external_message_id", ""),
+                        smsGatewayId = if (r.isNull("sms_gateway_id")) "" else r.optString("sms_gateway_id", ""),
+                        smsSimInfo = if (r.isNull("sms_sim_info")) "" else r.optString("sms_sim_info", ""),
                         smsSentAtMs = parseIsoOrEpochMs(r.opt("sms_sent_at"))
                     )
                 )
@@ -2987,18 +3015,30 @@ object SupabaseClient : SupabaseTransport {
                 rewardSmsList.add(
                     AdminRewardSmsRequestDto(
                         id = s.optString("id", ""),
-                        referralId = if (s.isNull("referral_id")) "" else s.optString("referral_id", ""),
-                        beneficiaryProfileId = if (s.isNull("beneficiary_profile_id")) "" else s.optString("beneficiary_profile_id", ""),
-                        recipientPhone = s.optString("recipient_phone", ""),
-                        messageBody = s.optString("message_body", ""),
-                        rewardSummary = s.optString("reward_summary", ""),
+                        requestId = if (s.isNull("request_id")) "" else s.optString("request_id", ""),
+                        phone = s.optString("phone", s.optString("recipient_phone", "")),
+                        recipientName = if (s.isNull("recipient_name")) "" else s.optString("recipient_name", ""),
+                        rewardType = s.optString("reward_type", "DAYS").ifBlank { "DAYS" }.uppercase(),
+                        rewardValue = s.optString("reward_value", s.optString("reward_summary", "")),
+                        rewardReason = if (s.isNull("reward_reason")) "" else s.optString("reward_reason", ""),
+                        rewardDetailsJson = s.optJSONObject("reward_details")?.toString() ?: "{}",
+                        message = s.optString("message", s.optString("message_body", "")),
+                        sourceApp = if (s.isNull("source_app")) "" else s.optString("source_app", ""),
+                        isAuthorized = s.optBoolean("is_authorized", false),
                         status = s.optString("status", "PENDING").ifBlank { "PENDING" }.uppercase(),
-                        attempts = s.optInt("attempts", 0).coerceAtLeast(0),
-                        lastError = if (s.isNull("last_error")) "" else s.optString("last_error", ""),
+                        retryCount = s.optInt("retry_count", s.optInt("attempts", 0)).coerceAtLeast(0),
+                        maxRetries = s.optInt("max_retries", 3).coerceAtLeast(0),
+                        nextRetryAtMs = parseIsoOrEpochMs(s.opt("next_retry_at")),
+                        errorMessage = s.optString("error_message", s.optString("last_error", "")),
                         externalMessageId = if (s.isNull("external_message_id")) "" else s.optString("external_message_id", ""),
+                        gatewayId = if (s.isNull("gateway_id")) "" else s.optString("gateway_id", ""),
+                        simInfo = if (s.isNull("sim_info")) "" else s.optString("sim_info", ""),
+                        sentAtMs = parseIsoOrEpochMs(s.opt("sent_at")),
                         createdAtMs = parseIsoOrEpochMs(s.opt("created_at")),
                         updatedAtMs = parseIsoOrEpochMs(s.opt("updated_at")),
-                        sentAtMs = parseIsoOrEpochMs(s.opt("sent_at"))
+                        referralId = if (s.isNull("referral_id")) "" else s.optString("referral_id", ""),
+                        beneficiaryProfileId = if (s.isNull("beneficiary_profile_id")) "" else s.optString("beneficiary_profile_id", ""),
+                        requestedBy = if (s.isNull("requested_by")) "" else s.optString("requested_by", "")
                     )
                 )
             }

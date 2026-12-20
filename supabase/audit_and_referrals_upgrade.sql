@@ -7,9 +7,10 @@
 --   2) نفّذ هذا الملف في SQL Editor بعد تطبيق schema_phase2_subscriptions.sql
 --      و fix_phone_profile_linking.sql.
 --   3) هذا الملف لا يحذف أي مستخدم أو اشتراك أو عملية مالية إطلاقاً.
---   4) تطبيق حساب العامل الذكي لا يرسل SMS مباشرة؛ هذا الملف ينشئ جدول طلبات
---      public.reward_sms_requests ليقوم مشروع Smart SMS Gateway الخارجي بقراءتها
---      وإرسالها وتحديث حالتها (PENDING / SENT / FAILED / RETRY).
+--   4) هذا الملف لا يعدّل جدول otp_requests أو دوال OTP أو تدفق التحقق من الهاتف.
+--   5) المخطط الموحد لجدول public.reward_sms_requests متوافق مع بوابة
+--      Smart SMS Gateway الخارجية؛ التطبيق لا يرسل SMS مباشرة ولا يملك
+--      صلاحية تعديل is_authorized أو إرسال طلبات غير مصرح بها.
 -- ============================================================================
 
 -- ============================================================================
@@ -139,33 +140,270 @@ DROP POLICY IF EXISTS referrals_deny_direct_delete ON public.referrals;
 CREATE POLICY referrals_deny_direct_delete ON public.referrals
     FOR DELETE TO authenticated USING (false);
 
+REVOKE ALL ON TABLE public.referrals FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.referrals FROM authenticated;
+GRANT SELECT ON TABLE public.referrals TO authenticated;
+
 -- ============================================================================
--- [د] جدول طلبات رسائل SMS الخاصة بالمكافآت (يقرأه Smart SMS Gateway الخارجي)
---     لا يحتوي التطبيق على أي مفاتيح أو إرسال مباشر؛ فقط تسجيل الطلب ومتابعة حالته.
+-- [د] جدول طلبات رسائل SMS الموحّد مع بوابة Smart SMS Gateway
+--     مخطط مشترك واحد: public.reward_sms_requests
+--     - is_authorized افتراضياً false ولا يستطيع العميل تفعيلها.
+--     - source_app مقيد بمصدر التطبيق المعتمد: SMART_WORKER_ACCOUNT.
+--     - الحالات المدعومة: PENDING, PROCESSING, SENDING, SENT, FAILED, RETRY, REJECTED, CANCELLED.
+--     - ترقية آمنة غير هدّامة لأي جدول موجود مسبقاً دون حذف صفوف.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.reward_sms_requests (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    referral_id uuid NOT NULL REFERENCES public.referrals(id) ON DELETE RESTRICT,
-    beneficiary_profile_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
-    recipient_phone text NOT NULL,
-    message_body text NOT NULL,
-    reward_summary text NOT NULL DEFAULT '',
+    request_id text NOT NULL,
+    phone text NOT NULL DEFAULT '',
+    recipient_name text NOT NULL DEFAULT '',
+    reward_type text NOT NULL DEFAULT 'DAYS'
+        CHECK (reward_type IN ('DAYS', 'PLAN', 'POINTS', 'OTHER')),
+    reward_value text NOT NULL DEFAULT '',
+    reward_reason text NOT NULL DEFAULT '',
+    reward_details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    message text NOT NULL DEFAULT '',
+    source_app text NOT NULL DEFAULT 'SMART_WORKER_ACCOUNT'
+        CHECK (source_app = 'SMART_WORKER_ACCOUNT'),
+    is_authorized boolean NOT NULL DEFAULT false,
     status text NOT NULL DEFAULT 'PENDING'
-        CHECK (status IN ('PENDING', 'SENT', 'FAILED', 'RETRY')),
-    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    last_error text NOT NULL DEFAULT '',
+        CHECK (status IN ('PENDING', 'PROCESSING', 'SENDING', 'SENT', 'FAILED', 'RETRY', 'REJECTED', 'CANCELLED')),
+    retry_count integer NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    max_retries integer NOT NULL DEFAULT 3 CHECK (max_retries >= 0 AND max_retries <= 20),
+    next_retry_at timestamptz NULL,
+    error_message text NOT NULL DEFAULT '',
     external_message_id text NOT NULL DEFAULT '',
-    requested_by uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL,
+    gateway_id text NOT NULL DEFAULT '',
+    sim_info text NOT NULL DEFAULT '',
+    sent_at timestamptz NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    sent_at timestamptz NULL,
+    -- أعمدة الربط للتدقيق والربط مع نظام الدعوات في حساب العامل الذكي
+    referral_id uuid NULL REFERENCES public.referrals(id) ON DELETE RESTRICT,
+    beneficiary_profile_id uuid NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
+    requested_by uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL,
+    CONSTRAINT reward_sms_unique_request_id UNIQUE (request_id),
     CONSTRAINT reward_sms_unique_referral UNIQUE (referral_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_reward_sms_status_created
-    ON public.reward_sms_requests (status, created_at ASC);
+-- ترقية آمنة شاملة في حال كان الجدول موجوداً مسبقاً بمخطط مختلف أو قديم
+ALTER TABLE public.reward_sms_requests
+    ADD COLUMN IF NOT EXISTS request_id text,
+    ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS recipient_name text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reward_type text NOT NULL DEFAULT 'DAYS',
+    ADD COLUMN IF NOT EXISTS reward_value text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reward_reason text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reward_details jsonb NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS message text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS source_app text NOT NULL DEFAULT 'SMART_WORKER_ACCOUNT',
+    ADD COLUMN IF NOT EXISTS is_authorized boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'PENDING',
+    ADD COLUMN IF NOT EXISTS retry_count integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS max_retries integer NOT NULL DEFAULT 3,
+    ADD COLUMN IF NOT EXISTS next_retry_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS error_message text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS external_message_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS gateway_id text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS sim_info text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS sent_at timestamptz NULL,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS referral_id uuid NULL REFERENCES public.referrals(id) ON DELETE RESTRICT,
+    ADD COLUMN IF NOT EXISTS beneficiary_profile_id uuid NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
+    ADD COLUMN IF NOT EXISTS requested_by uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL;
+
+-- تثبيت القيمة الافتراضية الآمنة لـ is_authorized = false دائماً حتى لو كان الجدول قديماً
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN is_authorized SET DEFAULT false;
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN source_app SET DEFAULT 'SMART_WORKER_ACCOUNT';
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN retry_count SET DEFAULT 0;
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN max_retries SET DEFAULT 3;
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN reward_details SET DEFAULT '{}'::jsonb;
+
+-- ترحيل آمن للبيانات من الأعمدة القديمة (إن وجدت) دون حذف أي عمود أو صف
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'reward_sms_requests' AND column_name = 'recipient_phone'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE public.reward_sms_requests
+            SET phone = COALESCE(NULLIF(trim(phone), ''), trim(COALESCE(recipient_phone, '')))
+            WHERE COALESCE(trim(phone), '') = ''
+              AND COALESCE(trim(recipient_phone), '') <> ''
+        $sql$;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'reward_sms_requests' AND column_name = 'message_body'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE public.reward_sms_requests
+            SET message = COALESCE(NULLIF(trim(message), ''), trim(COALESCE(message_body, '')))
+            WHERE COALESCE(trim(message), '') = ''
+              AND COALESCE(trim(message_body), '') <> ''
+        $sql$;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'reward_sms_requests' AND column_name = 'reward_summary'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE public.reward_sms_requests
+            SET reward_value = COALESCE(NULLIF(trim(reward_value), ''), trim(COALESCE(reward_summary, '')))
+            WHERE COALESCE(trim(reward_value), '') = ''
+              AND COALESCE(trim(reward_summary), '') <> ''
+        $sql$;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'reward_sms_requests' AND column_name = 'attempts'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE public.reward_sms_requests
+            SET retry_count = GREATEST(COALESCE(retry_count, 0), COALESCE(attempts, 0))
+            WHERE COALESCE(attempts, 0) > COALESCE(retry_count, 0)
+        $sql$;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'reward_sms_requests' AND column_name = 'last_error'
+    ) THEN
+        EXECUTE $sql$
+            UPDATE public.reward_sms_requests
+            SET error_message = COALESCE(NULLIF(trim(error_message), ''), trim(COALESCE(last_error, '')))
+            WHERE COALESCE(trim(error_message), '') = ''
+              AND COALESCE(trim(last_error), '') <> ''
+        $sql$;
+    END IF;
+END;
+$$;
+
+-- تعبئة request_id تلقائياً لأي صف قديم لا يمتلك معرف طلب، وتوحيد اسم المستفيد من profiles إن وجد
+UPDATE public.reward_sms_requests s
+SET request_id = 'reward-ref-' || COALESCE(s.referral_id::text, s.id::text)
+WHERE COALESCE(trim(s.request_id), '') = '';
+
+UPDATE public.reward_sms_requests s
+SET recipient_name = COALESCE(NULLIF(trim(p.display_name), ''), s.recipient_name)
+FROM public.profiles p
+WHERE s.beneficiary_profile_id = p.id
+  AND COALESCE(trim(s.recipient_name), '') = '';
+
+-- توحيد قيم status و source_app المعيبة فقط إن وجدت في بيانات سابقة (دون حذف أي صف)
+UPDATE public.reward_sms_requests
+SET status = upper(trim(status))
+WHERE status <> upper(trim(status));
+
+UPDATE public.reward_sms_requests
+SET source_app = 'SMART_WORKER_ACCOUNT'
+WHERE COALESCE(trim(source_app), '') = '';
+
+-- فرض قيود التكامل والتفرد بعد الترحيل الآمن
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'reward_sms_unique_request_id'
+          AND conrelid = 'public.reward_sms_requests'::regclass
+    ) THEN
+        ALTER TABLE public.reward_sms_requests
+            ADD CONSTRAINT reward_sms_unique_request_id UNIQUE (request_id);
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'reward_sms_unique_referral'
+          AND conrelid = 'public.reward_sms_requests'::regclass
+    ) THEN
+        ALTER TABLE public.reward_sms_requests
+            ADD CONSTRAINT reward_sms_unique_referral UNIQUE (referral_id);
+    END IF;
+END;
+$$;
+
+ALTER TABLE public.reward_sms_requests
+    ALTER COLUMN request_id SET NOT NULL;
+
+ALTER TABLE public.reward_sms_requests DROP CONSTRAINT IF EXISTS reward_sms_requests_status_check;
+ALTER TABLE public.reward_sms_requests
+    ADD CONSTRAINT reward_sms_requests_status_check
+    CHECK (status IN ('PENDING', 'PROCESSING', 'SENDING', 'SENT', 'FAILED', 'RETRY', 'REJECTED', 'CANCELLED'));
+
+ALTER TABLE public.reward_sms_requests DROP CONSTRAINT IF EXISTS reward_sms_requests_reward_type_check;
+ALTER TABLE public.reward_sms_requests
+    ADD CONSTRAINT reward_sms_requests_reward_type_check
+    CHECK (reward_type IN ('DAYS', 'PLAN', 'POINTS', 'OTHER'));
+
+ALTER TABLE public.reward_sms_requests DROP CONSTRAINT IF EXISTS reward_sms_requests_source_app_check;
+ALTER TABLE public.reward_sms_requests
+    ADD CONSTRAINT reward_sms_requests_source_app_check
+    CHECK (source_app = 'SMART_WORKER_ACCOUNT');
+
+ALTER TABLE public.reward_sms_requests DROP CONSTRAINT IF EXISTS reward_sms_requests_retry_count_check;
+ALTER TABLE public.reward_sms_requests
+    ADD CONSTRAINT reward_sms_requests_retry_count_check CHECK (retry_count >= 0);
+
+ALTER TABLE public.reward_sms_requests DROP CONSTRAINT IF EXISTS reward_sms_requests_max_retries_check;
+ALTER TABLE public.reward_sms_requests
+    ADD CONSTRAINT reward_sms_requests_max_retries_check CHECK (max_retries >= 0 AND max_retries <= 20);
+
+CREATE INDEX IF NOT EXISTS idx_reward_sms_gateway_queue
+    ON public.reward_sms_requests (source_app, is_authorized, status, next_retry_at, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_reward_sms_beneficiary
     ON public.reward_sms_requests (beneficiary_profile_id, created_at DESC);
+
+-- حارس إضافي على مستوى قاعدة البيانات: يمنع أي عملية إدراج غير موثوقة من تفعيل is_authorized = true
+-- أو استخدام source_app غير معتمد
+CREATE OR REPLACE FUNCTION public.enforce_reward_sms_security()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NEW.source_app IS DISTINCT FROM 'SMART_WORKER_ACCOUNT' THEN
+        RAISE EXCEPTION 'Unauthorized source_app for reward_sms_requests: %', NEW.source_app;
+    END IF;
+
+    IF TG_OP = 'INSERT' AND NEW.is_authorized = true THEN
+        IF current_setting('app.trusted_reward_sms_rpc', true) IS DISTINCT FROM 'on' THEN
+            RAISE EXCEPTION 'Direct creation of authorized reward SMS requests is forbidden';
+        END IF;
+    END IF;
+
+    IF TG_OP = 'UPDATE' AND NEW.is_authorized IS DISTINCT FROM OLD.is_authorized THEN
+        IF current_setting('app.trusted_reward_sms_rpc', true) IS DISTINCT FROM 'on' THEN
+            RAISE EXCEPTION 'Direct modification of is_authorized is forbidden';
+        END IF;
+    END IF;
+
+    IF TG_OP = 'UPDATE' AND NEW.request_id IS DISTINCT FROM OLD.request_id THEN
+        RAISE EXCEPTION 'request_id is immutable and cannot be changed';
+    END IF;
+
+    NEW.updated_at := now();
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.enforce_reward_sms_security() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_reward_sms_security ON public.reward_sms_requests;
+CREATE TRIGGER trg_reward_sms_security
+    BEFORE INSERT OR UPDATE ON public.reward_sms_requests
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_reward_sms_security();
 
 ALTER TABLE public.reward_sms_requests ENABLE ROW LEVEL SECURITY;
 
@@ -173,7 +411,7 @@ DROP POLICY IF EXISTS reward_sms_admin_select ON public.reward_sms_requests;
 CREATE POLICY reward_sms_admin_select ON public.reward_sms_requests
     FOR SELECT
     TO authenticated
-    USING (public.is_admin_uid());
+    USING (public.is_admin_uid() AND source_app = 'SMART_WORKER_ACCOUNT');
 
 DROP POLICY IF EXISTS reward_sms_deny_direct_insert ON public.reward_sms_requests;
 CREATE POLICY reward_sms_deny_direct_insert ON public.reward_sms_requests
@@ -184,6 +422,21 @@ CREATE POLICY reward_sms_deny_direct_update ON public.reward_sms_requests
 DROP POLICY IF EXISTS reward_sms_deny_direct_delete ON public.reward_sms_requests;
 CREATE POLICY reward_sms_deny_direct_delete ON public.reward_sms_requests
     FOR DELETE TO authenticated USING (false);
+
+-- صلاحيات الجدول:
+--   - PUBLIC و anon: لا صلاحيات إطلاقاً
+--   - authenticated: قراءة فقط (مقيدة بـ RLS للمدير فقط ومصدر SMART_WORKER_ACCOUNT)
+--   - service_role (بوابة Smart SMS Gateway على الخادم فقط): قراءة وتحديث حالة الطلبات المصرح بها
+REVOKE ALL ON TABLE public.reward_sms_requests FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.reward_sms_requests TO authenticated;
+GRANT SELECT, UPDATE ON TABLE public.reward_sms_requests TO service_role;
+
+-- ملاحظة مرجعية لبوابة Smart SMS Gateway (يجب أن تتحقق البوابة دائماً من):
+--   WHERE source_app = 'SMART_WORKER_ACCOUNT'
+--     AND is_authorized = true
+--     AND status IN ('PENDING', 'RETRY')
+--     AND (next_retry_at IS NULL OR next_retry_at <= now())
+--     AND retry_count < max_retries
 
 -- ============================================================================
 -- [هـ] ترحيل آمن وغير هدّام للدعوات الموجودة داخل profiles.display_name ([ref:SW-XXXXXX])
@@ -230,7 +483,7 @@ WHERE cm.referrer_id <> pi.invited_id
 ON CONFLICT (invited_profile_id) DO NOTHING;
 
 -- ============================================================================
--- [و] دالة منح المكافأة اليدوية من المدير (آمنة، ذرية، تمنع التكرار وتجهز طلب SMS)
+-- [و] دالة منح المكافأة اليدوية من المدير (آمنة، ذرية، تمنع التكرار وتنشئ طلب SMS مصرحاً)
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.grant_referral_reward(
     p_invited_profile_id uuid,
@@ -246,13 +499,12 @@ CREATE OR REPLACE FUNCTION public.grant_referral_reward(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_admin_uid uuid := public.require_admin_uid();
     v_ref public.referrals%ROWTYPE;
     v_invited_profile public.profiles%ROWTYPE;
-    v_referrer_profile public.profiles%ROWTYPE;
     v_beneficiary public.profiles%ROWTYPE;
     v_plan public.subscription_plans%ROWTYPE;
     v_type text := upper(trim(COALESCE(p_reward_type, 'DAYS')));
@@ -267,10 +519,13 @@ DECLARE
     v_summary text := '';
     v_sms_body text := '';
     v_sms_id uuid := NULL;
+    v_sms_request_id text := '';
     v_sms_status text := '';
     v_clean_ref_code text := '';
     v_resolved_referrer_id uuid := NULL;
     v_beneficiary_phone text := '';
+    v_beneficiary_name text := '';
+    v_reward_details jsonb := '{}'::jsonb;
 BEGIN
     IF v_type NOT IN ('DAYS', 'PLAN', 'POINTS', 'OTHER') THEN
         RAISE EXCEPTION 'Invalid reward type: %', v_type;
@@ -376,7 +631,12 @@ BEGIN
         IF v_plan.id IS NULL THEN
             RAISE EXCEPTION 'Subscription plan not found: %', p_reward_plan_id;
         END IF;
-        v_days := CASE WHEN v_days > 0 THEN v_days ELSE GREATEST(1, COALESCE(v_plan.duration_days, 30)) END;
+        IF v_days <= 0 THEN
+            IF COALESCE(v_plan.duration_days, 0) <= 0 THEN
+                RAISE EXCEPTION 'Plan duration_days is missing; specify explicit positive reward days';
+            END IF;
+            v_days := v_plan.duration_days;
+        END IF;
         v_plan_name := COALESCE(NULLIF(trim(v_plan.name), ''), v_plan.code);
         v_new_until := GREATEST(now(), COALESCE(v_beneficiary.access_until, now())) + make_interval(days => v_days);
         UPDATE public.profiles
@@ -428,9 +688,30 @@ BEGIN
         updated_at = now()
     WHERE id = v_ref.id;
 
-    -- تسجيل طلب رسالة SMS (دون أي إرسال مباشر داخل التطبيق)
+    -- تسجيل طلب رسالة SMS مصرح به ذرياً داخل نفس المعاملة وبعد نجاح تطبيق المكافأة فقط
     v_beneficiary_phone := trim(COALESCE(v_beneficiary.phone, ''));
+    v_beneficiary_name := trim(regexp_replace(COALESCE(v_beneficiary.display_name, ''), '\s*\[ref:[A-Za-z0-9_-]{3,24}\]', '', 'g'));
+    v_reward_details := jsonb_build_object(
+        'referral_id', v_ref.id,
+        'invite_code', v_ref.invite_code,
+        'invited_profile_id', v_ref.invited_profile_id,
+        'referrer_profile_id', v_ref.referrer_profile_id,
+        'beneficiary_profile_id', v_beneficiary.id,
+        'reward_target', v_target,
+        'reward_type', v_type,
+        'reward_value', v_value,
+        'reward_days', v_days,
+        'reward_plan_id', p_reward_plan_id,
+        'reward_plan_name', v_plan_name,
+        'points_granted', v_points,
+        'reward_summary', v_summary,
+        'access_until', v_new_until,
+        'points_balance', v_new_points,
+        'granted_by', v_admin_uid
+    );
+
     IF COALESCE(p_queue_sms, true) AND v_beneficiary_phone <> '' THEN
+        v_sms_request_id := 'reward-ref-' || v_ref.id::text;
         v_sms_body := 'مبروك! تم منحك مكافأة في تطبيق حساب العامل الذكي: ' || v_summary ||
             '. السبب: ' || v_reason ||
             CASE WHEN v_new_until IS NOT NULL AND v_type IN ('DAYS', 'PLAN')
@@ -438,23 +719,51 @@ BEGIN
                 ELSE ''
             END || '.';
 
+        PERFORM set_config('app.trusted_reward_sms_rpc', 'on', true);
+
         INSERT INTO public.reward_sms_requests (
+            request_id,
+            phone,
+            recipient_name,
+            reward_type,
+            reward_value,
+            reward_reason,
+            reward_details,
+            message,
+            source_app,
+            is_authorized,
+            status,
+            retry_count,
+            max_retries,
+            next_retry_at,
+            error_message,
+            external_message_id,
+            gateway_id,
+            sim_info,
             referral_id,
             beneficiary_profile_id,
-            recipient_phone,
-            message_body,
-            reward_summary,
-            status,
-            attempts,
             requested_by
         ) VALUES (
-            v_ref.id,
-            v_beneficiary.id,
+            v_sms_request_id,
             v_beneficiary_phone,
+            v_beneficiary_name,
+            v_type,
+            v_value,
+            v_reason,
+            v_reward_details,
             v_sms_body,
-            v_summary,
+            'SMART_WORKER_ACCOUNT',
+            true,
             'PENDING',
             0,
+            3,
+            now(),
+            '',
+            '',
+            '',
+            '',
+            v_ref.id,
+            v_beneficiary.id,
             v_admin_uid
         )
         ON CONFLICT (referral_id) DO NOTHING
@@ -478,22 +787,9 @@ BEGIN
             'points_balance', COALESCE(v_beneficiary.points_balance, 0),
             'referral_status', v_ref.status
         ),
-        jsonb_build_object(
-            'referral_id', v_ref.id,
-            'invited_profile_id', v_ref.invited_profile_id,
-            'referrer_profile_id', v_ref.referrer_profile_id,
-            'beneficiary_profile_id', v_beneficiary.id,
-            'reward_target', v_target,
-            'reward_type', v_type,
-            'reward_value', v_value,
-            'reward_days', v_days,
-            'reward_plan_id', p_reward_plan_id,
-            'reward_plan_name', v_plan_name,
-            'points_granted', v_points,
-            'invite_code', v_ref.invite_code,
-            'access_until', v_new_until,
-            'points_balance', v_new_points,
-            'sms_request_id', v_sms_id,
+        v_reward_details || jsonb_build_object(
+            'sms_request_uuid', v_sms_id,
+            'sms_request_id', NULLIF(v_sms_request_id, ''),
             'sms_status', NULLIF(v_sms_status, '')
         ),
         v_reason
@@ -511,16 +807,19 @@ BEGIN
         'points_granted', v_points,
         'access_until', v_new_until,
         'points_balance', v_new_points,
-        'sms_request_id', v_sms_id,
+        'sms_request_uuid', v_sms_id,
+        'sms_request_id', NULLIF(v_sms_request_id, ''),
         'sms_status', NULLIF(v_sms_status, '')
     );
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) FROM anon;
 GRANT EXECUTE ON FUNCTION public.grant_referral_reward(uuid, text, text, integer, uuid, integer, text, text, boolean) TO authenticated;
 
 -- ============================================================================
--- [ز] دالة إعادة إرسال طلب SMS فقط (لا تمنح المكافأة مرة ثانية مطلقاً!)
+-- [ز] دالة إعادة إرسال طلب SMS الفاشل فقط (تحافظ على request_id ولا تعيد منح المكافأة!)
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.admin_retry_reward_sms(
     p_sms_request_id uuid,
@@ -529,11 +828,12 @@ CREATE OR REPLACE FUNCTION public.admin_retry_reward_sms(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_admin_uid uuid := public.require_admin_uid();
     v_sms public.reward_sms_requests%ROWTYPE;
+    v_reason text := COALESCE(NULLIF(trim(p_reason), ''), 'إعادة محاولة إرسال رسالة المكافأة');
 BEGIN
     SELECT * INTO v_sms
     FROM public.reward_sms_requests
@@ -544,18 +844,85 @@ BEGIN
         RAISE EXCEPTION 'SMS request not found: %', p_sms_request_id;
     END IF;
 
+    -- التحقق من التفويض ومصدر التطبيق المعتمد
+    IF v_sms.is_authorized IS DISTINCT FROM true OR v_sms.source_app IS DISTINCT FROM 'SMART_WORKER_ACCOUNT' THEN
+        RAISE EXCEPTION 'Unauthorized reward SMS request cannot be retried';
+    END IF;
+
+    -- السماح بإعادة المحاولة للطلبات الفاشلة فقط ومنع المساس بطلبات PROCESSING أو SENDING أو SENT
+    IF v_sms.status IN ('PROCESSING', 'SENDING') THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'message', 'لا يمكن إعادة ضبط طلب قيد المعالجة أو الإرسال حالياً.',
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
+            'status', v_sms.status
+        );
+    END IF;
+
     IF v_sms.status = 'SENT' THEN
         RETURN jsonb_build_object(
             'success', false,
             'message', 'تم إرسال هذه الرسالة بالفعل.',
-            'sms_request_id', v_sms.id,
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
             'status', v_sms.status
+        );
+    END IF;
+
+    IF v_sms.status <> 'FAILED' THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'message', 'يُسمح بإعادة المحاولة للطلبات الفاشلة فقط.',
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
+            'status', v_sms.status
+        );
+    END IF;
+
+    IF COALESCE(v_sms.max_retries, 0) > 0 AND COALESCE(v_sms.retry_count, 0) >= v_sms.max_retries THEN
+        INSERT INTO public.admin_actions (
+            admin_user_id,
+            user_id,
+            action_type,
+            old_value,
+            new_value,
+            reason
+        ) VALUES (
+            v_admin_uid,
+            v_sms.beneficiary_profile_id,
+            'RETRY_REWARD_SMS',
+            jsonb_build_object(
+                'sms_request_uuid', v_sms.id,
+                'request_id', v_sms.request_id,
+                'old_status', v_sms.status,
+                'retry_count', v_sms.retry_count,
+                'max_retries', v_sms.max_retries
+            ),
+            jsonb_build_object(
+                'sms_request_uuid', v_sms.id,
+                'request_id', v_sms.request_id,
+                'new_status', v_sms.status,
+                'rejected', true,
+                'rejection_reason', 'max_retries_exceeded'
+            ),
+            v_reason
+        );
+        RETURN jsonb_build_object(
+            'success', false,
+            'message', 'تم تجاوز الحد الأقصى لمحاولات الإرسال لهذا الطلب.',
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
+            'status', v_sms.status,
+            'retry_count', v_sms.retry_count,
+            'max_retries', v_sms.max_retries
         );
     END IF;
 
     UPDATE public.reward_sms_requests
     SET status = 'RETRY',
-        last_error = '',
+        next_retry_at = now(),
+        error_message = '',
         updated_at = now()
     WHERE id = v_sms.id;
 
@@ -570,24 +937,43 @@ BEGIN
         v_admin_uid,
         v_sms.beneficiary_profile_id,
         'RETRY_REWARD_SMS',
-        jsonb_build_object('sms_request_id', v_sms.id, 'old_status', v_sms.status),
-        jsonb_build_object('sms_request_id', v_sms.id, 'new_status', 'RETRY', 'referral_id', v_sms.referral_id),
-        COALESCE(NULLIF(trim(p_reason), ''), 'إعادة محاولة إرسال رسالة المكافأة')
+        jsonb_build_object(
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
+            'old_status', v_sms.status,
+            'old_error_message', v_sms.error_message,
+            'retry_count', v_sms.retry_count,
+            'max_retries', v_sms.max_retries
+        ),
+        jsonb_build_object(
+            'sms_request_uuid', v_sms.id,
+            'request_id', v_sms.request_id,
+            'new_status', 'RETRY',
+            'referral_id', v_sms.referral_id,
+            'retry_count', v_sms.retry_count,
+            'max_retries', v_sms.max_retries
+        ),
+        v_reason
     );
 
     RETURN jsonb_build_object(
         'success', true,
-        'sms_request_id', v_sms.id,
-        'status', 'RETRY'
+        'sms_request_uuid', v_sms.id,
+        'request_id', v_sms.request_id,
+        'status', 'RETRY',
+        'retry_count', v_sms.retry_count,
+        'max_retries', v_sms.max_retries
     );
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.admin_retry_reward_sms(uuid, text) FROM anon;
 GRANT EXECUTE ON FUNCTION public.admin_retry_reward_sms(uuid, text) TO authenticated;
 
 -- ============================================================================
 -- [ح] تحديث admin_get_dashboard_snapshot لإضافة تفاصيل المكافآت وطلبات SMS
---     والاشتراكات والنقاط لكل مستخدم (مع تنظيف البريد الوهمي).
+--     الموحّدة والاشتراكات والنقاط لكل مستخدم (مع تنظيف البريد الوهمي).
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.admin_get_dashboard_snapshot(
     p_payments_limit integer DEFAULT 50,
@@ -598,7 +984,7 @@ CREATE OR REPLACE FUNCTION public.admin_get_dashboard_snapshot(
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_admin_uid uuid := public.require_admin_uid();
@@ -702,10 +1088,18 @@ BEGIN
                     'rewarded_at', r.rewarded_at,
                     'created_at', r.created_at,
                     'sms_request_id', sms.id,
+                    'sms_request_key', COALESCE(sms.request_id, ''),
                     'sms_status', COALESCE(sms.status, ''),
-                    'sms_recipient_phone', COALESCE(sms.recipient_phone, ''),
-                    'sms_attempts', COALESCE(sms.attempts, 0),
-                    'sms_last_error', COALESCE(sms.last_error, ''),
+                    'sms_recipient_phone', COALESCE(sms.phone, ''),
+                    'sms_is_authorized', COALESCE(sms.is_authorized, false),
+                    'sms_source_app', COALESCE(sms.source_app, ''),
+                    'sms_retry_count', COALESCE(sms.retry_count, 0),
+                    'sms_max_retries', COALESCE(sms.max_retries, 3),
+                    'sms_next_retry_at', sms.next_retry_at,
+                    'sms_last_error', COALESCE(sms.error_message, ''),
+                    'sms_external_message_id', COALESCE(sms.external_message_id, ''),
+                    'sms_gateway_id', COALESCE(sms.gateway_id, ''),
+                    'sms_sim_info', COALESCE(sms.sim_info, ''),
                     'sms_sent_at', sms.sent_at
                 ) ORDER BY r.created_at DESC
             )
@@ -719,21 +1113,34 @@ BEGIN
             SELECT jsonb_agg(
                 jsonb_build_object(
                     'id', s.id,
-                    'referral_id', s.referral_id,
-                    'beneficiary_profile_id', s.beneficiary_profile_id,
-                    'recipient_phone', s.recipient_phone,
-                    'message_body', s.message_body,
-                    'reward_summary', s.reward_summary,
+                    'request_id', s.request_id,
+                    'phone', s.phone,
+                    'recipient_name', s.recipient_name,
+                    'reward_type', s.reward_type,
+                    'reward_value', s.reward_value,
+                    'reward_reason', s.reward_reason,
+                    'reward_details', s.reward_details,
+                    'message', s.message,
+                    'source_app', s.source_app,
+                    'is_authorized', s.is_authorized,
                     'status', s.status,
-                    'attempts', s.attempts,
-                    'last_error', s.last_error,
+                    'retry_count', s.retry_count,
+                    'max_retries', s.max_retries,
+                    'next_retry_at', s.next_retry_at,
+                    'error_message', s.error_message,
                     'external_message_id', s.external_message_id,
+                    'gateway_id', s.gateway_id,
+                    'sim_info', s.sim_info,
+                    'sent_at', s.sent_at,
                     'created_at', s.created_at,
                     'updated_at', s.updated_at,
-                    'sent_at', s.sent_at
+                    'referral_id', s.referral_id,
+                    'beneficiary_profile_id', s.beneficiary_profile_id,
+                    'requested_by', s.requested_by
                 ) ORDER BY s.created_at DESC
             )
             FROM public.reward_sms_requests s
+            WHERE s.source_app = 'SMART_WORKER_ACCOUNT'
         ), '[]'::jsonb),
         'payments', COALESCE((
             SELECT jsonb_agg(sub.item ORDER BY sub.created_at DESC)
@@ -949,3 +1356,7 @@ BEGIN
     );
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM anon;
+GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) TO authenticated;

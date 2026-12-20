@@ -406,6 +406,13 @@ internal fun AdminReferralsTab(
                         }
 
                         if (ref.smsStatus.isNotBlank()) {
+                            val canRetry = InviteReferralHelper.canRetrySms(
+                                status = ref.smsStatus,
+                                isAuthorized = ref.smsIsAuthorized,
+                                sourceApp = ref.smsSourceApp,
+                                retryCount = ref.smsAttempts,
+                                maxRetries = ref.smsMaxRetries
+                            )
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -413,11 +420,30 @@ internal fun AdminReferralsTab(
                                 AdminSmsStatusBadge(
                                     smsStatus = ref.smsStatus,
                                     attempts = ref.smsAttempts,
+                                    maxRetries = ref.smsMaxRetries,
                                     modifier = Modifier.testTag("admin_referral_sms_badge_${ref.invitedProfileId}")
                                 )
+                                if (ref.smsRequestKey.isNotBlank()) {
+                                    Text(
+                                        text = "معرّف الطلب: ${ref.smsRequestKey}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
                                 if (ref.smsRecipientPhone.isNotBlank()) {
                                     Text(
                                         text = "هاتف الإشعار: ${ref.smsRecipientPhone}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                if (ref.smsGatewayId.isNotBlank() || ref.smsSimInfo.isNotBlank()) {
+                                    val gwText = listOfNotNull(
+                                        ref.smsGatewayId.takeIf { it.isNotBlank() }?.let { "البوابة: $it" },
+                                        ref.smsSimInfo.takeIf { it.isNotBlank() }?.let { "الشريحة: $it" }
+                                    ).joinToString(" • ")
+                                    Text(
+                                        text = gwText,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textMuted
                                     )
@@ -429,7 +455,21 @@ internal fun AdminReferralsTab(
                                         color = CrimsonRed
                                     )
                                 }
-                                if (ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED && ref.smsRequestId.isNotBlank()) {
+                                if (!ref.smsIsAuthorized && ref.smsStatus != InviteReferralHelper.SmsRequestStatus.SENT) {
+                                    Text(
+                                        text = "طلب غير مصرح به للإرسال — لا يمكن إعادة المحاولة.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CrimsonRed,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("admin_sms_unauthorized_note_${ref.invitedProfileId}")
+                                    )
+                                } else if (ref.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED && ref.smsMaxRetries > 0 && ref.smsAttempts >= ref.smsMaxRetries) {
+                                    Text(
+                                        text = "تم الوصول إلى الحد الأقصى لمحاولات الإرسال (${ref.smsAttempts}/${ref.smsMaxRetries}).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CrimsonRed
+                                    )
+                                } else if (canRetry && ref.smsRequestId.isNotBlank()) {
                                     OutlinedButton(
                                         onClick = { onRetryRewardSms(ref.smsRequestId, "إعادة محاولة إرسال رسالة المكافأة") },
                                         enabled = !isBusy && isOnline,
