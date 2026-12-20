@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CardGiftcard
@@ -22,8 +23,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LockPerson
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -40,7 +41,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.backup.CloudBackupStatus
@@ -118,16 +122,31 @@ fun AccountSyncDialog(
     val primaryEmail = remember(account?.email) {
         InviteReferralHelper.sanitizeRealEmail(account?.email)
     }
-    val linkedPhone = remember(account?.phone) {
+    val rawPhoneValue = remember(account?.phone) {
         account?.phone.orEmpty().trim()
+    }
+    val isPhoneActuallyEmail = rawPhoneValue.contains("@")
+    val linkedPhone = remember(rawPhoneValue, isPhoneActuallyEmail) {
+        if (isPhoneActuallyEmail) "" else rawPhoneValue
+    }
+    val secondaryEmail = remember(rawPhoneValue, isPhoneActuallyEmail, primaryEmail) {
+        if (isPhoneActuallyEmail && !rawPhoneValue.equals(primaryEmail, ignoreCase = true)) {
+            rawPhoneValue
+        } else {
+            ""
+        }
     }
     val referredByCode = remember(account?.displayName) {
         InviteReferralHelper.extractReferredByCode(account?.displayName)
     }
 
-    var displayNameInput by remember(account?.displayName) {
-        mutableStateOf(InviteReferralHelper.cleanDisplayName(account?.displayName.orEmpty()))
+    val cleanedSavedDisplayName = remember(account?.displayName) {
+        InviteReferralHelper.cleanDisplayName(account?.displayName.orEmpty())
     }
+    var displayNameInput by remember(cleanedSavedDisplayName) {
+        mutableStateOf(cleanedSavedDisplayName)
+    }
+    val isDisplayNameChanged = displayNameInput.trim() != cleanedSavedDisplayName.trim()
     val preservedContact = remember(primaryEmail, linkedPhone, account?.contactInfo) {
         primaryEmail.ifBlank { linkedPhone.ifBlank { account?.contactInfo.orEmpty() } }
     }
@@ -219,11 +238,15 @@ fun AccountSyncDialog(
                     }
                     TextButton(
                         onClick = onDismiss,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("account_sync_close_button")
                     ) {
                         Text("إغلاق", color = colors.textSub, fontWeight = FontWeight.SemiBold)
                     }
                 }
+
+                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
                 // SECTION 1: Subscription & Account Status Summary
                 Surface(
@@ -295,11 +318,23 @@ fun AccountSyncDialog(
                                 )
                             }
 
-                            Text(
-                                text = "تاريخ بدء التجربة: ${dayFmt.format(Date(account.trialStartedAt))}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSub
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "تاريخ بدء التجربة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSub
+                                )
+                                Text(
+                                    text = dayFmt.format(Date(account.trialStartedAt)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text
+                                )
+                            }
                         }
                     }
                 }
@@ -338,27 +373,74 @@ fun AccountSyncDialog(
                                 }
                             }
 
+                            if (secondaryEmail.isNotBlank()) {
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        Icons.Default.AlternateEmail,
+                                        contentDescription = "بريد إضافي مرتبط",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "بريد إضافي مرتبط",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        Text(
+                                            text = secondaryEmail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
                             HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
 
-                            if (linkedPhone.isNotBlank()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    Icons.Default.PhoneAndroid,
+                                    contentDescription = "رقم الهاتف المرتبط",
+                                    tint = if (linkedPhone.isNotBlank()) EmeraldGreen else colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
                                         text = "رقم الهاتف المرتبط",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textMuted
                                     )
-                                    PhoneWithCarrierBadge(
-                                        rawPhone = linkedPhone,
-                                        textStyle = MaterialTheme.typography.bodySmall,
-                                        textColor = colors.text
-                                    )
+                                    if (linkedPhone.isNotBlank()) {
+                                        PhoneWithCarrierBadge(
+                                            rawPhone = linkedPhone,
+                                            textStyle = MaterialTheme.typography.bodySmall,
+                                            textColor = colors.text
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textMuted
+                                        )
+                                    }
                                 }
-                            } else {
-                                Text(
-                                    text = "رقم الهاتف: غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textMuted
-                                )
                             }
 
                             if (account.isAuthenticatedUser) {
@@ -382,18 +464,34 @@ fun AccountSyncDialog(
                                 onValueChange = { displayNameInput = it },
                                 label = { Text("الاسم الظاهر في الحساب") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("cloud_profile_name_input")
                             )
-                            OutlinedButton(
-                                onClick = { onSaveProfile(displayNameInput.trim(), preservedContact) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("save_cloud_profile_button")
-                            ) {
-                                Text("حفظ الاسم الظاهر", fontWeight = FontWeight.SemiBold)
+                            if (isDisplayNameChanged) {
+                                Button(
+                                    onClick = { onSaveProfile(displayNameInput.trim(), preservedContact) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("save_cloud_profile_button")
+                                ) {
+                                    Text("حفظ الاسم الظاهر", fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSaveProfile(displayNameInput.trim(), preservedContact) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("save_cloud_profile_button")
+                                ) {
+                                    Text("حفظ الاسم الظاهر", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -605,16 +703,20 @@ fun AccountSyncDialog(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Default.Info, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
                                         Text(
                                             text = "ما الفرق بين المزامنة والنسخ الاحتياطي والاستعادة؟",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = EarnedBlue
+                                            color = EarnedBlue,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
                                         imageVector = if (showGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                                         contentDescription = if (showGuide) "إخفاء الشرح" else "إظهار الشرح",
@@ -721,58 +823,91 @@ fun AccountSyncDialog(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surface,
+                                border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.surface,
-                                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.5f))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
+                                        text = "رمز الدعوة الخاص بك",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+                                    Text(
                                         text = effectiveInviteCode,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 1.5.sp,
                                         color = colors.text,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        maxLines = 1
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(effectiveInviteCode))
-                                            inviteCopied = true
-                                        },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("copy_invite_code_button")
-                                    ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رمز الدعوة", modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(if (inviteCopied) "تم النسخ" else "نسخ", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Button(
-                                        onClick = {
-                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(
-                                                    Intent.EXTRA_TEXT,
-                                                    "حمّل تطبيق حساب العامل الذكي لإدارة حسابات العمال والمستحقات بسهولة، واستخدم كود الدعوة الخاص بي عند إنشاء حسابك السحابي: $effectiveInviteCode"
-                                                )
-                                            }
-                                            context.startActivity(Intent.createChooser(shareIntent, "مشاركة رمز الدعوة"))
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("share_invite_code_button")
-                                    ) {
-                                        Icon(Icons.Default.Share, contentDescription = "مشاركة رمز الدعوة", modifier = Modifier.size(16.dp), tint = Color.White)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("مشاركة", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                                    }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(effectiveInviteCode))
+                                        inviteCopied = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("copy_invite_code_button")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رمز الدعوة", modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (inviteCopied) "تم النسخ" else "نسخ الرمز",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                "حمّل تطبيق حساب العامل الذكي لإدارة حسابات العمال والمستحقات بسهولة، واستخدم كود الدعوة الخاص بي عند إنشاء حسابك السحابي: $effectiveInviteCode"
+                                            )
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة رمز الدعوة"))
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_invite_code_button")
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = "مشاركة رمز الدعوة", modifier = Modifier.size(16.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "مشاركة",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -786,6 +921,7 @@ fun AccountSyncDialog(
                 ) {
                     FilledTonalButton(
                         onClick = onOpenAuth,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -793,11 +929,17 @@ fun AccountSyncDialog(
                     ) {
                         Icon(Icons.Default.LockPerson, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول")
+                        Text(
+                            text = if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     FilledTonalButton(
                         onClick = onOpenPlans,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -805,7 +947,12 @@ fun AccountSyncDialog(
                     ) {
                         Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("الباقات والاشتراك")
+                        Text(
+                            text = "الباقات والاشتراك",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
@@ -813,6 +960,7 @@ fun AccountSyncDialog(
                     Button(
                         onClick = onOpenAdminDashboard,
                         colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -824,21 +972,19 @@ fun AccountSyncDialog(
                     }
                 }
 
-                // Device SIM Info Selector (uses real SubscriptionManager when permitted, falls back to الشريحة 1 / الشريحة 2)
-                SimSlotSelectorCard()
-
                 if (account?.isAuthenticatedUser == true) {
                     OutlinedButton(
                         onClick = { showSignOutConfirm = true },
                         border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("sign_out_cloud_button")
                     ) {
-                        Icon(Icons.Default.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed)
+                        Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -935,7 +1081,7 @@ fun AccountSyncDialog(
             titleContentColor = colors.text,
             textContentColor = colors.textSub,
             icon = {
-                Icon(Icons.Default.Logout, contentDescription = null, tint = CrimsonRed)
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonRed)
             },
             title = {
                 Text("تأكيد تسجيل الخروج", fontWeight = FontWeight.Bold)
@@ -1020,19 +1166,28 @@ private fun AccountInfoMiniTile(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Start
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Bold,
-                color = colors.text
+                color = colors.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Start
             )
         }
     }

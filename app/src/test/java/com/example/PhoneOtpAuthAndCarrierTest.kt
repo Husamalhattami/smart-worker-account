@@ -391,6 +391,10 @@ class PhoneOtpAuthAndCarrierTest {
         }
 
         assertNotNull("Must show clear error inside app when Google Sign-In fails", vm.cloudAuthError.value)
+        assertTrue(
+            "Error message must include a diagnostic GSI code, got: ${vm.cloudAuthError.value}",
+            vm.cloudAuthError.value!!.contains("GSI-")
+        )
         assertTrue("Must offer explicit browser fallback button to the user", vm.offerGoogleBrowserFallback.value)
         assertNull(vm.activeAuthMethod.value)
 

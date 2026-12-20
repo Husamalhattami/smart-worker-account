@@ -53,6 +53,18 @@ jobs:
           fi
           echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
 
+      - name: Verify GOOGLE_WEB_CLIENT_ID secret status (non-secret)
+        env:
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          if [ -z "${GOOGLE_WEB_CLIENT_ID:-}" ]; then
+            echo "::warning::GOOGLE_WEB_CLIENT_ID secret is empty. Native Google Sign-In will fall back to browser OAuth with GSI-CFG-MISSING."
+          elif [[ "${GOOGLE_WEB_CLIENT_ID}" == *.googleusercontent.com ]]; then
+            echo "GOOGLE_WEB_CLIENT_ID is configured (len=${#GOOGLE_WEB_CLIENT_ID}, valid suffix=.googleusercontent.com)."
+          else
+            echo "::warning::GOOGLE_WEB_CLIENT_ID is set (len=${#GOOGLE_WEB_CLIENT_ID}) but does not end with .googleusercontent.com."
+          fi
+
       - name: Run unit tests & build signed Release APK
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}

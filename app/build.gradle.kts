@@ -27,9 +27,13 @@ android {
       ?: "sb_publishable_K0hD3zHsZ44F0rbhBAksug__dUtXPCi"
     val envGoogleWebClientId = rootProject.file(".env").takeIf { it.exists() }?.readLines()
       ?.firstOrNull { it.trim().startsWith("GOOGLE_WEB_CLIENT_ID=") }
-      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")
-    val googleWebClientId = (System.getenv("GOOGLE_WEB_CLIENT_ID") ?: envGoogleWebClientId)
-      ?.takeIf { it.isNotBlank() && !it.contains("YOUR_GOOGLE") }
+      ?.substringAfter("=")?.trim()?.removeSurrounding("\"")?.removeSurrounding("'")
+    val sysGoogleWebClientId = System.getenv("GOOGLE_WEB_CLIENT_ID")
+      ?.trim()?.removeSurrounding("\"")?.removeSurrounding("'")
+    val googleWebClientId = (sysGoogleWebClientId?.takeIf { it.isNotBlank() } ?: envGoogleWebClientId)
+      ?.takeIf { it.isNotBlank() && !it.contains("YOUR_GOOGLE", ignoreCase = true) }
+      ?.replace("\\", "\\\\")
+      ?.replace("\"", "\\\"")
       ?: ""
     buildConfigField("String", "SUPABASE_URL", "\"https://uhltmyilhsjusssvughr.supabase.co\"")
     buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$supabasePublishableKey\"")

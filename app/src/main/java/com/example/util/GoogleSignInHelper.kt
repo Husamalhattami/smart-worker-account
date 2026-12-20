@@ -116,27 +116,26 @@ object GoogleSignInHelper {
         }
 
         val credentialContext = resolveCredentialContext(context)
-        if (!Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-            val gmsAvailability = GoogleApiAvailability.getInstance()
-            val gmsStatus = try {
-                gmsAvailability.isGooglePlayServicesAvailable(credentialContext)
-            } catch (_: Exception) {
-                ConnectionResult.SUCCESS
-            }
-            if (gmsStatus != ConnectionResult.SUCCESS && gmsStatus != ConnectionResult.SERVICE_UPDATING) {
-                val statusName = gmsAvailability.getErrorString(gmsStatus)
-                Log.w(TAG, "Play Services unavailable for CredentialManager: status=$gmsStatus ($statusName), pkg=${credentialContext.packageName}")
-                val code = "GSI-GMS-$gmsStatus"
-                return GoogleIdTokenResult.Error(
-                    message = AppErrorFormatter.withCode(
-                        "خدمات Google Play غير جاهزة على الجهاز ($statusName)؛ جاري التحويل للدخول الآمن عبر صفحة Google.",
-                        code
-                    ),
-                    suggestBrowserFallback = true,
-                    errorCode = code,
-                    isTechnicalFailure = true
-                )
-            }
+        val gmsAvailability = GoogleApiAvailability.getInstance()
+        val gmsStatus = try {
+            gmsAvailability.isGooglePlayServicesAvailable(credentialContext)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to query Google Play Services availability", e)
+            ConnectionResult.SUCCESS
+        }
+        if (gmsStatus != ConnectionResult.SUCCESS && gmsStatus != ConnectionResult.SERVICE_UPDATING) {
+            val statusName = gmsAvailability.getErrorString(gmsStatus)
+            Log.w(TAG, "Play Services unavailable for CredentialManager: status=$gmsStatus ($statusName), pkg=${credentialContext.packageName}")
+            val code = "GSI-GMS-$gmsStatus"
+            return GoogleIdTokenResult.Error(
+                message = AppErrorFormatter.withCode(
+                    "خدمات Google Play غير جاهزة على الجهاز ($statusName)؛ يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه.",
+                    code
+                ),
+                suggestBrowserFallback = true,
+                errorCode = code,
+                isTechnicalFailure = true
+            )
         }
 
         val credentialManager = CredentialManager.create(credentialContext)
@@ -341,6 +340,7 @@ object GoogleSignInHelper {
                 isTechnicalFailure = true
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Unexpected Google Sign-In failure", e)
             val code = AppErrorFormatter.exceptionCode("GSI-ERR", e)
             GoogleIdTokenResult.Error(

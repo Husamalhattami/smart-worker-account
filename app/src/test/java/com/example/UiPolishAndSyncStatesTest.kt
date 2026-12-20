@@ -69,10 +69,13 @@ class UiPolishAndSyncStatesTest {
     }
 
     @Test
-    fun accountSyncDialogShowsSuccessStateAndSimFallbackLabels() {
+    fun accountSyncDialogShowsSuccessStateAndHidesUnusedDefaultSimCard() {
+        val accountWithEmailInPhone = sampleAccount().copy(
+            phone = "secondary@example.com"
+        )
         composeRule.setContent {
             AccountSyncDialog(
-                account = sampleAccount(),
+                account = accountWithEmailInPhone,
                 pendingCount = 0,
                 isSyncing = false,
                 syncStatus = SyncUiStatus.Success(syncedCount = 4),
@@ -82,14 +85,15 @@ class UiPolishAndSyncStatesTest {
             )
         }
         composeRule.onNodeWithText("تمت المزامنة بنجاح (4 عملية)").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("sim_slot_selector_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("sim_slot_option_1").assertIsDisplayed()
-        composeRule.onNodeWithTag("sim_slot_option_2").assertIsDisplayed()
-
-        val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val slots = SimSubscriptionHelper.getAvailableSimSlots(ctx)
-        assertEquals("الشريحة 1", slots[0].displayLabel)
-        assertEquals("الشريحة 2", slots[1].displayLabel)
+        assertEquals(
+            "Default SIM selector card must be removed from AccountSyncDialog",
+            0,
+            composeRule.onAllNodesWithTag("sim_slot_selector_card").fetchSemanticsNodes().size
+        )
+        composeRule.onNodeWithText("بريد إضافي مرتبط").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("secondary@example.com").assertIsDisplayed()
+        composeRule.onNodeWithTag("copy_invite_code_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("share_invite_code_button").assertIsDisplayed()
     }
 
     @Test
