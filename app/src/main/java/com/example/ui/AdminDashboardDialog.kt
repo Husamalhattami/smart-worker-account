@@ -288,7 +288,7 @@ fun AdminDashboardDialog(
                                 onClick = onRefresh,
                                 enabled = !isLoading,
                                 modifier = Modifier
-                                    .size(if (isCompactHeight) 40.dp else 48.dp)
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                     .testTag("admin_refresh_button")
                             ) {
                                 if (isLoading) {
@@ -981,6 +981,7 @@ private fun AdminUsersTab(
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     var query by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("ALL") }
+    var pendingQuickAction by remember { mutableStateOf<Triple<AdminUserDto, String, String>?>(null) }
     val nowMs = remember { System.currentTimeMillis() }
 
     val usersByInviteCode = remember(users) {
@@ -1037,11 +1038,46 @@ private fun AdminUsersTab(
             onValueChange = { query = it },
             placeholder = { Text("ابحث بالاسم، الهاتف، البريد، المعرف أو كود الدعوة...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotBlank()) {
+                {
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.testTag("admin_users_search_clear")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+                    }
+                }
+            } else null,
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("admin_users_search")
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "عرض ${filtered.size} من ${users.size} مستخدم",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = LocalAppColors.current.textMuted,
+                modifier = Modifier.testTag("admin_users_result_count")
+            )
+            if (filterStatus != "ALL" || query.isNotBlank()) {
+                TextButton(
+                    onClick = {
+                        query = ""
+                        filterStatus = "ALL"
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("إعادة ضبط الفلتر", style = MaterialTheme.typography.labelSmall, color = EarnedBlue)
+                }
+            }
+        }
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(statusFilters) { (code, label) ->
@@ -1367,7 +1403,9 @@ private fun AdminUsersTab(
                                 } else {
                                     item {
                                         OutlinedButton(
-                                            onClick = { onQuickStatusChange(user, AccountStatus.SUSPENDED, "إيقاف مؤقت من الإدارة") },
+                                            onClick = {
+                                                pendingQuickAction = Triple(user, AccountStatus.SUSPENDED, "إيقاف مؤقت من الإدارة")
+                                            },
                                             enabled = !isBusy && isOnline,
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
@@ -1376,7 +1414,9 @@ private fun AdminUsersTab(
                                     }
                                     item {
                                         OutlinedButton(
-                                            onClick = { onQuickStatusChange(user, AccountStatus.BLOCKED, "حظر الحساب من الإدارة") },
+                                            onClick = {
+                                                pendingQuickAction = Triple(user, AccountStatus.BLOCKED, "حظر الحساب من الإدارة")
+                                            },
                                             enabled = !isBusy && isOnline,
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
@@ -1387,7 +1427,9 @@ private fun AdminUsersTab(
                                 if (user.accountStatus != AccountStatus.EXPIRED) {
                                     item {
                                         OutlinedButton(
-                                            onClick = { onQuickStatusChange(user, AccountStatus.EXPIRED, "إلغاء الترخيص من الإدارة") },
+                                            onClick = {
+                                                pendingQuickAction = Triple(user, AccountStatus.EXPIRED, "إلغاء الترخيص من الإدارة")
+                                            },
                                             enabled = !isBusy && isOnline,
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
@@ -1420,6 +1462,58 @@ private fun AdminUsersTab(
                 }
             }
         }
+    }
+
+    pendingQuickAction?.let { (targetUser, targetStatus, reason) ->
+        val colors = LocalAppColors.current
+        val displayName = InviteReferralHelper.cleanDisplayName(targetUser.displayName)
+            .ifBlank { targetUser.phone.ifBlank { targetUser.email.ifBlank { targetUser.id.take(8) } } }
+        val actionTitle = when (targetStatus) {
+            AccountStatus.SUSPENDED -> "تأكيد إيقاف الحساب"
+            AccountStatus.BLOCKED -> "تأكيد حظر الحساب"
+            AccountStatus.EXPIRED -> "تأكيد إلغاء الترخيص"
+            else -> "تأكيد تغيير حالة الحساب"
+        }
+        val actionBody = when (targetStatus) {
+            AccountStatus.SUSPENDED -> "هل تريد بالتأكيد إيقاف حساب «$displayName» مؤقتاً؟ لن يتمكن المستخدم من المزامنة أو التعديل حتى إعادة فتح الحساب."
+            AccountStatus.BLOCKED -> "هل تريد بالتأكيد حظر حساب «$displayName»؟ هذا إجراء حساس يمنع المستخدم من الوصول إلى الخدمات السحابية."
+            AccountStatus.EXPIRED -> "هل تريد بالتأكيد إلغاء ترخيص «$displayName» وجعل اشتراكه منتهياً الآن؟"
+            else -> "هل تريد تنفيذ هذا الإجراء على حساب «$displayName»؟"
+        }
+        val confirmAccent = if (targetStatus == AccountStatus.SUSPENDED) AmberOrange else CrimsonRed
+
+        AlertDialog(
+            onDismissRequest = { pendingQuickAction = null },
+            containerColor = colors.surface,
+            titleContentColor = colors.text,
+            textContentColor = colors.textSub,
+            icon = {
+                Icon(Icons.Default.Warning, contentDescription = null, tint = confirmAccent)
+            },
+            title = {
+                Text(actionTitle, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(actionBody)
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingQuickAction = null
+                        onQuickStatusChange(targetUser, targetStatus, reason)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = confirmAccent),
+                    modifier = Modifier.testTag("admin_confirm_quick_action_button")
+                ) {
+                    Text("نعم، تنفيذ الإجراء", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingQuickAction = null }) {
+                    Text("إلغاء", color = colors.textSub)
+                }
+            }
+        )
     }
 }
 

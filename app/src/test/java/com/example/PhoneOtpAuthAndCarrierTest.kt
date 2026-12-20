@@ -125,10 +125,11 @@ class PhoneOtpAuthAndCarrierTest {
         assertEquals(YemenTelecomCarrier.YOU, PhoneCountryAndCarrierHelper.detectYemenCarrier("731234567"))
         assertEquals(YemenTelecomCarrier.Y_TELECOM, PhoneCountryAndCarrierHelper.detectYemenCarrier("701234567"))
 
-        assertEquals(R.drawable.ic_carrier_yemen_mobile, YemenTelecomCarrier.YEMEN_MOBILE.logoResId)
-        assertEquals(R.drawable.ic_carrier_sabafon, YemenTelecomCarrier.SABAFON.logoResId)
-        assertEquals(R.drawable.ic_carrier_you, YemenTelecomCarrier.YOU.logoResId)
-        assertEquals(R.drawable.ic_carrier_y, YemenTelecomCarrier.Y_TELECOM.logoResId)
+        // Neutral icon design: fake brand logoResId drawables were removed while prefix detection remains accurate
+        assertEquals(listOf("77", "78"), YemenTelecomCarrier.YEMEN_MOBILE.prefixes)
+        assertEquals(listOf("71"), YemenTelecomCarrier.SABAFON.prefixes)
+        assertEquals(listOf("73"), YemenTelecomCarrier.YOU.prefixes)
+        assertEquals(listOf("70"), YemenTelecomCarrier.Y_TELECOM.prefixes)
 
         // 3. Sanitation & length validation
         assertEquals("778383570", PhoneCountryAndCarrierHelper.sanitizeYemeniLocalInput("+967 ٧٧٨-٣٨٣-٥٧٠"))
@@ -381,10 +382,7 @@ class PhoneOtpAuthAndCarrierTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = SalaryViewModel(app).also { createdViewModels.add(it) }
 
-        var fallbackInvoked = false
-        vm.signInWithGoogleNative(app) {
-            fallbackInvoked = true
-        }
+        vm.signInWithGoogleNative(app)
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -392,7 +390,6 @@ class PhoneOtpAuthAndCarrierTest {
             Thread.sleep(20)
         }
 
-        assertFalse("Play Services failure must NOT silently auto-launch external browser", fallbackInvoked)
         assertNotNull("Must show clear error inside app when Google Sign-In fails", vm.cloudAuthError.value)
         assertTrue("Must offer explicit browser fallback button to the user", vm.offerGoogleBrowserFallback.value)
         assertNull(vm.activeAuthMethod.value)
@@ -437,7 +434,7 @@ class PhoneOtpAuthAndCarrierTest {
         val doneDeadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < doneDeadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            if (!vm.cloudAuthBusy.value && vm.activeAuthMethod.value == null) break
+            if (vm.cloudAuthError.value == null && !vm.cloudAuthBusy.value && vm.activeAuthMethod.value == null) break
             Thread.sleep(20)
         }
         assertFalse(vm.cloudAuthBusy.value)

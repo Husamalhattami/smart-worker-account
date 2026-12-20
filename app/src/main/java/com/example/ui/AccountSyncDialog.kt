@@ -54,6 +54,7 @@ import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.util.InviteReferralHelper
 import com.example.viewmodel.PhoneLinkUiState
+import com.example.viewmodel.SyncUiStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +64,7 @@ fun AccountSyncDialog(
     account: LocalAccountEntity?,
     pendingCount: Int,
     isSyncing: Boolean,
+    syncStatus: SyncUiStatus = SyncUiStatus.Idle,
     onSyncNow: () -> Unit,
     onSaveProfile: (String, String) -> Unit,
     isRecovering: Boolean = false,
@@ -99,9 +101,17 @@ fun AccountSyncDialog(
     var showGuide by remember { mutableStateOf(false) }
     var showTechDetails by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
-    val effectiveStatus = SyncManager.evaluateEffectiveLocalAccess(context, account)
-    val remainingDays = SyncManager.remainingTrialOrAccessDays(context, account)
+    val effectiveStatus = remember(account?.accountStatus, account?.accessUntil, account?.graceDays, account?.trialStartedAt) {
+        SyncManager.evaluateEffectiveLocalAccess(context, account)
+    }
+    val remainingDays = remember(account?.accountStatus, account?.accessUntil, account?.graceDays, account?.trialStartedAt) {
+        SyncManager.remainingTrialOrAccessDays(context, account)
+    }
+    val maxWorkers = remember(account?.accountTier, account?.maxWorkers) {
+        account?.let { SyncManager.getMaxAllowedWorkers(it) } ?: 1
+    }
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
@@ -122,22 +132,25 @@ fun AccountSyncDialog(
         primaryEmail.ifBlank { linkedPhone.ifBlank { account?.contactInfo.orEmpty() } }
     }
 
-    val statusColor = when (effectiveStatus) {
-        AccountStatus.ACTIVE -> EmeraldGreen
-        AccountStatus.TRIAL -> EarnedBlue
-        AccountStatus.GRACE_PERIOD, AccountStatus.PENDING_PAYMENT -> AmberOrange
-        AccountStatus.EXPIRED, AccountStatus.SUSPENDED, AccountStatus.BLOCKED -> CrimsonRed
+    val statusColor = when {
+        account == null || (!account.isAuthenticatedUser && !account.accountLinked && effectiveStatus == AccountStatus.TRIAL) -> EarnedBlue
+        effectiveStatus == AccountStatus.ACTIVE -> EmeraldGreen
+        effectiveStatus == AccountStatus.TRIAL -> EarnedBlue
+        effectiveStatus == AccountStatus.GRACE_PERIOD || effectiveStatus == AccountStatus.PENDING_PAYMENT -> AmberOrange
+        effectiveStatus == AccountStatus.EXPIRED || effectiveStatus == AccountStatus.SUSPENDED || effectiveStatus == AccountStatus.BLOCKED -> CrimsonRed
         else -> EmeraldGreen
     }
 
-    val statusArabic = when (effectiveStatus) {
-        AccountStatus.ACTIVE -> "اشتراك مفعّل ($remainingDays يوم متبقي)"
-        AccountStatus.TRIAL -> "فترة مجانية ($remainingDays يوم متبقي)"
-        AccountStatus.GRACE_PERIOD -> "فترة سماح ($remainingDays يوم متبقي)"
-        AccountStatus.PENDING_PAYMENT -> "بانتظار مراجعة الدفع"
-        AccountStatus.EXPIRED -> "منتهي الصلاحية"
-        AccountStatus.SUSPENDED -> "موقوف مؤقتاً"
-        AccountStatus.BLOCKED -> "محظور"
+    val statusArabic = when {
+        account?.isAuthenticatedUser != true && account?.accountLinked != true && effectiveStatus == AccountStatus.TRIAL ->
+            "غير موثق / محلي فقط — فترة تجريبية ($remainingDays يوم متبقي)"
+        effectiveStatus == AccountStatus.ACTIVE -> "نشط — اشتراك مفعّل ($remainingDays يوم متبقي)"
+        effectiveStatus == AccountStatus.TRIAL -> "تجريبي — فترة مجانية ($remainingDays يوم متبقي)"
+        effectiveStatus == AccountStatus.GRACE_PERIOD -> "فترة سماح ($remainingDays يوم متبقي)"
+        effectiveStatus == AccountStatus.PENDING_PAYMENT -> "بانتظار مراجعة الدفع / التحقق"
+        effectiveStatus == AccountStatus.EXPIRED -> "منتهي الصلاحية"
+        effectiveStatus == AccountStatus.SUSPENDED -> "موقوف مؤقتاً"
+        effectiveStatus == AccountStatus.BLOCKED -> "محظور"
         else -> effectiveStatus
     }
 
@@ -244,7 +257,6 @@ fun AccountSyncDialog(
                         }
 
                         if (account != null) {
-                            val maxWorkers = SyncManager.getMaxAllowedWorkers(account)
                             val tierAr = if (account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
                                 "مؤسسة ($workersCount / $maxWorkers عمال)"
                             } else {
@@ -394,12 +406,38 @@ fun AccountSyncDialog(
                     accent = EmeraldGreen
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        // Sync Status
+                        // Sync Status (Explicit states: Syncing, Success, Failed, Pending)
+                        val syncBannerAccent = when {
+                            isSyncing || syncStatus is SyncUiStatus.Syncing -> EarnedBlue
+                            syncStatus is SyncUiStatus.Failed -> CrimsonRed
+                            pendingCount > 0 -> AmberOrange
+                            else -> EmeraldGreen
+                        }
+                        val syncBannerTitle = when {
+                            isSyncing || syncStatus is SyncUiStatus.Syncing -> "جارٍ المزامنة الآن..."
+                            syncStatus is SyncUiStatus.Failed -> "فشل المزامنة: ${syncStatus.reason}"
+                            syncStatus is SyncUiStatus.Success && pendingCount == 0 ->
+                                "تمت المزامنة بنجاح (${syncStatus.syncedCount} عملية)"
+                            pendingCount > 0 -> "توجد $pendingCount عملية محفوظة محلياً بانتظار الرفع"
+                            else -> "تمت المزامنة بنجاح — جميع عملياتك محدثة"
+                        }
+                        val syncBannerIcon = when {
+                            isSyncing || syncStatus is SyncUiStatus.Syncing -> Icons.Default.Sync
+                            syncStatus is SyncUiStatus.Failed || pendingCount > 0 -> Icons.Default.Warning
+                            else -> Icons.Default.CheckCircle
+                        }
+                        val effectiveLastSyncMs = when (syncStatus) {
+                            is SyncUiStatus.Success -> syncStatus.timestampMs
+                            else -> account?.lastSyncAt
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = colors.bg,
-                            border = BorderStroke(1.dp, if (pendingCount > 0) AmberOrange.copy(alpha = 0.5f) else EmeraldGreen.copy(alpha = 0.35f)),
-                            modifier = Modifier.fillMaxWidth()
+                            color = syncBannerAccent.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, syncBannerAccent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sync_status_banner")
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -409,25 +447,36 @@ fun AccountSyncDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = if (pendingCount > 0) Icons.Default.Warning else Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = if (pendingCount > 0) AmberOrange else EmeraldGreen,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    if (isSyncing || syncStatus is SyncUiStatus.Syncing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = EarnedBlue
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = syncBannerIcon,
+                                            contentDescription = null,
+                                            tint = syncBannerAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                     Text(
-                                        text = if (pendingCount > 0) {
-                                            "توجد $pendingCount عملية محفوظة محلياً بانتظار الرفع"
-                                        } else {
-                                            "جميع عملياتك متزامنة ومحدثة"
-                                        },
+                                        text = syncBannerTitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (pendingCount > 0) AmberOrange else EmeraldGreen
+                                        color = syncBannerAccent
+                                    )
+                                }
+                                if (syncStatus is SyncUiStatus.Failed && pendingCount > 0) {
+                                    Text(
+                                        text = "تبقى $pendingCount عملية محفوظة محلياً ولن تُفقد.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSub
                                     )
                                 }
                                 Text(
-                                    text = "آخر مزامنة: ${account?.lastSyncAt?.let { dateFmt.format(Date(it)) } ?: "لم تتم بعد"}",
+                                    text = "آخر مزامنة: ${effectiveLastSyncMs?.let { dateFmt.format(Date(it)) } ?: "لم تتم بعد"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textSub
                                 )
@@ -775,9 +824,12 @@ fun AccountSyncDialog(
                     }
                 }
 
+                // Device SIM Info Selector (uses real SubscriptionManager when permitted, falls back to الشريحة 1 / الشريحة 2)
+                SimSlotSelectorCard()
+
                 if (account?.isAuthenticatedUser == true) {
                     OutlinedButton(
-                        onClick = onSignOut,
+                        onClick = { showSignOutConfirm = true },
                         border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -870,6 +922,47 @@ fun AccountSyncDialog(
             },
             dismissButton = {
                 TextButton(onClick = { showRestoreConfirm = false }) {
+                    Text("إلغاء", color = colors.textSub)
+                }
+            }
+        )
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            containerColor = colors.surface,
+            titleContentColor = colors.text,
+            textContentColor = colors.textSub,
+            icon = {
+                Icon(Icons.Default.Logout, contentDescription = null, tint = CrimsonRed)
+            },
+            title = {
+                Text("تأكيد تسجيل الخروج", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(
+                    if (pendingCount > 0) {
+                        "توجد $pendingCount عملية لم تتم مزامنتها بعد. ستبقى بياناتك محفوظة محلياً ولن تُحذف، لكنها لن تُرفع حتى تسجل الدخول مجدداً. هل تريد الخروج؟"
+                    } else {
+                        "سيتم تسجيل الخروج من الحساب السحابي وفصل بيانات الجلسة الحالية مع بقاء بياناتك المحلية محفوظة على الجهاز. هل تريد المتابعة؟"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                    modifier = Modifier.testTag("confirm_sign_out_dialog_button")
+                ) {
+                    Text("نعم، تسجيل الخروج", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
                     Text("إلغاء", color = colors.textSub)
                 }
             }

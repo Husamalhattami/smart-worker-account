@@ -139,6 +139,13 @@ data class PasswordResetUiState(
     val resendCooldownSeconds: Int = 0
 )
 
+sealed class SyncUiStatus {
+    data object Idle : SyncUiStatus()
+    data object Syncing : SyncUiStatus()
+    data class Success(val syncedCount: Int, val timestampMs: Long = System.currentTimeMillis()) : SyncUiStatus()
+    data class Failed(val reason: String, val timestampMs: Long = System.currentTimeMillis()) : SyncUiStatus()
+}
+
 class SalaryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sharedPrefs = application.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
@@ -335,6 +342,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isSyncingNow = MutableStateFlow(false)
     val isSyncingNow: StateFlow<Boolean> = _isSyncingNow.asStateFlow()
+
+    private val _lastSyncStatus = MutableStateFlow<SyncUiStatus>(SyncUiStatus.Idle)
+    val lastSyncStatus: StateFlow<SyncUiStatus> = _lastSyncStatus.asStateFlow()
 
     private val _requireSubscriptionPaywall = MutableStateFlow(false)
     val requireSubscriptionPaywall: StateFlow<Boolean> = _requireSubscriptionPaywall.asStateFlow()
@@ -1229,8 +1239,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun signInWithGoogleNative(
-        hostContext: android.content.Context,
-        onTechnicalFallback: ((String) -> Unit)? = null
+        hostContext: android.content.Context
     ) {
         if (_cloudAuthBusy.value) return
         viewModelScope.launch {
@@ -1452,6 +1461,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _adminPendingPaymentsCount.value = 0
             _adminError.value = null
             _adminIsOfflineError.value = false
+            _lastSyncStatus.value = SyncUiStatus.Idle
+            _cloudAuthError.value = null
+            _offerGoogleBrowserFallback.value = false
             _userNotice.tryEmit("تم تسجيل الخروج من الحساب السحابي مع بقاء بياناتك المحلية محفوظة")
             withContext(Dispatchers.Main) { onComplete() }
         }
@@ -2150,30 +2162,47 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun triggerManualSync() {
         viewModelScope.launch(Dispatchers.IO) {
             _isSyncingNow.value = true
+            _lastSyncStatus.value = SyncUiStatus.Syncing
             try {
                 when (val res = SyncManager.syncNow(getApplication())) {
                     is SyncRunResult.Success -> {
+                        _lastSyncStatus.value = SyncUiStatus.Success(
+                            syncedCount = res.syncedEventsCount,
+                            timestampMs = System.currentTimeMillis()
+                        )
                         _userNotice.tryEmit("☁️ تمت المزامنة بنجاح (${res.syncedEventsCount} عملية)")
                     }
                     is SyncRunResult.DeferredConfigMissing -> {
-                        _userNotice.tryEmit("⚠️ ${AppErrorFormatter.withCode(res.message, "SYNC-CFG-MISSING")}")
+                        val reason = AppErrorFormatter.withCode(res.message, "SYNC-CFG-MISSING")
+                        _lastSyncStatus.value = SyncUiStatus.Failed(
+                            reason = reason,
+                            timestampMs = System.currentTimeMillis()
+                        )
+                        _userNotice.tryEmit("⚠️ $reason")
                     }
                     is SyncRunResult.RetryLater -> {
                         val stamped = AppErrorFormatter.withCode(
-                            "⏳ تعذرت المزامنة حالياً (${res.message})، محفوظة للإرسال التلقائي عند توفر الشبكة",
+                            "تعذرت المزامنة حالياً (${res.message})، محفوظة للإرسال التلقائي عند توفر الشبكة",
                             "SYNC-RETRY"
                         )
-                        _userNotice.tryEmit(stamped)
+                        _lastSyncStatus.value = SyncUiStatus.Failed(
+                            reason = stamped,
+                            timestampMs = System.currentTimeMillis()
+                        )
+                        _userNotice.tryEmit("⏳ $stamped")
                     }
                 }
             } catch (t: Throwable) {
                 Log.e("SalaryViewModel", "triggerManualSync failed", t)
-                _userNotice.tryEmit(
-                    AppErrorFormatter.withCode(
-                        "❌ فشل تنفيذ المزامنة اليدوية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
-                        AppErrorFormatter.exceptionCode("SYNC-MANUAL", t)
-                    )
+                val reason = AppErrorFormatter.withCode(
+                    "فشل تنفيذ المزامنة اليدوية: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("SYNC-MANUAL", t)
                 )
+                _lastSyncStatus.value = SyncUiStatus.Failed(
+                    reason = reason,
+                    timestampMs = System.currentTimeMillis()
+                )
+                _userNotice.tryEmit("❌ $reason")
             } finally {
                 _isSyncingNow.value = false
             }

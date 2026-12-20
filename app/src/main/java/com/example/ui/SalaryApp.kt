@@ -181,6 +181,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncingNow by viewModel.isSyncingNow.collectAsStateWithLifecycle()
+    val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
     val cachedPlansState by viewModel.cachedPlansState.collectAsStateWithLifecycle()
     val cachedPaymentsState by viewModel.cachedPaymentsState.collectAsStateWithLifecycle()
     val requireSubscriptionPaywall by viewModel.requireSubscriptionPaywall.collectAsStateWithLifecycle()
@@ -1747,6 +1748,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             account = localAccountState,
             pendingCount = pendingSyncCount,
             isSyncing = isSyncingNow,
+            syncStatus = lastSyncStatus,
             onSyncNow = { viewModel.triggerManualSync() },
             onSaveProfile = { name, contact -> viewModel.updateCloudProfileIdentity(name, contact) },
             isRecovering = isCloudRecoveryBusy,

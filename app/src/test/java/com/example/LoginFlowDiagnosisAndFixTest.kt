@@ -377,7 +377,7 @@ class LoginFlowDiagnosisAndFixTest {
                 onDismiss = {}
             )
         }
-        composeRule.onNodeWithText("دخول واستعادة بياناتي").assertIsDisplayed()
+        composeRule.onNodeWithText("دخول واستعادة بياناتي").performScrollTo().assertIsDisplayed()
     }
 
     @Test

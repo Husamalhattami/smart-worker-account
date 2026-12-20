@@ -1,8 +1,6 @@
 package com.example.util
 
-import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.Color
-import com.example.R
 
 data class PhoneCountryOption(
     val isoCode: String,
@@ -18,40 +16,35 @@ enum class YemenTelecomCarrier(
     val nameAr: String,
     val nameEn: String,
     val brandColor: Color,
-    val onBrandColor: Color,
-    @DrawableRes val logoResId: Int
+    val onBrandColor: Color
 ) {
     YEMEN_MOBILE(
         prefixes = listOf("77", "78"),
         nameAr = "يمن موبايل",
         nameEn = "Yemen Mobile",
         brandColor = Color(0xFFC62828),
-        onBrandColor = Color.White,
-        logoResId = R.drawable.ic_carrier_yemen_mobile
+        onBrandColor = Color.White
     ),
     SABAFON(
         prefixes = listOf("71"),
         nameAr = "سبأفون",
         nameEn = "Sabafon",
         brandColor = Color(0xFF0052A5),
-        onBrandColor = Color.White,
-        logoResId = R.drawable.ic_carrier_sabafon
+        onBrandColor = Color.White
     ),
     YOU(
         prefixes = listOf("73"),
         nameAr = "شركة YOU",
         nameEn = "YOU",
         brandColor = Color(0xFFFFC400),
-        onBrandColor = Color(0xFF1A1A1A),
-        logoResId = R.drawable.ic_carrier_you
+        onBrandColor = Color(0xFF1A1A1A)
     ),
     Y_TELECOM(
         prefixes = listOf("70"),
         nameAr = "شركة Y",
         nameEn = "Y",
         brandColor = Color(0xFF6A1B9A),
-        onBrandColor = Color.White,
-        logoResId = R.drawable.ic_carrier_y
+        onBrandColor = Color.White
     )
 }
 

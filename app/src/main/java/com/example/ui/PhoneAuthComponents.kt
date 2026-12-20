@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -19,9 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -387,12 +386,11 @@ fun PhoneAuthSection(
                                 )
                             }
                             detectedCarrier?.let { carrier ->
-                                Image(
-                                    painter = painterResource(id = carrier.logoResId),
+                                Icon(
+                                    imageVector = Icons.Default.SimCard,
                                     contentDescription = carrier.nameAr,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                                    tint = EmeraldGreen,
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
                         }
@@ -832,12 +830,11 @@ private fun YemenPhoneNineDigitField(
                 modifier = Modifier.padding(end = 8.dp)
             ) {
                 if (carrier != null) {
-                    Image(
-                        painter = painterResource(id = carrier.logoResId),
+                    Icon(
+                        imageVector = Icons.Default.SimCard,
                         contentDescription = carrier.nameAr,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                        tint = EarnedBlue,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Text(
@@ -859,9 +856,9 @@ private fun YemenPhoneNineDigitField(
 @Composable
 private fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
     Surface(
-        color = carrier.brandColor.copy(alpha = 0.10f),
+        color = EarnedBlue.copy(alpha = 0.08f),
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, carrier.brandColor.copy(alpha = 0.40f)),
+        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.30f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("auth_phone_carrier_badge")
@@ -869,21 +866,22 @@ private fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(EarnedBlue.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = carrier.logoResId),
+                Icon(
+                    imageVector = Icons.Default.SimCard,
                     contentDescription = carrier.nameAr,
-                    modifier = Modifier.size(32.dp)
+                    tint = EarnedBlue,
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -894,21 +892,21 @@ private fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
                     color = LocalAppColors.current.text
                 )
                 Text(
-                    text = "${carrier.nameEn} • ${carrier.prefixes.joinToString("/")}",
+                    text = "بادئة الرقم: ${carrier.prefixes.joinToString("/")}",
                     style = MaterialTheme.typography.labelSmall,
                     color = LocalAppColors.current.textSub
                 )
             }
             Surface(
-                color = carrier.brandColor,
+                color = EmeraldGreen.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = "الشبكة",
+                    text = "رقم يمني صالح",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = carrier.onBrandColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    color = EmeraldGreen,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
@@ -922,37 +920,150 @@ fun YemenCarrierLogoBadge(
     showName: Boolean = true,
     compact: Boolean = false
 ) {
-    val iconSize = if (compact) 20.dp else 24.dp
+    val iconSize = if (compact) 14.dp else 16.dp
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = carrier.brandColor.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, carrier.brandColor.copy(alpha = 0.45f)),
+        color = EarnedBlue.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.28f)),
         modifier = modifier.testTag("carrier_badge_${carrier.name.lowercase()}")
     ) {
         Row(
             modifier = Modifier.padding(
-                horizontal = if (compact) 6.dp else 8.dp,
-                vertical = if (compact) 2.dp else 4.dp
+                horizontal = if (compact) 7.dp else 9.dp,
+                vertical = if (compact) 3.dp else 4.dp
             ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Image(
-                painter = painterResource(id = carrier.logoResId),
+            Icon(
+                imageVector = Icons.Default.SimCard,
                 contentDescription = carrier.nameAr,
-                modifier = Modifier
-                    .size(iconSize)
-                    .clip(RoundedCornerShape(5.dp))
+                tint = EarnedBlue,
+                modifier = Modifier.size(iconSize)
             )
             if (showName) {
                 Text(
                     text = carrier.nameAr,
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = LocalAppColors.current.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Clean SIM slot selector populated from Android SubscriptionManager when available,
+ * falling back to generic "الشريحة 1" / "الشريحة 2" labels without fake carrier icons.
+ */
+@Composable
+fun SimSlotSelectorCard(
+    modifier: Modifier = Modifier,
+    onSlotSelected: (com.example.util.DeviceSimSlot) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val colors = LocalAppColors.current
+    val slots = remember(context) {
+        com.example.util.SimSubscriptionHelper.getAvailableSimSlots(context)
+    }
+    var selectedSubId by remember(context) {
+        mutableIntStateOf(com.example.util.SimSubscriptionHelper.getSelectedSubscriptionId(context))
+    }
+    val hasSystemInfo = slots.any { it.isFromSystem }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.bg,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("sim_slot_selector_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SimCard,
+                    contentDescription = "اختيار الشريحة",
+                    tint = EarnedBlue,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "الشريحة الافتراضية على الجهاز",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text
+                    )
+                    Text(
+                        text = if (hasSystemInfo) {
+                            "تم قراءة أسماء الشرائح مباشرة من نظام Android"
+                        } else {
+                            "لم تتوفر تفاصيل الشريحة من النظام؛ يتم عرض أسماء عامة"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                slots.forEach { slot ->
+                    val isSelected = selectedSubId == slot.subscriptionId
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) EarnedBlue.copy(alpha = 0.14f) else colors.surface,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) EarnedBlue else colors.border
+                        ),
+                        onClick = {
+                            selectedSubId = slot.subscriptionId
+                            com.example.util.SimSubscriptionHelper.setSelectedSubscriptionId(context, slot.subscriptionId)
+                            onSlotSelected(slot)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("sim_slot_option_${slot.slotIndex + 1}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = slot.displayLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) EarnedBlue else colors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (slot.phoneNumber.isNotBlank()) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = slot.phoneNumber,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -551,18 +551,18 @@ class PhoneProfileLinkingAndRecoveryTest {
         assertNull(PhoneCountryAndCarrierHelper.detectYemenCarrierFromAnyPhone("+966501234567"))
         assertNull(PhoneCountryAndCarrierHelper.detectYemenCarrierFromAnyPhone("husam770315173@gmail.com"))
 
-        // Verify authentic YOU yellow brand color & crisp dark contrast + XML drawables
-        assertEquals(Color(0xFFFFC400), YemenTelecomCarrier.YOU.brandColor)
-        assertEquals(Color(0xFF1A1A1A), YemenTelecomCarrier.YOU.onBrandColor)
-
+        // Verify fake hand-drawn carrier XML drawables are removed and generic SIM fallback labels are used
         val resDir = listOf(File("src/main/res/drawable"), File("app/src/main/res/drawable"))
             .first { it.exists() }
-        val youXml = File(resDir, "ic_carrier_you.xml").readText()
-        assertTrue("YOU logo must use official yellow #FFC400", youXml.contains("#FFC400"))
-        assertTrue("YOU logo must not use old orange #FF8F00", !youXml.contains("#FF8F00"))
-        assertTrue(File(resDir, "ic_carrier_sabafon.xml").readText().contains("#0052A5"))
-        assertTrue(File(resDir, "ic_carrier_yemen_mobile.xml").readText().contains("#C62828"))
-        assertTrue(File(resDir, "ic_carrier_y.xml").readText().contains("#6A1B9A"))
+        assertTrue(!File(resDir, "ic_carrier_you.xml").exists())
+        assertTrue(!File(resDir, "ic_carrier_sabafon.xml").exists())
+        assertTrue(!File(resDir, "ic_carrier_yemen_mobile.xml").exists())
+        assertTrue(!File(resDir, "ic_carrier_y.xml").exists())
+
+        val fallbackSlots = com.example.util.SimSubscriptionHelper.GENERIC_FALLBACK_SLOTS
+        assertEquals(2, fallbackSlots.size)
+        assertEquals("الشريحة 1", fallbackSlots[0].displayLabel)
+        assertEquals("الشريحة 2", fallbackSlots[1].displayLabel)
     }
 
     @Test
