@@ -497,8 +497,8 @@ class EnterpriseTierAndAdFreeTest {
         composeRule.onNodeWithTag("admin_pending_alert_banner").assertIsDisplayed()
         composeRule.onNodeWithText("طلب اشتراك بانتظار مراجعتك", substring = true).assertIsDisplayed()
         composeRule.onNodeWithTag("admin_collection_card").assertExists()
-        composeRule.onNodeWithText("واجهة التحصيل المالي", substring = true).assertExists()
-        composeRule.onNodeWithText("الحسابات/المدفوعات المعتمدة: 1", substring = true).assertExists()
+        composeRule.onNodeWithText("التحصيل المالي", substring = true).assertExists()
+        composeRule.onNodeWithText("معتمد: 1", substring = true).assertExists()
 
         // Enterprise & Individual badges on user cards
         composeRule.onNodeWithTag("admin_users_list")
