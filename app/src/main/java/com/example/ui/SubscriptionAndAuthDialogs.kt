@@ -17,8 +17,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
@@ -789,6 +792,7 @@ fun SubscriptionPaywallDialog(
     var lastWhatsAppUrl by remember { mutableStateOf<String?>(null) }
     var lastQueuedOffline by remember { mutableStateOf(false) }
     var whatsappLaunchFailed by remember { mutableStateOf(false) }
+    var showCustomEnterpriseDialog by remember { mutableStateOf(false) }
 
     fun openWhatsAppUrl(url: String) {
         try {
@@ -1432,6 +1436,14 @@ fun SubscriptionPaywallDialog(
                                 }
                             }
                         }
+
+                        // Compact, distinct "باقة مخصصة للمؤسسات" card (visible in Enterprise tab)
+                        if (selectedTierTab == AccountTier.ENTERPRISE) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            CustomEnterprisePlanCard(
+                                onClick = { showCustomEnterpriseDialog = true }
+                            )
+                        }
                     }
                 } else {
                     // Manual Bank Transfer & WhatsApp Receipt Screen
@@ -1758,6 +1770,271 @@ fun SubscriptionPaywallDialog(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showCustomEnterpriseDialog) {
+        CustomEnterprisePlanDialog(
+            account = account,
+            onDismiss = { showCustomEnterpriseDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CustomEnterprisePlanCard(
+    onClick: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    val customAccent = AmberOrange
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = customAccent.copy(alpha = 0.08f),
+        border = BorderStroke(1.25.dp, customAccent.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("custom_enterprise_plan_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = customAccent.copy(alpha = 0.16f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AddBusiness,
+                    contentDescription = null,
+                    tint = customAccent,
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "باقة مخصصة للمؤسسات",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "لطلب زيادة عدد العمال أو تخصيص الاشتراك عبر الإدارة",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                contentDescription = "فتح تفاصيل الباقة المخصصة",
+                tint = customAccent
+            )
+        }
+    }
+}
+
+@Composable
+private fun CustomEnterprisePlanDialog(
+    account: LocalAccountEntity?,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val colors = LocalAppColors.current
+
+    var enterpriseName by remember { mutableStateOf("") }
+    var extraWorkersText by remember { mutableStateOf("") }
+    var errorNotice by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 480.dp)
+                .testTag("custom_enterprise_plan_dialog"),
+            shape = RoundedCornerShape(22.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AddBusiness,
+                        contentDescription = null,
+                        tint = AmberOrange,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "باقة مخصصة للمؤسسات",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.text
+                        )
+                        Text(
+                            text = "زيادة عدد العمال أو تخصيص الاشتراك",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                }
+
+                Text(
+                    text = "هذه الباقة مخصصة لطلبات زيادة عدد العمال المسموح بهم أو تخصيص اشتراك مؤسستك. أرسل طلبك عبر واتساب ليتم الاتفاق وتفعيل الزيادة يدوياً من لوحة الإدارة.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSub
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.bg,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val currentPlan = account?.activePlanName?.takeIf { it.isNotBlank() } ?: "غير محددة"
+                        val currentWorkers = account?.maxWorkers?.takeIf { it > 0 }?.toString() ?: "غير محدد"
+                        Text(
+                            text = "• الباقة الحالية: $currentPlan\n• عدد العمال المسموح به حالياً: $currentWorkers",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.text
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = enterpriseName,
+                    onValueChange = { enterpriseName = it },
+                    label = { Text("اسم المؤسسة (اختياري)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_enterprise_name_input")
+                )
+
+                OutlinedTextField(
+                    value = extraWorkersText,
+                    onValueChange = { value ->
+                        if (value.all { it.isDigit() } && value.length <= 4) {
+                            extraWorkersText = value
+                        }
+                    },
+                    label = { Text("عدد العمال الإضافيين المطلوب (مثال: 5)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_enterprise_extra_workers_input")
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = EarnedBlue.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "تنبيه: لا يتم فتح العمال الإضافيين أو تغيير الباقة تلقائياً من هذه الصفحة. تتم المراجعة والتفعيل يدوياً عبر الإدارة بعد الاتفاق.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EarnedBlue,
+                        modifier = Modifier.padding(9.dp)
+                    )
+                }
+
+                if (!errorNotice.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CrimsonRed.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_enterprise_whatsapp_error")
+                    ) {
+                        Text(
+                            text = errorNotice!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonRed,
+                            modifier = Modifier.padding(9.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val extraCount = extraWorkersText.toIntOrNull()?.takeIf { it > 0 }
+                        val waUrl = SyncManager.buildEnterpriseCustomWhatsAppUrl(
+                            account = account,
+                            enterpriseName = enterpriseName,
+                            requestedExtraWorkers = extraCount
+                        )
+                        if (waUrl == null) {
+                            errorNotice = "رقم واتساب الإدارة غير مضبوط حالياً في إعدادات التطبيق. يرجى المحاولة لاحقاً."
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(waUrl))
+                                context.startActivity(intent)
+                                errorNotice = null
+                            } catch (_: Exception) {
+                                val msg = SyncManager.buildEnterpriseCustomWhatsAppMessage(
+                                    account = account,
+                                    enterpriseName = enterpriseName,
+                                    requestedExtraWorkers = extraCount
+                                )
+                                clipboard.setText(AnnotatedString(msg))
+                                errorNotice = "تعذر فتح تطبيق واتساب مباشرة، تم نسخ نص الطلب للحافظة لتتمكن من إرساله للإدارة."
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("custom_enterprise_whatsapp_button")
+                ) {
+                    Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "تواصل مع الإدارة عبر واتساب",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("custom_enterprise_close_button")
+                ) {
+                    Text("إغلاق", color = colors.textSub)
                 }
             }
         }

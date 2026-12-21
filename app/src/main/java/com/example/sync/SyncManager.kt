@@ -2858,8 +2858,9 @@ object SyncManager {
         val base = when {
             code == 401 || code == 403 || raw.contains("Forbidden", ignoreCase = true) || raw.contains("admin privilege", ignoreCase = true) ->
                 "غير مصرح: هذه العملية تتطلب صلاحية أدمن معتمدة من الخادم."
-            raw.contains("PGRST202", ignoreCase = true) && raw.contains("grant_referral_reward", ignoreCase = true) ->
-                "تعذر العثور على دالة منح المكافآت (grant_referral_reward) في الخادم (PGRST202). يرجى تشغيل ملف supabase/audit_and_referrals_upgrade.sql في SQL Editor ثم إعادة تحميل المخطط (NOTIFY pgrst, 'reload schema';)."
+            raw.contains("PGRST202", ignoreCase = true) &&
+                (raw.contains("grant_referral_reward", ignoreCase = true) || raw.contains("grant-referral-reward", ignoreCase = true)) ->
+                "تعذر العثور على دالة منح المكافآت (grant_referral_reward) في الخادم (PGRST202). يرجى تشغيل ملف supabase/migrations/20261221_fix_grant_referral_reward_rpc.sql (أو supabase/audit_and_referrals_upgrade.sql) في SQL Editor ثم إعادة تحميل المخطط (NOTIFY pgrst, 'reload schema';)."
             raw.contains("PGRST202", ignoreCase = true) || raw.contains("Could not find the function", ignoreCase = true) ->
                 "الدالة الإدارية المطلوبة غير منشورة بعد على الخادم أو تحتاج تحديث ذاكرة المخطط (PGRST202). يرجى تنفيذ ملف الترقية SQL وتحديث المخطط."
             code == 409 || raw.contains("already_granted", ignoreCase = true) || raw.contains("مسبقاً") ->
@@ -3691,6 +3692,67 @@ object SyncManager {
         val idPart = account?.localUserId.orEmpty()
         val msg = "السلام عليكم، أحتاج مساعدة بخصوص حسابي في تطبيق حساب العامل الذكي.\nالاسم: $userName\nمعرف الحساب: $idPart"
         return "https://wa.me/$waNumber?text=${android.net.Uri.encode(msg)}"
+    }
+
+    /**
+     * Builds the WhatsApp URL for requesting additional workers under a custom enterprise plan.
+     * Strictly returns null if the configured admin WhatsApp number is missing or invalid
+     * (never falls back silently to an unconfigured number). Does NOT modify any DB limits.
+     */
+    fun buildEnterpriseCustomWhatsAppUrl(
+        account: LocalAccountEntity?,
+        enterpriseName: String = "",
+        requestedExtraWorkers: Int? = null
+    ): String? {
+        val rawDigits = account?.adminWhatsappNumber.orEmpty().replace(Regex("[^0-9]"), "")
+        val normalized = if (rawDigits.startsWith("00")) rawDigits.drop(2) else rawDigits
+        if (normalized.length < 7) return null
+
+        val message = buildEnterpriseCustomWhatsAppMessage(
+            account = account,
+            enterpriseName = enterpriseName,
+            requestedExtraWorkers = requestedExtraWorkers
+        )
+        return "https://wa.me/$normalized?text=${android.net.Uri.encode(message)}"
+    }
+
+    fun buildEnterpriseCustomWhatsAppMessage(
+        account: LocalAccountEntity?,
+        enterpriseName: String = "",
+        requestedExtraWorkers: Int? = null
+    ): String {
+        val managerName = com.example.util.InviteReferralHelper
+            .cleanDisplayName(account?.displayName.orEmpty())
+            .trim()
+        val cleanEnterprise = enterpriseName.trim()
+        val accountId = account?.supabaseUserId?.trim()?.takeIf { it.isNotBlank() }
+            ?: account?.localUserId?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
+        val currentPlan = account?.activePlanName?.trim().orEmpty()
+        val currentMaxWorkers = account?.maxWorkers?.takeIf { it > 0 }
+
+        return buildString {
+            appendLine("السلام عليكم، أنا مدير مؤسسة وأرغب في زيادة عدد العمال المسموح بهم في اشتراكي الحالي. أرجو التواصل معي لتحديد العدد الإضافي والتكلفة وطريقة التفعيل.")
+            appendLine()
+            if (cleanEnterprise.isNotBlank()) {
+                appendLine("• اسم المؤسسة: $cleanEnterprise")
+            }
+            if (managerName.isNotBlank()) {
+                appendLine("• اسم مدير المؤسسة: $managerName")
+            }
+            if (accountId.isNotBlank()) {
+                appendLine("• رقم الحساب / معرف المؤسسة: $accountId")
+            }
+            if (currentPlan.isNotBlank()) {
+                appendLine("• الباقة الحالية: $currentPlan")
+            }
+            if (currentMaxWorkers != null) {
+                appendLine("• عدد العمال الحالي المسموح به: $currentMaxWorkers")
+            }
+            if (requestedExtraWorkers != null && requestedExtraWorkers > 0) {
+                appendLine("• عدد العمال الإضافيين المطلوب: $requestedExtraWorkers")
+            }
+        }.trim()
     }
 
     suspend fun submitManualPaymentRequest(

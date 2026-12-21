@@ -684,8 +684,8 @@ object PdfPrintHelper {
                 }
                 val finalRowTitle = when {
                     finalNetBalance > 0.001 -> "💰 الإجمالي لكم"
-                    finalNetBalance < -0.001 -> "⚠️ إجمالي الصافي المطلوب والمتبقي (عليه سلف ومسحوبات فائضة)"
-                    else -> "⚖️ إجمالي الصافي النهائي (الحساب مصفر ومتطابق تماماً)"
+                    finalNetBalance < -0.001 -> "⚠️ الإجمالي عليكم"
+                    else -> "⚖️ الإجمالي (الحساب متطابق)"
                 }
                 val finalRowAmount = when {
                     finalNetBalance > 0.001 -> "له: ${fmtInt(finalNetBalance)} $currencyHtml"
@@ -1543,28 +1543,22 @@ object PdfPrintHelper {
                 "background-color: #f8fafc; border-top: 2.5px solid #64748b;"
             }
 
-            val finalRowTitle = if (finalNetBalance > 0.001) {
-                "💰 الإجمالي لكم:"
-            } else if (finalNetBalance < -0.001) {
-                "⚠️ إجمالي الصافي المطلوب والمتبقي (عليه سلف ومسحوبات فائضة):"
-            } else {
-                "⚖️ إجمالي الصافي النهائي (الحساب مصفر ومتطابق تماماً):"
+            val finalRowTitle = when {
+                finalNetBalance > 0.001 -> "الإجمالي لكم"
+                finalNetBalance < -0.001 -> "الإجمالي عليكم"
+                else -> "الإجمالي (الحساب متطابق)"
             }
 
             val finalRowTitleColor = if (finalNetBalance > 0.001) "#065f46" else if (finalNetBalance < -0.001) "#991b1b" else "#334155"
 
-            val finalBalanceCell = if (finalNetBalance > 0.001) {
-                """<td style="color: #047857; font-size: 11px; font-weight: bold; background-color: #d1fae5; white-space: nowrap;">له: ${fmtInt(finalNetBalance)} $currencyHtml</td>"""
-            } else if (finalNetBalance < -0.001) {
-                """<td style="color: #b91c1c; font-size: 11px; font-weight: bold; background-color: #fee2e2; white-space: nowrap;">عليه: ${fmtAbsInt(finalNetBalance)} $currencyHtml</td>"""
-            } else {
-                """<td style="color: #475569; font-size: 11px; font-weight: bold; background-color: #f1f5f9; white-space: nowrap;">0 $currencyHtml</td>"""
+            val finalBalanceCell = when {
+                finalNetBalance > 0.001 ->
+                    """<td style="text-align: left; color: #047857; font-size: 13.5px; font-weight: bold; background-color: #d1fae5; padding: 10px 16px; white-space: nowrap; width: 45%;">${fmtInt(finalNetBalance)} $currencyHtml</td>"""
+                finalNetBalance < -0.001 ->
+                    """<td style="text-align: left; color: #b91c1c; font-size: 13.5px; font-weight: bold; background-color: #fee2e2; padding: 10px 16px; white-space: nowrap; width: 45%;">${fmtAbsInt(finalNetBalance)} $currencyHtml</td>"""
+                else ->
+                    """<td style="text-align: left; color: #475569; font-size: 13.5px; font-weight: bold; background-color: #f1f5f9; padding: 10px 16px; white-space: nowrap; width: 45%;">0 $currencyHtml</td>"""
             }
-
-            val footerFifthCell = if (!isPieceMode) {
-                """<td style="color: #b91c1c;">-${fmtInt(absenceDeduction)} $currencyHtml</td>"""
-            } else ""
-            val footerSpendingPrefix = if (settings.isSpendingDeductedFromSalary) "-" else ""
 
             val totalBorderColor = when {
                 finalNetBalance > 0.001 -> "#059669"
@@ -1575,15 +1569,11 @@ object PdfPrintHelper {
             append("""
                         </tbody>
                     </table>
-                    <table style="margin-top: 14px; border-collapse: collapse; width: 100%; border: 2px solid $totalBorderColor; page-break-inside: avoid;">
+                    <table dir="rtl" class="final-total-table" style="margin-top: 14px; border-collapse: collapse; width: 100%; border: 2px solid $totalBorderColor; page-break-inside: avoid;">
                         <tbody>
-                            <tr style="$finalRowClass font-size: 10.5px; font-weight: bold;">
+                            <tr class="final-total-row" style="$finalRowClass font-size: 12.5px; font-weight: bold;">
+                                <td style="text-align: right; color: $finalRowTitleColor; padding: 10px 16px; width: 55%;">$finalRowTitle</td>
                                 $finalBalanceCell
-                                <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currencyHtml</td>
-                                $footerFifthCell
-                                <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currencyHtml</td>
-                                <td style="color: #1d4ed8;">$footerSpendingPrefix${fmtInt(periodSpendings)} $currencyHtml</td>
-                                <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 8px;">$finalRowTitle</td>
                             </tr>
                         </tbody>
                     </table>
