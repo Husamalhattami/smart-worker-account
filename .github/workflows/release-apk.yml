@@ -43,20 +43,32 @@ jobs:
       - name: Make Gradle executable
         run: chmod +x ./gradlew
 
-      - name: Decode release keystore from Secrets
+      - name: Validate required Release signing & config secrets
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
-          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "Missing RELEASE_KEYSTORE_BASE64 secret" >&2
+          set -euo pipefail
+          MISSING=0
+          for var in RELEASE_KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "::error::Missing required GitHub Secret: $var"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo "Aborting before build. Configure RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS (e.g. upload), and KEY_PASSWORD in GitHub Actions Secrets." >&2
             exit 1
           fi
-          echo "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-
-      - name: Verify GOOGLE_WEB_CLIENT_ID secret status (non-secret)
-        env:
-          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
-        run: |
+          if [ "${KEY_ALIAS}" = "androiddebugkey" ]; then
+            echo "::error::KEY_ALIAS must NOT be androiddebugkey for Release builds."
+            exit 1
+          fi
+          echo "All required Release signing secrets are present (KEY_ALIAS=${KEY_ALIAS}, values kept secret)."
           if [ -z "${GOOGLE_WEB_CLIENT_ID:-}" ]; then
             echo "::warning::GOOGLE_WEB_CLIENT_ID secret is empty. Native Google Sign-In will fall back to browser OAuth with GSI-CFG-MISSING."
           elif [[ "${GOOGLE_WEB_CLIENT_ID}" == *.googleusercontent.com ]]; then
@@ -64,6 +76,30 @@ jobs:
           else
             echo "::warning::GOOGLE_WEB_CLIENT_ID is set (len=${#GOOGLE_WEB_CLIENT_ID}) but does not end with .googleusercontent.com."
           fi
+          if [ -z "${SUPABASE_PUBLISHABLE_KEY:-}" ]; then
+            echo "::warning::SUPABASE_PUBLISHABLE_KEY secret is empty; Gradle default publishable key will be used."
+          else
+            echo "SUPABASE_PUBLISHABLE_KEY is configured (len=${#SUPABASE_PUBLISHABLE_KEY})."
+          fi
+
+      - name: Decode & verify Release keystore (non-secret fingerprints)
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+          if [ ! -s my-upload-key.jks ]; then
+            echo "::error::Decoded my-upload-key.jks is empty or invalid Base64."
+            exit 1
+          fi
+          CERT_INFO=$(keytool -list -v -keystore my-upload-key.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD")
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::Refusing to build Release APK with a Debug certificate!"
+            exit 1
+          fi
+          echo "$CERT_INFO" | grep -E "Alias name:|Owner:|Valid from:|SHA1:|SHA256:"
 
       - name: Run unit tests & build signed Release APK
         env:
@@ -73,17 +109,36 @@ jobs:
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
         run: |
+          set -euo pipefail
           ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace \
             -Pandroid.injected.signing.store.file="$(pwd)/my-upload-key.jks" \
             -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
 
-      - name: Verify APK signature
+      - name: Verify APK signature & export Release fingerprints
         run: |
+          set -euo pipefail
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
           RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
+          if [ -z "$RELEASE_APK" ] || [ ! -s "$RELEASE_APK" ]; then
+            echo "::error::Release APK was not produced."
+            exit 1
+          fi
+          CERT_OUT=$("$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK")
+          echo "$CERT_OUT"
+          if echo "$CERT_OUT" | grep -qi "CN=Android Debug"; then
+            echo "::error::Signed Release APK unexpectedly uses a Debug certificate!"
+            exit 1
+          fi
+          {
+            echo "### Release APK Signature Verification"
+            echo "- APK: \`$(basename "$RELEASE_APK")\`"
+            echo "- Package: \`com.aistudio.salarycompanion.arifi\`"
+            echo '```'
+            echo "$CERT_OUT" | grep -E "Signer #1 certificate (DN|SHA-256 digest|SHA-1 digest)|Verified using" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean temporary keystore
         if: always()
@@ -102,3 +157,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: app/build/outputs/apk/release/*.apk
+
