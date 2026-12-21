@@ -2168,6 +2168,86 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun confirmLegacyLocalBackupImport(
+        targetWorkerName: String? = null,
+        userConfirmed: Boolean = true,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val inspected = _pendingBackupInspection.value ?: return
+        if (!userConfirmed) {
+            val msg = AppErrorFormatter.withCode(
+                "يجب تأكيد المستخدم صراحةً بعد معاينة البيانات قبل استيراد النسخة المحلية القديمة.",
+                "LEGACY-IMPORT-CONFIRM-REQUIRED"
+            )
+            _backupOperationResult.value = false to msg
+            onComplete(false, msg)
+            return
+        }
+        if (_isBackupRestoreBusy.value) {
+            val msg = AppErrorFormatter.withCode("⏳ توجد عملية استعادة أو استيراد أخرى قيد التنفيذ بالفعل.", "LEGACY-IMPORT-BUSY")
+            _backupOperationResult.value = false to msg
+            onComplete(false, msg)
+            return
+        }
+        val previousActiveUser = activeUser.value
+        _pendingBackupInspection.value = null
+        _isBackupRestoreBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var success = false
+            var message = ""
+            try {
+                if (!enforceWriteAccess()) {
+                    BackupManager.cleanupInspectedBackup(inspected)
+                    success = false
+                    message = AppErrorFormatter.withCode(SyncManager.TRIAL_EXPIRED_MESSAGE, "ACCESS-EXPIRED")
+                } else {
+                    when (
+                        val outcome = BackupManager.importLegacyLocalBackup(
+                            context = getApplication(),
+                            inspected = inspected,
+                            targetWorkerName = targetWorkerName,
+                            userConfirmed = true,
+                            fallbackActiveUser = previousActiveUser
+                        )
+                    ) {
+                        is LegacyImportOutcome.Success -> {
+                            success = true
+                            message = outcome.message
+                        }
+                        is LegacyImportOutcome.Error -> {
+                            success = false
+                            message = outcome.reason
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e("SalaryViewModel", "confirmLegacyLocalBackupImport failed", t)
+                BackupManager.cleanupInspectedBackup(inspected)
+                success = false
+                message = AppErrorFormatter.withCode(
+                    "❌ فشل استيراد النسخة المحلية القديمة: ${t.localizedMessage ?: "خطأ غير متوقع"}",
+                    AppErrorFormatter.exceptionCode("LEGACY-IMPORT-EXEC", t)
+                )
+            } finally {
+                withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                    if (success) {
+                        reloadRegisteredUsersFromPrefs()
+                    } else {
+                        rebindOpenRepositoryPreservingUser(previousActiveUser)
+                    }
+                    refreshSavedBackupFiles()
+                    _isBackupRestoreBusy.value = false
+                    val finalMsg = message.ifBlank {
+                        AppErrorFormatter.withCode("❌ تعذر إكمال استيراد النسخة المحلية القديمة.", "LEGACY-IMPORT-INCOMPLETE")
+                    }
+                    _backupOperationResult.value = success to finalMsg
+                    _userNotice.tryEmit(finalMsg)
+                    onComplete(success, finalMsg)
+                }
+            }
+        }
+    }
+
     fun triggerManualSync() {
         viewModelScope.launch(Dispatchers.IO) {
             _isSyncingNow.value = true

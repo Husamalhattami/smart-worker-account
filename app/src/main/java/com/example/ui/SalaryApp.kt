@@ -1493,8 +1493,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         BackupSelectionDialog(
             inspected = inspected,
             isBusy = isBackupRestoreBusy,
+            isAuthenticatedUser = localAccountState?.isAuthenticatedUser == true,
+            currentActiveWorker = activeUser,
             onConfirmRestore = { selectedWorkers ->
                 viewModel.confirmPendingBackupRestore(selectedWorkers) { success, _ ->
+                    if (success) {
+                        hasGreeted = false
+                        showBackupDialog = false
+                    }
+                }
+            },
+            onConfirmLegacyImport = { targetWorkerName ->
+                viewModel.confirmLegacyLocalBackupImport(
+                    targetWorkerName = targetWorkerName,
+                    userConfirmed = true
+                ) { success, _ ->
                     if (success) {
                         hasGreeted = false
                         showBackupDialog = false

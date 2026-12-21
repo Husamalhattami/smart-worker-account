@@ -77,7 +77,11 @@ sealed interface InspectedBackup {
         val currency: String,
         val monthlySalary: Double,
         val transactionsCount: Int,
-        val operationsCount: Int
+        val operationsCount: Int,
+        val salaryHistoriesCount: Int = 0,
+        val leavesCount: Int = 0,
+        val pieceTypesCount: Int = 0,
+        val workMode: String = "MONTHLY"
     ) : InspectedBackup
 
     data class MultiWorkerZipBackup(
@@ -108,7 +112,11 @@ sealed interface InspectedBackup {
         val currency: String,
         val monthlySalary: Double,
         val transactionsCount: Int,
-        val pieceTypesCount: Int
+        val pieceTypesCount: Int,
+        val salaryHistoriesCount: Int = 0,
+        val leavesCount: Int = 0,
+        val workMode: String = "MONTHLY",
+        val hasEmbeddedOwnerIdentity: Boolean = false
     ) : InspectedBackup
 }
 
@@ -131,6 +139,24 @@ sealed interface RestoreOutcome {
     ) : RestoreOutcome
 
     data class Error(val reason: String) : RestoreOutcome
+}
+
+sealed interface LegacyImportOutcome {
+    data class Success(
+        val targetWorker: String,
+        val importedTransactions: Int,
+        val importedSalaryHistories: Int,
+        val importedLeaves: Int,
+        val importedPieceTypes: Int,
+        val importedCurrencies: Int,
+        val skippedDuplicates: Int,
+        val message: String
+    ) : LegacyImportOutcome {
+        val totalImported: Int
+            get() = importedTransactions + importedSalaryHistories + importedLeaves + importedPieceTypes
+    }
+
+    data class Error(val reason: String) : LegacyImportOutcome
 }
 
 object BackupManager {
@@ -899,7 +925,11 @@ object BackupManager {
                     currency = preview.currency,
                     monthlySalary = preview.monthlySalary,
                     transactionsCount = preview.transactionsCount,
-                    operationsCount = ops
+                    operationsCount = ops,
+                    salaryHistoriesCount = preview.salaryHistoriesCount,
+                    leavesCount = preview.leavesCount,
+                    pieceTypesCount = preview.pieceTypesCount,
+                    workMode = preview.workMode
                 ) to null
             }
 
@@ -1003,8 +1033,13 @@ object BackupManager {
             val workerName = sObj.optString("employeeName", "").trim().ifBlank { "حساب_افتراضي" }
             val currency = sObj.optString("currency", "ريال يمني").trim().ifBlank { "ريال يمني" }
             val monthlySalary = sObj.optDouble("monthlySalary", 0.0)
+            val workMode = sObj.optString("workMode", "MONTHLY").trim().ifBlank { "MONTHLY" }
             val txCount = root.optJSONArray("transactions")?.length() ?: 0
             val ptCount = root.optJSONArray("pieceTypes")?.length() ?: 0
+            val shCount = root.optJSONArray("salaryHistories")?.length() ?: 0
+            val lvCount = root.optJSONArray("leaves")?.length() ?: 0
+            val hasOwnerIdentity = listOf("ownerUserId", "ownerEmail", "owner_user_id", "owner_email")
+                .any { key -> root.optString(key, "").trim().isNotBlank() }
             InspectedBackup.LegacyJsonBackup(
                 tempFile = tempJsonFile,
                 displayName = sourceName,
@@ -1013,7 +1048,11 @@ object BackupManager {
                 currency = currency,
                 monthlySalary = monthlySalary,
                 transactionsCount = txCount,
-                pieceTypesCount = ptCount
+                pieceTypesCount = ptCount,
+                salaryHistoriesCount = shCount,
+                leavesCount = lvCount,
+                workMode = workMode,
+                hasEmbeddedOwnerIdentity = hasOwnerIdentity
             ) to null
         } catch (t: Throwable) {
             Log.w(TAG_BACKUP_RESTORE, "Failed parsing candidate JSON $sourceName: ${t.message}")
@@ -2004,6 +2043,788 @@ object BackupManager {
             cleanupInspectedBackup(inspected)
             rollbackDir.deleteRecursively()
             extractDir.deleteRecursively()
+            operationInProgress.set(false)
+        }
+    }
+
+    /**
+     * Returns true ONLY for pre-Supabase single-worker local backups that carry no cloud owner identity.
+     * Modern V2 backups (MultiWorkerGzipJsonBackup), multi-worker ZIP archives, and any JSON carrying
+     * an embedded owner identity are strictly excluded and must go through [executeRestore].
+     */
+    fun isEligibleForLegacyLocalImport(inspected: InspectedBackup): Boolean {
+        return when (inspected) {
+            is InspectedBackup.SingleSqliteBackup -> true
+            is InspectedBackup.LegacyJsonBackup -> !inspected.hasEmbeddedOwnerIdentity
+            is InspectedBackup.MultiWorkerGzipJsonBackup,
+            is InspectedBackup.MultiWorkerZipBackup -> false
+        }
+    }
+
+    private data class LegacyWorkerData(
+        val detectedWorkerName: String?,
+        val settings: SalarySettings?,
+        val currencies: List<CurrencyItem>,
+        val transactions: List<Transaction>,
+        val salaryHistories: List<SalaryHistory>,
+        val leaves: List<LeaveRecord>,
+        val pieceTypes: List<PieceType>
+    )
+
+    private fun readLegacyWorkerDataFromSqliteCopy(copyFile: File): LegacyWorkerData {
+        var settings: SalarySettings? = null
+        val currencies = mutableListOf<CurrencyItem>()
+        val transactions = mutableListOf<Transaction>()
+        val salaryHistories = mutableListOf<SalaryHistory>()
+        val leaves = mutableListOf<LeaveRecord>()
+        val pieceTypes = mutableListOf<PieceType>()
+        var detectedName: String? = null
+
+        var sqlite: android.database.sqlite.SQLiteDatabase? = null
+        try {
+            sqlite = android.database.sqlite.SQLiteDatabase.openDatabase(
+                copyFile.path,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY or
+                    android.database.sqlite.SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            )
+
+            fun tableCols(table: String): Set<String> {
+                val cols = mutableSetOf<String>()
+                try {
+                    sqlite.rawQuery("PRAGMA table_info(`$table`)", null).use { c ->
+                        val idx = c.getColumnIndex("name")
+                        while (c.moveToNext()) {
+                            if (idx >= 0) cols.add(c.getString(idx).orEmpty())
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+                return cols
+            }
+
+            fun android.database.Cursor.strOrNull(col: String): String? {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getString(i) else null
+            }
+
+            fun android.database.Cursor.dblOr(col: String, fallback: Double): Double {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getDouble(i) else fallback
+            }
+
+            fun android.database.Cursor.intOr(col: String, fallback: Int): Int {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getInt(i) else fallback
+            }
+
+            fun android.database.Cursor.longOr(col: String, fallback: Long): Long {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getLong(i) else fallback
+            }
+
+            fun android.database.Cursor.longOrNull(col: String): Long? {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getLong(i).takeIf { it > 0L } else null
+            }
+
+            fun android.database.Cursor.boolOr(col: String, fallback: Boolean): Boolean {
+                val i = getColumnIndex(col)
+                return if (i >= 0 && !isNull(i)) getInt(i) != 0 else fallback
+            }
+
+            val now = System.currentTimeMillis()
+            val sCols = tableCols("salary_settings")
+            if (sCols.isNotEmpty()) {
+                sqlite.rawQuery("SELECT * FROM `salary_settings` WHERE id = 1 LIMIT 1", null).use { c ->
+                    if (c.moveToFirst()) {
+                        val empName = c.strOrNull("employeeName")?.trim().orEmpty()
+                        detectedName = empName.takeIf { it.isNotBlank() }
+                        settings = SalarySettings(
+                            id = 1,
+                            monthlySalary = c.dblOr("monthlySalary", 150000.0),
+                            startWorkDate = c.longOr("startWorkDate", now),
+                            stopWorkDate = c.longOrNull("stopWorkDate"),
+                            currency = c.strOrNull("currency")?.trim().orEmpty().ifBlank { "ريال يمني" },
+                            standardSpendingAmount = c.dblOr("standardSpendingAmount", 2000.0),
+                            priorAbsenceCount = c.intOr("priorAbsenceCount", 0),
+                            priorSpendingsAmount = c.dblOr("priorSpendingsAmount", 0.0),
+                            priorDrawsAmount = c.dblOr("priorDrawsAmount", 0.0),
+                            dailyReminderEnabled = c.boolOr("dailyReminderEnabled", true),
+                            dailyReminderHour = c.intOr("dailyReminderHour", 5),
+                            dailyReminderMinute = c.intOr("dailyReminderMinute", 0),
+                            employeeName = empName,
+                            voiceEnabled = c.boolOr("voiceEnabled", true),
+                            openingBalance = c.dblOr("openingBalance", 0.0),
+                            securityEnabled = false,
+                            securityPin = "",
+                            biometricEnabled = false,
+                            autoAddDailySpending = c.boolOr("autoAddDailySpending", false),
+                            isSpendingDeductedFromSalary = c.boolOr("isSpendingDeductedFromSalary", true),
+                            isWorkPaused = c.boolOr("isWorkPaused", false),
+                            themeMode = c.strOrNull("themeMode")?.ifBlank { "SYSTEM" } ?: "SYSTEM",
+                            appLanguage = c.strOrNull("appLanguage")?.ifBlank { "ar" } ?: "ar",
+                            workMode = c.strOrNull("workMode")?.ifBlank { "MONTHLY" } ?: "MONTHLY",
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING"
+                        )
+                    }
+                }
+            }
+
+            if (tableCols("currencies").isNotEmpty()) {
+                sqlite.rawQuery("SELECT * FROM `currencies`", null).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.strOrNull("id")?.trim().orEmpty()
+                        val name = c.strOrNull("name")?.trim().orEmpty()
+                        if (id.isNotBlank() && name.isNotBlank()) {
+                            currencies.add(
+                                CurrencyItem(
+                                    id = id,
+                                    name = name,
+                                    symbol = c.strOrNull("symbol")?.ifBlank { name.take(3) } ?: name.take(3),
+                                    flag = c.strOrNull("flag").orEmpty().ifBlank { "💱" },
+                                    isCustom = c.boolOr("isCustom", false)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val txCols = tableCols("transactions")
+            if (txCols.isNotEmpty()) {
+                val where = if (txCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
+                sqlite.rawQuery("SELECT * FROM `transactions`$where", null).use { c ->
+                    while (c.moveToNext()) {
+                        val type = c.strOrNull("type")?.trim().orEmpty()
+                        if (type.isBlank()) continue
+                        val draft = Transaction(
+                            id = 0,
+                            type = type,
+                            amount = c.dblOr("amount", 0.0),
+                            timestamp = c.longOr("timestamp", now),
+                            voiceNotePath = c.strOrNull("voiceNotePath")?.takeIf { it.isNotBlank() },
+                            voiceText = c.strOrNull("voiceText")?.takeIf { it.isNotBlank() },
+                            pieceName = c.strOrNull("pieceName")?.takeIf { it.isNotBlank() },
+                            pieceQuantity = c.dblOr("pieceQuantity", 0.0),
+                            pieceUnitPrice = c.dblOr("pieceUnitPrice", 0.0),
+                            clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING",
+                            isDeleted = false
+                        )
+                        val resolvedUuid = draft.clientUuid.ifBlank {
+                            deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))
+                        }
+                        transactions.add(draft.copy(clientUuid = resolvedUuid))
+                    }
+                }
+            }
+
+            val shCols = tableCols("salary_histories")
+            if (shCols.isNotEmpty()) {
+                val where = if (shCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
+                sqlite.rawQuery("SELECT * FROM `salary_histories`$where", null).use { c ->
+                    while (c.moveToNext()) {
+                        val monthly = c.dblOr("monthlySalary", 0.0)
+                        val draft = SalaryHistory(
+                            id = 0,
+                            monthlySalary = monthly,
+                            dailyRate = c.dblOr("dailyRate", monthly / 30.0),
+                            effectiveStartDate = c.longOr("effectiveStartDate", now),
+                            note = c.strOrNull("note").orEmpty(),
+                            clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING",
+                            isDeleted = false
+                        )
+                        val resolvedUuid = draft.clientUuid.ifBlank {
+                            deterministicLegacyUuid("sh", CompressedJsonBackupCodec.salaryHistoryNaturalKey(draft))
+                        }
+                        salaryHistories.add(draft.copy(clientUuid = resolvedUuid))
+                    }
+                }
+            }
+
+            val lvCols = tableCols("leave_records")
+            if (lvCols.isNotEmpty()) {
+                val where = if (lvCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
+                sqlite.rawQuery("SELECT * FROM `leave_records`$where", null).use { c ->
+                    while (c.moveToNext()) {
+                        val draft = LeaveRecord(
+                            id = 0,
+                            startDate = c.longOr("startDate", now),
+                            endDate = c.longOrNull("endDate"),
+                            reason = c.strOrNull("reason")?.ifBlank { "إجازة" } ?: "إجازة",
+                            createdAt = c.longOr("createdAt", now),
+                            clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING",
+                            isDeleted = false
+                        )
+                        val resolvedUuid = draft.clientUuid.ifBlank {
+                            deterministicLegacyUuid("lv", CompressedJsonBackupCodec.leaveNaturalKey(draft))
+                        }
+                        leaves.add(draft.copy(clientUuid = resolvedUuid))
+                    }
+                }
+            }
+
+            val ptCols = tableCols("piece_types")
+            if (ptCols.isNotEmpty()) {
+                val where = if (ptCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
+                sqlite.rawQuery("SELECT * FROM `piece_types`$where", null).use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.strOrNull("name")?.trim().orEmpty()
+                        if (name.isBlank()) continue
+                        val draft = PieceType(
+                            id = 0,
+                            name = name,
+                            unitPrice = c.dblOr("unitPrice", 0.0),
+                            createdAt = c.longOr("createdAt", now),
+                            clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING",
+                            isDeleted = false
+                        )
+                        val resolvedUuid = draft.clientUuid.ifBlank {
+                            deterministicLegacyUuid("pt", CompressedJsonBackupCodec.pieceTypeNaturalKey(draft))
+                        }
+                        pieceTypes.add(draft.copy(clientUuid = resolvedUuid))
+                    }
+                }
+            }
+        } finally {
+            try {
+                sqlite?.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        return LegacyWorkerData(
+            detectedWorkerName = detectedName,
+            settings = settings,
+            currencies = currencies,
+            transactions = transactions,
+            salaryHistories = salaryHistories,
+            leaves = leaves,
+            pieceTypes = pieceTypes
+        )
+    }
+
+    private fun readLegacyWorkerDataFromJson(jsonFile: File): LegacyWorkerData {
+        val text = jsonFile.readText(Charsets.UTF_8).trimStart('\uFEFF')
+        val root = JSONObject(text)
+        val sObj = root.optJSONObject("settings")
+            ?: throw IllegalStateException("ملف JSON لا يحتوي على بيانات الإعدادات.")
+        val now = System.currentTimeMillis()
+        val empName = sObj.optString("employeeName", "").trim().takeIf { it.isNotBlank() }
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = sObj.optDouble("monthlySalary", 150000.0),
+            startWorkDate = sObj.optLong("startWorkDate", now),
+            stopWorkDate = if (sObj.has("stopWorkDate") && !sObj.isNull("stopWorkDate")) {
+                sObj.optLong("stopWorkDate").takeIf { it > 0L }
+            } else null,
+            currency = sObj.optString("currency", "ريال يمني").trim().ifBlank { "ريال يمني" },
+            standardSpendingAmount = sObj.optDouble("standardSpendingAmount", 2000.0),
+            priorAbsenceCount = sObj.optInt("priorAbsenceCount", 0),
+            priorSpendingsAmount = sObj.optDouble("priorSpendingsAmount", 0.0),
+            priorDrawsAmount = sObj.optDouble("priorDrawsAmount", 0.0),
+            dailyReminderEnabled = sObj.optBoolean("dailyReminderEnabled", true),
+            dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
+            dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
+            employeeName = empName.orEmpty(),
+            voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+            openingBalance = sObj.optDouble("openingBalance", 0.0),
+            securityEnabled = false,
+            securityPin = "",
+            biometricEnabled = false,
+            autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
+            isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
+            isWorkPaused = sObj.optBoolean("isWorkPaused", false),
+            themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
+            appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
+            workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" },
+            updatedAt = sObj.optLong("updatedAt", now),
+            syncState = "PENDING"
+        )
+
+        val currencies = mutableListOf<CurrencyItem>()
+        root.optJSONArray("currencies")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                val id = c.optString("id", "").trim()
+                val name = c.optString("name", "").trim()
+                if (id.isNotBlank() && name.isNotBlank()) {
+                    currencies.add(
+                        CurrencyItem(
+                            id = id,
+                            name = name,
+                            symbol = c.optString("symbol", name.take(3)).ifBlank { name.take(3) },
+                            flag = c.optString("flag", "💱").ifBlank { "💱" },
+                            isCustom = c.optBoolean("isCustom", true)
+                        )
+                    )
+                }
+            }
+        }
+
+        val transactions = mutableListOf<Transaction>()
+        root.optJSONArray("transactions")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val type = t.optString("type", "").trim()
+                if (type.isBlank() || t.optBoolean("isDeleted", false)) continue
+                val draft = Transaction(
+                    id = 0,
+                    type = type,
+                    amount = t.optDouble("amount", 0.0),
+                    timestamp = t.optLong("timestamp", now),
+                    voiceNotePath = t.optString("voiceNotePath", "").takeIf { it.isNotBlank() },
+                    voiceText = t.optString("voiceText", "").takeIf { it.isNotBlank() },
+                    pieceName = t.optString("pieceName", "").takeIf { it.isNotBlank() },
+                    pieceQuantity = t.optDouble("pieceQuantity", 0.0),
+                    pieceUnitPrice = t.optDouble("pieceUnitPrice", 0.0),
+                    clientUuid = t.optString("clientUuid", "").trim(),
+                    updatedAt = t.optLong("updatedAt", now),
+                    syncState = "PENDING",
+                    isDeleted = false
+                )
+                val resolvedUuid = draft.clientUuid.ifBlank {
+                    deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))
+                }
+                transactions.add(draft.copy(clientUuid = resolvedUuid))
+            }
+        }
+
+        val salaryHistories = mutableListOf<SalaryHistory>()
+        root.optJSONArray("salaryHistories")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sh = arr.optJSONObject(i) ?: continue
+                if (sh.optBoolean("isDeleted", false)) continue
+                val monthly = sh.optDouble("monthlySalary", 0.0)
+                val draft = SalaryHistory(
+                    id = 0,
+                    monthlySalary = monthly,
+                    dailyRate = sh.optDouble("dailyRate", monthly / 30.0),
+                    effectiveStartDate = sh.optLong("effectiveStartDate", settings.startWorkDate),
+                    note = sh.optString("note", ""),
+                    clientUuid = sh.optString("clientUuid", "").trim(),
+                    updatedAt = sh.optLong("updatedAt", now),
+                    syncState = "PENDING",
+                    isDeleted = false
+                )
+                val resolvedUuid = draft.clientUuid.ifBlank {
+                    deterministicLegacyUuid("sh", CompressedJsonBackupCodec.salaryHistoryNaturalKey(draft))
+                }
+                salaryHistories.add(draft.copy(clientUuid = resolvedUuid))
+            }
+        }
+
+        val leaves = mutableListOf<LeaveRecord>()
+        root.optJSONArray("leaves")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val lv = arr.optJSONObject(i) ?: continue
+                if (lv.optBoolean("isDeleted", false)) continue
+                val draft = LeaveRecord(
+                    id = 0,
+                    startDate = lv.optLong("startDate", settings.startWorkDate),
+                    endDate = if (lv.has("endDate") && !lv.isNull("endDate")) {
+                        lv.optLong("endDate").takeIf { it > 0L }
+                    } else null,
+                    reason = lv.optString("reason", "إجازة").ifBlank { "إجازة" },
+                    createdAt = lv.optLong("createdAt", now),
+                    clientUuid = lv.optString("clientUuid", "").trim(),
+                    updatedAt = lv.optLong("updatedAt", now),
+                    syncState = "PENDING",
+                    isDeleted = false
+                )
+                val resolvedUuid = draft.clientUuid.ifBlank {
+                    deterministicLegacyUuid("lv", CompressedJsonBackupCodec.leaveNaturalKey(draft))
+                }
+                leaves.add(draft.copy(clientUuid = resolvedUuid))
+            }
+        }
+
+        val pieceTypes = mutableListOf<PieceType>()
+        root.optJSONArray("pieceTypes")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val pt = arr.optJSONObject(i) ?: continue
+                val name = pt.optString("name", "").trim()
+                if (name.isBlank() || pt.optBoolean("isDeleted", false)) continue
+                val draft = PieceType(
+                    id = 0,
+                    name = name,
+                    unitPrice = pt.optDouble("unitPrice", 0.0),
+                    createdAt = pt.optLong("createdAt", now),
+                    clientUuid = pt.optString("clientUuid", "").trim(),
+                    updatedAt = pt.optLong("updatedAt", now),
+                    syncState = "PENDING",
+                    isDeleted = false
+                )
+                val resolvedUuid = draft.clientUuid.ifBlank {
+                    deterministicLegacyUuid("pt", CompressedJsonBackupCodec.pieceTypeNaturalKey(draft))
+                }
+                pieceTypes.add(draft.copy(clientUuid = resolvedUuid))
+            }
+        }
+
+        return LegacyWorkerData(
+            detectedWorkerName = empName,
+            settings = settings,
+            currencies = currencies,
+            transactions = transactions,
+            salaryHistories = salaryHistories,
+            leaves = leaves,
+            pieceTypes = pieceTypes
+        )
+    }
+
+    private fun deterministicLegacyUuid(prefix: String, naturalKey: String): String {
+        return UUID.nameUUIDFromBytes("legacy_local_$prefix:$naturalKey".toByteArray(Charsets.UTF_8)).toString()
+    }
+
+    /**
+     * Dedicated, non-destructive import path for pre-Supabase single-worker local backups
+     * (.db/.sqlite or legacy plain .json without any ownerUserId).
+     *
+     * Security guarantees:
+     * - NEVER accepts modern V2 backups ([InspectedBackup.MultiWorkerGzipJsonBackup]), multi-worker ZIPs,
+     *   or any JSON file carrying an embedded owner identity.
+     * - Requires an authenticated account ([resolveActiveCloudOwner]) AND explicit [userConfirmed] == true.
+     * - Never treats the backup file as proof of owner identity and never modifies cloud owner binding.
+     * - Never deletes or overwrites existing local records or settings; merges with deterministic
+     *   UUID + natural-key deduplication so re-importing the same file yields zero duplicates.
+     * - Reads only from an isolated cache copy so the user's original backup file stays unmodified.
+     */
+    suspend fun importLegacyLocalBackup(
+        context: Context,
+        inspected: InspectedBackup,
+        targetWorkerName: String? = null,
+        userConfirmed: Boolean = false,
+        expectedOwnerUserId: String? = null,
+        fallbackActiveUser: String? = null
+    ): LegacyImportOutcome {
+        if (!userConfirmed) {
+            return LegacyImportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "يجب تأكيد المستخدم صراحةً بعد معاينة البيانات قبل استيراد النسخة المحلية القديمة.",
+                    "LEGACY-IMPORT-CONFIRM-REQUIRED"
+                )
+            )
+        }
+        if (!isEligibleForLegacyLocalImport(inspected)) {
+            return LegacyImportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "هذا الملف ليس نسخة محلية قديمة لعامل واحد بدون هوية مالك، ويجب استعادته عبر مسار الاستعادة المحمي بهوية المالك.",
+                    "RESTORE-OWNER-MISSING"
+                )
+            )
+        }
+        if (!operationInProgress.compareAndSet(false, true)) {
+            return LegacyImportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "توجد عملية نسخ احتياطي أو استعادة أخرى قيد التنفيذ بالفعل، يرجى الانتظار حتى تكتمل.",
+                    "LEGACY-IMPORT-BUSY"
+                )
+            )
+        }
+
+        val tempReadDir = File(
+            context.cacheDir,
+            "legacy_import_read_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        )
+        return try {
+            operationMutex.withLock {
+                val (activeOwnerId, _) = resolveActiveCloudOwner(context)
+                val requiredOwnerId = expectedOwnerUserId?.trim()?.takeIf { it.isNotBlank() } ?: activeOwnerId
+                if (requiredOwnerId.isNullOrBlank()) {
+                    return@withLock LegacyImportOutcome.Error(
+                        AppErrorFormatter.withCode(
+                            "يرجى تسجيل الدخول بحسابك أولاً لاستيراد النسخة المحلية القديمة وربط بياناتها بحسابك الحالي.",
+                            "LEGACY-IMPORT-AUTH-REQUIRED"
+                        )
+                    )
+                }
+
+                tempReadDir.mkdirs()
+                val legacyData = when (inspected) {
+                    is InspectedBackup.SingleSqliteBackup -> {
+                        val isolatedCopy = File(tempReadDir, "legacy_readonly.db")
+                        val copied = AppDatabase.copyFileAtomic(
+                            inspected.tempFile,
+                            isolatedCopy,
+                            verifySqliteHeader = true
+                        )
+                        if (!copied) {
+                            throw IllegalStateException("تعذر تجهيز نسخة قراءة مؤقتة من ملف قاعدة البيانات القديمة.")
+                        }
+                        AppDatabase.normalizeTempSqliteJournalMode(isolatedCopy)
+                        val (valid, dbErr) = AppDatabase.verifySqliteFileIntegrity(isolatedCopy)
+                        if (!valid) {
+                            throw IllegalStateException("ملف قاعدة البيانات القديمة تالف: ${dbErr.orEmpty()}")
+                        }
+                        readLegacyWorkerDataFromSqliteCopy(isolatedCopy)
+                    }
+                    is InspectedBackup.LegacyJsonBackup -> {
+                        readLegacyWorkerDataFromJson(inspected.tempFile)
+                    }
+                    else -> {
+                        return@withLock LegacyImportOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "صيغة النسخة غير مدعومة في مسار استيراد النسخ المحلية القديمة.",
+                                "RESTORE-OWNER-MISSING"
+                            )
+                        )
+                    }
+                }
+
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val prevRegisteredUsers = prefs.getStringSet("registered_users", emptySet())?.toSet() ?: emptySet()
+                val prevActiveUser = prefs.getString("active_user", null)?.trim()?.takeIf { it.isNotBlank() }
+
+                val resolvedTargetWorker = targetWorkerName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: fallbackActiveUser?.trim()?.takeIf { it.isNotBlank() }
+                    ?: prevActiveUser
+                    ?: legacyData.detectedWorkerName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "حساب_افتراضي"
+
+                val alreadyRegistered = prevRegisteredUsers.any { it.equals(resolvedTargetWorker, ignoreCase = true) }
+                if (!alreadyRegistered && prevRegisteredUsers.isNotEmpty()) {
+                    val syncAcc = try {
+                        com.example.sync.SyncManager.getAccountDirect(context)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val archivedSet = prefs.getStringSet("archived_workers", emptySet()) ?: emptySet()
+                    val activeCount = prevRegisteredUsers.count { name ->
+                        archivedSet.none { it.equals(name, ignoreCase = true) }
+                    }
+                    if (syncAcc != null && !com.example.sync.SyncManager.canCreateAdditionalWorker(context, syncAcc, activeCount)) {
+                        return@withLock LegacyImportOutcome.Error(
+                            AppErrorFormatter.withCode(
+                                "خطتك الحالية لا تسمح بإنشاء عامل جديد. يرجى اختيار الدمج داخل حساب العامل الحالي بدلاً من ذلك.",
+                                "LEGACY-IMPORT-WORKER-LIMIT"
+                            )
+                        )
+                    }
+                }
+
+                val roomDb = AppDatabase.getDatabaseForUser(context, resolvedTargetWorker)
+                var importedCurrencies = 0
+                var importedTransactions = 0
+                var importedSalaryHistories = 0
+                var importedLeaves = 0
+                var importedPieceTypes = 0
+                var skippedDuplicates = 0
+
+                val settingsDao = roomDb.salaryDao()
+                val existingSettings = settingsDao.getSalarySettingsDirect()
+                var createdSettingsToEnqueue: SalarySettings? = null
+                if (existingSettings == null) {
+                    val baseSettings = (legacyData.settings ?: SalarySettings(id = 1)).copy(
+                        id = 1,
+                        employeeName = resolvedTargetWorker,
+                        securityEnabled = false,
+                        securityPin = "",
+                        biometricEnabled = false,
+                        syncState = "PENDING",
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    settingsDao.insertOrUpdateSalarySettings(baseSettings)
+                    createdSettingsToEnqueue = baseSettings
+                }
+
+                val currencyDao = roomDb.currencyDao()
+                if (currencyDao.getCurrencyCount() == 0) {
+                    currencyDao.insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
+                }
+                val existingCurrencyIds = currencyDao.getAllCurrenciesDirect()
+                    .map { it.id.trim().lowercase(Locale.US) }
+                    .toMutableSet()
+                val currenciesToEnqueue = mutableListOf<CurrencyItem>()
+                legacyData.currencies.forEach { cur ->
+                    val key = cur.id.trim().lowercase(Locale.US)
+                    if (key.isNotBlank() && existingCurrencyIds.add(key)) {
+                        currencyDao.insertCurrency(cur)
+                        currenciesToEnqueue.add(cur)
+                        importedCurrencies++
+                    }
+                }
+
+                val txDao = roomDb.transactionDao()
+                val existingTxAll = txDao.getAllTransactionsIncludingDeletedDirect()
+                val existingTxUuids = existingTxAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
+                val existingTxNaturalKeys = existingTxAll.map { CompressedJsonBackupCodec.transactionNaturalKey(it) }.toMutableSet()
+                val txsToEnqueue = mutableListOf<Transaction>()
+                legacyData.transactions.forEach { tx ->
+                    val uuidKey = tx.clientUuid.trim().lowercase(Locale.US)
+                    val natKey = CompressedJsonBackupCodec.transactionNaturalKey(tx)
+                    if (existingTxUuids.contains(uuidKey) || existingTxNaturalKeys.contains(natKey)) {
+                        skippedDuplicates++
+                    } else {
+                        val toInsert = tx.copy(
+                            id = 0,
+                            syncState = "PENDING",
+                            isDeleted = false,
+                            updatedAt = if (tx.updatedAt > 0L) tx.updatedAt else System.currentTimeMillis()
+                        )
+                        val insertedId = txDao.insertTransaction(toInsert).toInt()
+                        existingTxUuids.add(uuidKey)
+                        existingTxNaturalKeys.add(natKey)
+                        txsToEnqueue.add(toInsert.copy(id = insertedId))
+                        importedTransactions++
+                    }
+                }
+
+                val shDao = roomDb.salaryHistoryDao()
+                val existingShAll = shDao.getAllSalaryHistoriesIncludingDeletedDirect()
+                val existingShUuids = existingShAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
+                val existingShNaturalKeys = existingShAll.map { CompressedJsonBackupCodec.salaryHistoryNaturalKey(it) }.toMutableSet()
+                val shsToEnqueue = mutableListOf<SalaryHistory>()
+                legacyData.salaryHistories.forEach { sh ->
+                    val uuidKey = sh.clientUuid.trim().lowercase(Locale.US)
+                    val natKey = CompressedJsonBackupCodec.salaryHistoryNaturalKey(sh)
+                    if (existingShUuids.contains(uuidKey) || existingShNaturalKeys.contains(natKey)) {
+                        skippedDuplicates++
+                    } else {
+                        val toInsert = sh.copy(
+                            id = 0,
+                            syncState = "PENDING",
+                            isDeleted = false,
+                            updatedAt = if (sh.updatedAt > 0L) sh.updatedAt else System.currentTimeMillis()
+                        )
+                        val insertedId = shDao.insertSalaryHistory(toInsert).toInt()
+                        existingShUuids.add(uuidKey)
+                        existingShNaturalKeys.add(natKey)
+                        shsToEnqueue.add(toInsert.copy(id = insertedId))
+                        importedSalaryHistories++
+                    }
+                }
+
+                val lvDao = roomDb.leaveDao()
+                val existingLvAll = lvDao.getAllLeavesIncludingDeletedDirect()
+                val existingLvUuids = existingLvAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
+                val existingLvNaturalKeys = existingLvAll.map { CompressedJsonBackupCodec.leaveNaturalKey(it) }.toMutableSet()
+                val lvsToEnqueue = mutableListOf<LeaveRecord>()
+                legacyData.leaves.forEach { lv ->
+                    val uuidKey = lv.clientUuid.trim().lowercase(Locale.US)
+                    val natKey = CompressedJsonBackupCodec.leaveNaturalKey(lv)
+                    if (existingLvUuids.contains(uuidKey) || existingLvNaturalKeys.contains(natKey)) {
+                        skippedDuplicates++
+                    } else {
+                        val toInsert = lv.copy(
+                            id = 0,
+                            syncState = "PENDING",
+                            isDeleted = false,
+                            updatedAt = if (lv.updatedAt > 0L) lv.updatedAt else System.currentTimeMillis()
+                        )
+                        val insertedId = lvDao.insertLeave(toInsert).toInt()
+                        existingLvUuids.add(uuidKey)
+                        existingLvNaturalKeys.add(natKey)
+                        lvsToEnqueue.add(toInsert.copy(id = insertedId))
+                        importedLeaves++
+                    }
+                }
+
+                val ptDao = roomDb.pieceTypeDao()
+                val existingPtAll = ptDao.getAllPieceTypesIncludingDeletedDirect()
+                val existingPtUuids = existingPtAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
+                val existingPtNaturalKeys = existingPtAll.map { CompressedJsonBackupCodec.pieceTypeNaturalKey(it) }.toMutableSet()
+                val ptsToEnqueue = mutableListOf<PieceType>()
+                legacyData.pieceTypes.forEach { pt ->
+                    val uuidKey = pt.clientUuid.trim().lowercase(Locale.US)
+                    val natKey = CompressedJsonBackupCodec.pieceTypeNaturalKey(pt)
+                    if (existingPtUuids.contains(uuidKey) || existingPtNaturalKeys.contains(natKey)) {
+                        skippedDuplicates++
+                    } else {
+                        val toInsert = pt.copy(
+                            id = 0,
+                            syncState = "PENDING",
+                            isDeleted = false,
+                            updatedAt = if (pt.updatedAt > 0L) pt.updatedAt else System.currentTimeMillis()
+                        )
+                        val insertedId = ptDao.insertPieceType(toInsert).toInt()
+                        existingPtUuids.add(uuidKey)
+                        existingPtNaturalKeys.add(natKey)
+                        ptsToEnqueue.add(toInsert.copy(id = insertedId))
+                        importedPieceTypes++
+                    }
+                }
+
+                // Register worker cleanly while preserving existing registered workers and active cloud owner.
+                val mergedByLower = linkedMapOf<String, String>()
+                prevRegisteredUsers.map { it.trim() }.filter { it.isNotBlank() }
+                    .forEach { mergedByLower[it.lowercase(Locale.US)] = it }
+                mergedByLower[resolvedTargetWorker.lowercase(Locale.US)] = resolvedTargetWorker
+                prefs.edit()
+                    .putStringSet("registered_users", LinkedHashSet(mergedByLower.values))
+                    .putString("active_user", resolvedTargetWorker)
+                    .commit()
+
+                // Enqueue newly imported records so they bind & sync to the current authenticated account.
+                try {
+                    createdSettingsToEnqueue?.let {
+                        com.example.sync.SyncManager.enqueueWorkerSettings(context, resolvedTargetWorker, it)
+                    }
+                    currenciesToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueueCurrency(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                    txsToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueueTransaction(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                    shsToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueueSalaryHistory(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                    lvsToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueueLeave(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                    ptsToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueuePieceType(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                } catch (syncEx: Throwable) {
+                    Log.w(TAG_BACKUP_RESTORE, "Legacy import saved locally; sync enqueue warning: ${syncEx.message}")
+                }
+
+                val totalNew = importedTransactions + importedSalaryHistories + importedLeaves + importedPieceTypes
+                val summaryMsg = buildString {
+                    append("✅ تم استيراد النسخة المحلية القديمة ودمجها في حساب ($resolvedTargetWorker) بنجاح.")
+                    append("\n• السجلات الجديدة المضافة: $totalNew")
+                    if (importedTransactions > 0) append(" (عمليات: $importedTransactions)")
+                    if (skippedDuplicates > 0) {
+                        append("\n• تم تخطي $skippedDuplicates سجل مكرر للحفاظ على سلامة البيانات.")
+                    }
+                    append("\n• بقيت بياناتك السابقة والملف الأصلي دون حذف أو تعديل.")
+                }
+
+                Log.d(
+                    TAG_BACKUP_RESTORE,
+                    "importLegacyLocalBackup success: target=$resolvedTargetWorker, new=$totalNew, skipped=$skippedDuplicates, currencies=$importedCurrencies"
+                )
+                LegacyImportOutcome.Success(
+                    targetWorker = resolvedTargetWorker,
+                    importedTransactions = importedTransactions,
+                    importedSalaryHistories = importedSalaryHistories,
+                    importedLeaves = importedLeaves,
+                    importedPieceTypes = importedPieceTypes,
+                    importedCurrencies = importedCurrencies,
+                    skippedDuplicates = skippedDuplicates,
+                    message = summaryMsg
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG_BACKUP_RESTORE, "importLegacyLocalBackup failed: ${t.message}", t)
+            LegacyImportOutcome.Error(
+                AppErrorFormatter.withCode(
+                    "❌ تعذر استيراد النسخة المحلية القديمة وبقيت بياناتك الحالية دون تغيير: ${t.localizedMessage ?: "خطأ في قراءة البيانات"}",
+                    AppErrorFormatter.exceptionCode("LEGACY-IMPORT-EXEC", t)
+                )
+            )
+        } finally {
+            cleanupInspectedBackup(inspected)
+            tempReadDir.deleteRecursively()
             operationInProgress.set(false)
         }
     }
