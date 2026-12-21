@@ -683,7 +683,7 @@ object PdfPrintHelper {
                     else -> "#475569"
                 }
                 val finalRowTitle = when {
-                    finalNetBalance > 0.001 -> "💰 إجمالي الصافي المتبقي المستحق (له في ذمة صاحب العمل)"
+                    finalNetBalance > 0.001 -> "💰 الإجمالي لكم"
                     finalNetBalance < -0.001 -> "⚠️ إجمالي الصافي المطلوب والمتبقي (عليه سلف ومسحوبات فائضة)"
                     else -> "⚖️ إجمالي الصافي النهائي (الحساب مصفر ومتطابق تماماً)"
                 }
@@ -1544,7 +1544,7 @@ object PdfPrintHelper {
             }
 
             val finalRowTitle = if (finalNetBalance > 0.001) {
-                "💰 إجمالي الصافي المتبقي المستحق (له في ذمة صاحب العمل):"
+                "💰 الإجمالي لكم:"
             } else if (finalNetBalance < -0.001) {
                 "⚠️ إجمالي الصافي المطلوب والمتبقي (عليه سلف ومسحوبات فائضة):"
             } else {
@@ -1566,18 +1566,25 @@ object PdfPrintHelper {
             } else ""
             val footerSpendingPrefix = if (settings.isSpendingDeductedFromSalary) "-" else ""
 
-            append("""
-                <tr style="$finalRowClass font-size: 10.5px; font-weight: bold;">
-                    $finalBalanceCell
-                    <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currencyHtml</td>
-                    $footerFifthCell
-                    <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currencyHtml</td>
-                    <td style="color: #1d4ed8;">$footerSpendingPrefix${fmtInt(periodSpendings)} $currencyHtml</td>
-                    <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 6px;">$finalRowTitle</td>
-                </tr>
-            """.trimIndent())
+            val totalBorderColor = when {
+                finalNetBalance > 0.001 -> "#059669"
+                finalNetBalance < -0.001 -> "#dc2626"
+                else -> "#64748b"
+            }
 
             append("""
+                        </tbody>
+                    </table>
+                    <table style="margin-top: 14px; border-collapse: collapse; width: 100%; border: 2px solid $totalBorderColor; page-break-inside: avoid;">
+                        <tbody>
+                            <tr style="$finalRowClass font-size: 10.5px; font-weight: bold;">
+                                $finalBalanceCell
+                                <td style="color: #047857;">+${fmtInt(totalPeriodEntitlements)} $currencyHtml</td>
+                                $footerFifthCell
+                                <td style="color: #b45309;">-${fmtInt(totalPeriodDrawsWithOpening)} $currencyHtml</td>
+                                <td style="color: #1d4ed8;">$footerSpendingPrefix${fmtInt(periodSpendings)} $currencyHtml</td>
+                                <td colspan="2" style="text-align: right; color: $finalRowTitleColor; padding: 8px;">$finalRowTitle</td>
+                            </tr>
                         </tbody>
                     </table>
             """.trimIndent())

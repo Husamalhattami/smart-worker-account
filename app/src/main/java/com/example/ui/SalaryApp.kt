@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.BuildConfig
 import com.example.util.AbsenceUtils
 import com.example.util.LeaveUtils
 import com.example.data.LeaveRecord
@@ -9054,6 +9055,20 @@ fun AppGuideDialog(
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
 
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = EmeraldGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = "الإصدار الحالي: v${BuildConfig.VERSION_NAME} (رقم البناء ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldGreen,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+
                 // Overview card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -9073,7 +9088,7 @@ fun AppGuideDialog(
                             color = EmeraldGreen
                         )
                         Text(
-                            text = "تطبيق (حساب العامل الذكي) هو حاسبتك الذكية المتكاملة لإدارة راتبك وسحبياتك (السلف) والصرفيات والغيابات بدقة وحماية كاملة، دون الحاجة للدفاتر الورقية.",
+                            text = "تطبيق (حساب العامل الذكي) هو نظامك المتكامل لإدارة الرواتب والسحبيات (السلف) والصرفيات والغيابات والإجازات والعمل بالقطعة بدقة، مع عمل كامل بدون إنترنت ومزامنة سحابية آمنة.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LocalAppColors.current.text
                         )
@@ -9093,18 +9108,20 @@ fun AppGuideDialog(
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
-                            text = "🛠️ دليل الاستخدام والتفعيل:",
+                            text = "🛠️ المميزات ودليل الاستخدام:",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = EarnedBlue
                         )
 
                         val steps = listOf(
-                            "1️⃣ ضبط الحساب" to "من (إعدادات المستخدم) اختر نظام العمل (راتب شهري أو بالقطعة)، العملة، وتاريخ بدء العمل.",
-                            "2️⃣ نظام الشغل بالقطعة 🧵" to "أضف أسماء القطع وأسعارها، وعند الإنتاج أدخل عدد القطع ليتم احتساب الأجر فوراً (بدون غيابات).",
-                            "3️⃣ تسجيل العمليات" to "اضغط على زر (+) في الشاشة الرئيسية لإضافة صرفية، سحبية، غياب، أو إنتاج قطع.",
-                            "4️⃣ التقارير وتصدير الكشف" to "من شاشة الكشف يمكنك معاينة أو طباعة كشف حساب PDF أو مشاركته نصياً عبر واتساب.",
-                            "5️⃣ الأمان والنسخ الاحتياطي" to "احمِ بياناتك برمز PIN أو البصمة، وأجرِ نسخاً احتياطياً لبياناتك بانتظام لاستعادتها في أي وقت."
+                            "1️⃣ ضبط الحساب والعمال" to "من (إعدادات المستخدم) اختر نظام العمل (راتب شهري أو بالقطعة)، العملة، وتاريخ بدء العمل. كما تدعم باقات المؤسسات إدارة عدة عمال والتبديل بينهم بسهولة.",
+                            "2️⃣ نظام الشغل بالقطعة" to "أضف أنواع القطع وأسعارها، وعند الإنتاج أدخل العدد ليُحتسب الأجر المستحق فورًا دون غيابات.",
+                            "3️⃣ التسجيل اليدوي والصوتي" to "استخدم زر (+) لإضافة صرفية أو سحبية أو غياب أو إيداع أو إنتاج، أو استخدم الميكروفون للتسجيل الصوتي السريع.",
+                            "4️⃣ الإجازات وتصفية الحساب" to "سجّل الإجازات المفتوحة أو المحددة مع إيقاف احتساب الأجر تلقائيًا خلال فترة الإجازة، ونفّذ تصفية الحساب وتدوير الرصيد الافتتاحي عند الحاجة.",
+                            "5️⃣ التقارير وكشوفات PDF" to "اطبع أو عاين كشف حساب تفصيلي أو ملخص بصيغة PDF (فردي أو لجميع العمال) أو شاركه نصيًا عبر واتساب.",
+                            "6️⃣ الحساب السحابي والمزامنة" to "أنشئ حسابًا أو سجّل الدخول داخل التطبيق بالبريد أو رقم الهاتف أو Google لحفظ بياناتك ومزامنتها تلقائيًا واستعادتها عبر النسخ الاحتياطي، مع قفل PIN أو البصمة.",
+                            "7️⃣ الباقات والدعوات والمكافآت" to "استعرض باقات الأفراد والمؤسسات بالضغط على أي باقة لعرض مميزاتها. كما يمكنك مشاركة رمز الدعوة الخاص بك، وتتم مراجعة الدعوات ومنح المكافآت يدويًا من إدارة النظام."
                         )
 
                         steps.forEach { (title, desc) ->
@@ -9258,7 +9275,7 @@ fun AppUpdateDialog(
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "لا توجد تحديثات جديدة متاحة حالياً.\nإصدارك الحالي: v1.3.1",
+                                text = "لا توجد تحديثات جديدة متاحة حالياً.\nإصدارك الحالي: v${BuildConfig.VERSION_NAME} (رقم البناء ${BuildConfig.VERSION_CODE})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textSub,
                                 textAlign = TextAlign.Center
@@ -9359,10 +9376,15 @@ fun DeveloperInfoDialog(
                         horizontalAlignment = Alignment.Start
                     ) {
                         Text(
-                            text = "📱 تطبيق حساب العامل الذكي v1.3.1",
+                            text = "📱 تطبيق حساب العامل الذكي v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen
+                        )
+                        Text(
+                            text = "رقم الإصدار: ${BuildConfig.VERSION_NAME} • رقم البناء: ${BuildConfig.VERSION_CODE}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textMuted
                         )
 
                         HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)

@@ -10,6 +10,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PersonAddAlt1
@@ -122,6 +124,7 @@ internal fun AdminReferralsTab(
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
+    var showPolicyDetails by remember { mutableStateOf(false) }
 
     val referralStats = remember(referrals) {
         val pending = referrals.count { it.status == InviteReferralHelper.ReferralStatus.PENDING }
@@ -176,44 +179,60 @@ internal fun AdminReferralsTab(
     ) {
         item(key = "policy") {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = EarnedBlue.copy(alpha = 0.10f),
                 border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f)),
+                onClick = { showPolicyDetails = !showPolicyDetails },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("admin_referral_policy_card")
             ) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Default.Info, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = "آلية المراجعة اليدوية للدعوات والمكافآت",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = EarnedBlue
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Info, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "آلية المراجعة اليدوية للدعوات والمكافآت",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = EarnedBlue
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showPolicyDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (showPolicyDetails) "إخفاء التفاصيل" else "عرض التفاصيل",
+                            tint = EarnedBlue,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    Text(
-                        text = "• المكافأة: ${InviteReferralHelper.REWARD_VALUE_LABEL}.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.text
-                    )
-                    Text(
-                        text = "• يحدد المدير المستفيد (الداعي أو المدعو)، وتُمنع دعوة النفس وتكرار المكافأة لنفس الدعوة.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSub
-                    )
-                    Text(
-                        text = "• رسائل SMS تُسجَّل كطلبات في قاعدة البيانات لتتولى بوابة Smart SMS Gateway الخارجية إرسالها؛ إعادة المحاولة لا تكرر المكافأة.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textMuted
-                    )
+                    if (showPolicyDetails) {
+                        Text(
+                            text = "• المكافأة: ${InviteReferralHelper.REWARD_VALUE_LABEL}.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.text
+                        )
+                        Text(
+                            text = "• يحدد المدير المستفيد (الداعي أو المدعو)، وتُمنع دعوة النفس وتكرار المكافأة لنفس الدعوة.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSub
+                        )
+                        Text(
+                            text = "• رسائل SMS تُسجَّل كطلبات في قاعدة البيانات لتتولى بوابة Smart SMS Gateway الخارجية إرسالها؛ إعادة المحاولة لا تكرر المكافأة.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
                 }
             }
         }

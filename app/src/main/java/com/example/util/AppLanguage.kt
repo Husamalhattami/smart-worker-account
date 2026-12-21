@@ -1,5 +1,7 @@
 package com.example.util
 
+import com.example.BuildConfig
+
 enum class AppLanguage(val code: String, val displayName: String, val isRtl: Boolean) {
     ARABIC("ar", "العربية", true),
     ENGLISH("en", "English", false),
@@ -264,10 +266,10 @@ class LanguageStrings(val lang: AppLanguage) {
     }
 
     val currentVersionText: String = when (lang) {
-        AppLanguage.ARABIC -> "🏷️ رقم الإصدار الحالي: v1.3.1 (مستقر)"
-        AppLanguage.ENGLISH -> "🏷️ Current Version: v1.3.1 (Stable)"
-        AppLanguage.FRENCH -> "🏷️ Version Actuelle: v1.3.1 (Stable)"
-        AppLanguage.URDU -> "🏷️ موجودہ ورژں: v1.3.1 (مستحکم)"
+        AppLanguage.ARABIC -> "🏷️ رقم الإصدار الحالي: v${BuildConfig.VERSION_NAME} (مستقر)"
+        AppLanguage.ENGLISH -> "🏷️ Current Version: v${BuildConfig.VERSION_NAME} (Stable)"
+        AppLanguage.FRENCH -> "🏷️ Version Actuelle: v${BuildConfig.VERSION_NAME} (Stable)"
+        AppLanguage.URDU -> "🏷️ موجودہ ورژں: v${BuildConfig.VERSION_NAME} (مستحکم)"
     }
 
     val backupRestoreSection: String = when (lang) {

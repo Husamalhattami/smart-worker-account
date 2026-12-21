@@ -823,129 +823,79 @@ private fun AdminStatsStrip(snapshot: AdminDashboardSnapshot, compact: Boolean =
     }
 
     val cards = listOf(
-        Triple("إجمالي المستخدمين", "${users.size}", EarnedBlue),
-        Triple("العمال النشطون", "$activeWorkersCount", EmeraldGreen),
-        Triple("مشترك نشط", "$activeCount", EmeraldGreen),
-        Triple("فترة مجانية", "$trialCount", EarnedBlue),
-        Triple("بانتظار المراجعة", "$pendingRev", AmberOrange),
-        Triple("موقوف/محظور/منتهي", "$restrictedCount", CrimsonRed)
+        Triple("المستخدمون", "${users.size}", EarnedBlue),
+        Triple("العمال", "$activeWorkersCount", EmeraldGreen),
+        Triple("نشط", "$activeCount", EmeraldGreen),
+        Triple("مجاني", "$trialCount", EarnedBlue),
+        Triple("بانتظار", "$pendingRev", AmberOrange),
+        Triple("مقيد/منتهي", "$restrictedCount", CrimsonRed)
     )
 
-    if (compact) {
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.testTag("admin_stats_strip")
-        ) {
-            item(key = "collection_summary") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = EmeraldGreen.copy(alpha = 0.10f),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("admin_collection_card")
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_stats_strip")
+    ) {
+        item(key = "collection_summary") {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = EmeraldGreen.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("admin_collection_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 5.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldGreen)
-                        Text("الحسابات/المدفوعات المعتمدة: $approvedCount", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.text)
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            revenueSummaryText,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "التحصيل المالي",
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen
                         )
-                    }
-                }
-            }
-            items(cards) { (title, value, color) ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = LocalAppColors.current.bg,
-                    border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textMuted)
                         Text(
-                            value,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = color
+                            text = "معتمد: $approvedCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAppColors.current.textSub
                         )
                     }
-                }
-            }
-        }
-    } else {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_stats_strip"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = EmeraldGreen.copy(alpha = 0.10f),
-                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_collection_card")
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
-                        Text("واجهة التحصيل المالي", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldGreen)
-                        Text("الحسابات/المدفوعات المعتمدة: $approvedCount", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.textSub)
-                    }
                     Text(
-                        revenueSummaryText,
-                        style = MaterialTheme.typography.titleSmall,
+                        text = revenueSummaryText,
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.ExtraBold,
                         color = EmeraldGreen
                     )
                 }
             }
-
-            cards.chunked(3).forEach { rowCards ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        }
+        items(cards, key = { it.first }) { (title, value, color) ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = LocalAppColors.current.bg,
+                border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 66.dp)
+                        .padding(horizontal = 10.dp, vertical = if (compact) 5.dp else 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    rowCards.forEach { (title, value, color) ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = LocalAppColors.current.bg,
-                            border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = LocalAppColors.current.textMuted
-                                )
-                                Text(
-                                    text = value,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = color
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = color
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        color = LocalAppColors.current.textMuted
+                    )
                 }
             }
         }

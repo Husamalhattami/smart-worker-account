@@ -4,9 +4,12 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -22,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -344,12 +348,17 @@ fun CloudAuthDialog(
                     }
                 }
 
-                // Single active section rendered via lightweight fade transition (prevents layout thrashing & lag)
+                // Sequential non-overlapping transition prevents ghosting/overlapping forms when switching Email / Phone / Google
                 AnimatedContent(
                     targetState = selectedSection,
                     transitionSpec = {
-                        fadeIn(animationSpec = tween(150)) togetherWith fadeOut(animationSpec = tween(110))
+                        (fadeIn(animationSpec = tween(durationMillis = 90, delayMillis = 60)) togetherWith
+                            fadeOut(animationSpec = tween(durationMillis = 60)))
+                            .using(SizeTransform(clip = true) { _, _ -> tween(durationMillis = 120) })
                     },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds(),
                     label = "cloud_auth_section_transition"
                 ) { activeSection ->
                     when (activeSection) {
@@ -1012,6 +1021,7 @@ fun SubscriptionPaywallDialog(
                             AccountTier.INDIVIDUAL
                         }
                         var selectedTierTab by remember(account?.accountTier) { mutableStateOf(defaultTier) }
+                        var expandedPlanCode by remember(selectedTierTab) { mutableStateOf<String?>(null) }
                         val individualPlans = remember(plans) {
                             plans.filter { !it.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true) }
                         }
@@ -1166,216 +1176,257 @@ fun SubscriptionPaywallDialog(
                                         .filter { it.isNotBlank() }
                                 }
 
+                                val hasDetails = plan.description.isNotBlank() || featureBullets.isNotEmpty()
+                                val isExpanded = expandedPlanCode == plan.code
+
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
-                                    color = if (isCurrentPlan) accent.copy(alpha = 0.08f) else colors.bg,
+                                    color = if (isCurrentPlan || isExpanded) accent.copy(alpha = 0.08f) else colors.bg,
                                     border = BorderStroke(
-                                        width = if (isCurrentPlan || plan.billingPeriod.equals("YEARLY", true)) 1.5.dp else 1.dp,
-                                        color = if (isCurrentPlan) accent else if (plan.billingPeriod.equals("YEARLY", true)) accent.copy(alpha = 0.65f) else colors.border
+                                        width = if (isCurrentPlan || isExpanded || plan.billingPeriod.equals("YEARLY", true)) 1.5.dp else 1.dp,
+                                        color = when {
+                                            isCurrentPlan || isExpanded -> accent
+                                            plan.billingPeriod.equals("YEARLY", true) -> accent.copy(alpha = 0.65f)
+                                            else -> colors.border
+                                        }
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("paywall_plan_card_${plan.code}")
                                 ) {
                                     Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        // Compact Header: Plan Title + Inline Badges
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        // Tappable Compact Summary Header (opening one plan closes any other)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(enabled = hasDetails) {
+                                                    expandedPlanCode = if (isExpanded) null else plan.code
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                Text(
-                                                    text = plan.name,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = colors.text,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = buildString {
-                                                        append(if (isEnterprisePlan) "مؤسسات • حتى ${plan.maxWorkers} عمال" else "فردية • عامل واحد")
-                                                        append(" • ")
-                                                        append(periodLabel)
-                                                        plan.operationsLimit?.let { append(" • حتى $it عملية") }
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = accent,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
                                             Row(
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                if (plan.discountPercent > 0.0) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = AmberOrange.copy(alpha = 0.16f)
-                                                    ) {
-                                                        Text(
-                                                            text = "خصم ${plan.discountPercent.toInt()}%",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = AmberOrange,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = plan.name,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = colors.text,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = buildString {
+                                                            append(if (isEnterprisePlan) "مؤسسات • حتى ${plan.maxWorkers} عمال" else "فردية • عامل واحد")
+                                                            append(" • ")
+                                                            append(periodLabel)
+                                                            plan.operationsLimit?.let { append(" • حتى $it عملية") }
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = accent,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (plan.discountPercent > 0.0) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = AmberOrange.copy(alpha = 0.16f)
+                                                        ) {
+                                                            Text(
+                                                                text = "خصم ${plan.discountPercent.toInt()}%",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = AmberOrange,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (isCurrentPlan) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = EmeraldGreen.copy(alpha = 0.16f)
+                                                        ) {
+                                                            Text(
+                                                                text = "الحالية",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = EmeraldGreen,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    } else if (isUpgradePlan) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = EarnedBlue.copy(alpha = 0.16f)
+                                                        ) {
+                                                            Text(
+                                                                text = "ترقية",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = EarnedBlue,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (hasDetails) {
+                                                        Icon(
+                                                            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                            contentDescription = if (isExpanded) "إخفاء المميزات" else "عرض المميزات",
+                                                            tint = accent,
+                                                            modifier = Modifier.size(20.dp)
                                                         )
                                                     }
                                                 }
-                                                if (isCurrentPlan) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = EmeraldGreen.copy(alpha = 0.16f)
-                                                    ) {
+                                            }
+
+                                            // Compact Price + Duration + Expand Hint
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.Bottom,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = MoneyUtils.formatPlanDisplayPrice(finalPrice, plan.currency, plan.currencyName, plan.currencySymbol),
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = accent
+                                                    )
+                                                    if (plan.discountPercent > 0.0) {
                                                         Text(
-                                                            text = "الحالية",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = EmeraldGreen,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            text = MoneyUtils.formatPlanDisplayPrice(plan.price, plan.currency, plan.currencyName, plan.currencySymbol),
+                                                            style = MaterialTheme.typography.labelSmall.copy(textDecoration = TextDecoration.LineThrough),
+                                                            color = colors.textMuted
                                                         )
                                                     }
-                                                } else if (isUpgradePlan) {
+                                                }
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (hasDetails) {
+                                                        Text(
+                                                            text = if (isExpanded) "إخفاء المميزات" else "المميزات",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.textMuted,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    }
                                                     Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = EarnedBlue.copy(alpha = 0.16f)
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = accent.copy(alpha = 0.12f)
                                                     ) {
                                                         Text(
-                                                            text = "ترقية",
+                                                            text = "${plan.durationDays} يوم",
                                                             style = MaterialTheme.typography.labelSmall,
+                                                            color = accent,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = EarnedBlue,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                         )
                                                     }
                                                 }
                                             }
                                         }
 
-                                        if (plan.description.isNotBlank()) {
-                                            Text(
-                                                text = plan.description,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.textMuted,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-
-                                        if (featureBullets.isNotEmpty()) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                featureBullets.chunked(2).forEach { pair ->
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        pair.forEach { feature ->
+                                        // Expandable Description & Features (Accordion: only one open at a time)
+                                        AnimatedVisibility(
+                                            visible = isExpanded && hasDetails,
+                                            enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+                                            exit = shrinkVertically(tween(150)) + fadeOut(tween(100))
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp)
+                                                    .padding(bottom = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                                                if (plan.description.isNotBlank()) {
+                                                    Text(
+                                                        text = plan.description,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.textMuted
+                                                    )
+                                                }
+                                                if (featureBullets.isNotEmpty()) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        featureBullets.forEach { feature ->
                                                             Row(
-                                                                modifier = Modifier.weight(1f),
+                                                                modifier = Modifier.fillMaxWidth(),
                                                                 verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                             ) {
                                                                 Icon(
                                                                     imageVector = Icons.Default.CheckCircle,
                                                                     contentDescription = null,
                                                                     tint = accent,
-                                                                    modifier = Modifier.size(13.dp)
+                                                                    modifier = Modifier.size(14.dp)
                                                                 )
                                                                 Text(
                                                                     text = feature,
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = colors.textSub,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = colors.textSub
                                                                 )
                                                             }
-                                                        }
-                                                        if (pair.size == 1) {
-                                                            Spacer(modifier = Modifier.weight(1f))
                                                         }
                                                     }
                                                 }
                                             }
                                         }
 
-                                        HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
-
-                                        // Compact Price + Duration + CTA Block
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.Bottom,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Text(
-                                                    text = MoneyUtils.formatPlanDisplayPrice(finalPrice, plan.currency, plan.currencyName, plan.currencySymbol),
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = accent
-                                                )
-                                                if (plan.discountPercent > 0.0) {
-                                                    Text(
-                                                        text = MoneyUtils.formatPlanDisplayPrice(plan.price, plan.currency, plan.currencyName, plan.currencySymbol),
-                                                        style = MaterialTheme.typography.labelSmall.copy(textDecoration = TextDecoration.LineThrough),
-                                                        color = colors.textMuted
-                                                    )
-                                                }
-                                            }
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = accent.copy(alpha = 0.10f)
-                                            ) {
-                                                Text(
-                                                    text = "${plan.durationDays} يوم",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = accent,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                )
-                                            }
-                                        }
-
-                                        Button(
-                                            onClick = {
-                                                selectedPlanForTransfer = plan
-                                                lastWhatsAppUrl = null
-                                                whatsappLaunchFailed = false
-                                            },
-                                            enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
-                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        // Always-accessible Subscribe / Renew / Upgrade Button
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(min = 48.dp)
-                                                .testTag("subscribe_plan_button_${plan.code}")
+                                                .padding(horizontal = 12.dp)
+                                                .padding(bottom = 10.dp)
                                         ) {
-                                            Text(
-                                                text = when {
-                                                    isCurrentPlan -> "تجديد هذه الباقة"
-                                                    isUpgradePlan -> "ترقية إلى هذه الباقة"
-                                                    else -> "اشترك الآن"
+                                            Button(
+                                                onClick = {
+                                                    selectedPlanForTransfer = plan
+                                                    lastWhatsAppUrl = null
+                                                    whatsappLaunchFailed = false
                                                 },
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                style = MaterialTheme.typography.labelLarge
-                                            )
+                                                enabled = !isBusy && effectiveStatus != AccountStatus.BLOCKED,
+                                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("subscribe_plan_button_${plan.code}")
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isCurrentPlan -> "تجديد هذه الباقة"
+                                                        isUpgradePlan -> "ترقية إلى هذه الباقة"
+                                                        else -> "اشترك الآن"
+                                                    },
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                            }
                                         }
                                     }
                                 }

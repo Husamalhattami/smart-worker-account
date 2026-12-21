@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -450,6 +451,86 @@ class SmartWorkerFeaturePackTest {
         composeRule.onNodeWithTag("paywall_tier_enterprise_tab").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("paywall_plan_card_ent_monthly").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp")
+    fun paywallPlansAccordionExpandsOneAtATimeAndCollapsesOnSecondTap() {
+        composeRule.setContent {
+            SubscriptionPaywallDialog(
+                account = testAccount(
+                    localUserId = "u1",
+                    displayName = "أحمد",
+                    accountStatus = AccountStatus.TRIAL,
+                    accountTier = AccountTier.INDIVIDUAL
+                ),
+                plans = listOf(
+                    CachedPlanEntity(
+                        id = "p-1",
+                        code = "ind_m",
+                        name = "باقة شهرية",
+                        description = "وصف الشهرية",
+                        billingPeriod = "MONTHLY",
+                        price = 2000.0,
+                        currency = "YER",
+                        durationDays = 30,
+                        discountPercent = 10.0,
+                        accountTier = AccountTier.INDIVIDUAL,
+                        maxWorkers = 1,
+                        features = "ميزة شهرية فريدة"
+                    ),
+                    CachedPlanEntity(
+                        id = "p-2",
+                        code = "ind_y",
+                        name = "باقة سنوية",
+                        description = "وصف السنوية",
+                        billingPeriod = "YEARLY",
+                        price = 18000.0,
+                        currency = "YER",
+                        durationDays = 365,
+                        discountPercent = 20.0,
+                        accountTier = AccountTier.INDIVIDUAL,
+                        maxWorkers = 1,
+                        features = "ميزة سنوية فريدة"
+                    )
+                ),
+                payments = emptyList(),
+                isBusy = false,
+                onSubmitManualPayment = { _, _, _, _ -> },
+                onRefreshStatus = {},
+                onOpenAuth = {},
+                onExportBackup = {},
+                onDismiss = {}
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Initially both collapsed -> features hidden, subscribe buttons still visible
+        assertEquals(0, composeRule.onAllNodesWithText("ميزة شهرية فريدة").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("ميزة سنوية فريدة").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("subscribe_plan_button_ind_m").performScrollTo().assertIsDisplayed()
+
+        // Open first plan -> first features visible, second hidden
+        composeRule.onNodeWithText("باقة شهرية").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("ميزة شهرية فريدة").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("ميزة سنوية فريدة").fetchSemanticsNodes().size)
+
+        // Open second plan -> second features visible, first automatically closed
+        composeRule.onNodeWithText("باقة سنوية").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("ميزة سنوية فريدة").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("ميزة شهرية فريدة").fetchSemanticsNodes().size)
+
+        // Tap second plan again -> collapses
+        composeRule.onNodeWithText("باقة سنوية").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithText("ميزة سنوية فريدة").fetchSemanticsNodes().size)
+
+        // Dynamic version string matches BuildConfig.VERSION_NAME
+        val arStrings = com.example.util.LanguageStrings(com.example.util.AppLanguage.ARABIC)
+        assertTrue(arStrings.currentVersionText.contains("v${com.example.BuildConfig.VERSION_NAME}"))
+        assertFalse(arStrings.currentVersionText.contains("v1.3.1"))
     }
 
     @Test
