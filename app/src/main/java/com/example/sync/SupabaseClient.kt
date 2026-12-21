@@ -3,6 +3,7 @@ package com.example.sync
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
+import com.example.util.AppErrorFormatter
 import com.example.util.SecurePrefsHelper
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -2567,6 +2568,10 @@ object SupabaseClient : SupabaseTransport {
         val existingFetch = fetchOwnProfileFallback(context, session)
         if (existingFetch is TransportCallResult.Success && existingFetch.data.found) {
             return existingFetch
+        } else if (existingFetch is TransportCallResult.HttpError) {
+            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles HttpError: code=${existingFetch.code}, msg=${sanitizeAuthBodyForLog(existingFetch.message)}")
+        } else if (existingFetch is TransportCallResult.NetworkError) {
+            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles NetworkError: ${existingFetch.message}")
         }
 
         // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
@@ -2608,17 +2613,51 @@ object SupabaseClient : SupabaseTransport {
                 if (resp.code == 409) {
                     return fetchOwnProfileFallback(context, session)
                 }
-                Log.e(TAG_AUTH, "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
-                if (rpcRes is TransportCallResult.HttpError) {
-                    TransportCallResult.HttpError(rpcRes.code, rpcRes.message, rpcRes.isRetryable)
+                val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
+                    "priorRpc=${rpcRes.code}/${AppErrorFormatter.extractServerCode(rpcRes.message).orEmpty()}"
                 } else {
-                    TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                    "priorRpc=${rpcRes::class.simpleName}"
                 }
+                Log.e(
+                    TAG_AUTH,
+                    "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, $rpcNote, detail=${sanitizeAuthBodyForLog(text)}"
+                )
+                resolveEnsureProfileFallbackError(
+                    rpcRes = rpcRes,
+                    restStatusCode = resp.code,
+                    restBody = text
+                )
             }
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
+    }
+
+    internal fun resolveEnsureProfileFallbackError(
+        rpcRes: TransportCallResult<JSONObject>,
+        restStatusCode: Int,
+        restBody: String
+    ): TransportCallResult.HttpError {
+        val cleanRestBody = restBody.trim()
+        val restRetryable = restStatusCode >= 500 || restStatusCode == 429
+        // Never mask the actual POST /rest/v1/profiles failure (e.g. 403/42501 or 400/PGRST204)
+        // behind an earlier ensure_current_profile RPC error (e.g. 404/PGRST202).
+        if (cleanRestBody.isNotBlank()) {
+            return TransportCallResult.HttpError(
+                restStatusCode,
+                cleanRestBody,
+                restRetryable
+            )
+        }
+        val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
+            val detail = AppErrorFormatter.extractServerCode(rpcRes.message)
+            if (detail.isNullOrBlank()) "RPC ${rpcRes.code}" else "RPC ${rpcRes.code}/$detail"
+        } else {
+            null
+        }
+        val msg = listOfNotNull("POST /profiles failed (HTTP $restStatusCode)", rpcNote).joinToString(" | ")
+        return TransportCallResult.HttpError(restStatusCode, msg, restRetryable)
     }
 
     override suspend fun checkProfileIsAdmin(
