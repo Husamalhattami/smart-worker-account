@@ -207,11 +207,77 @@ class AdminDashboardAccessTest {
         assertFalse(signedOut.isAuthenticatedUser)
         assertEquals(1, SyncDatabase.getInstance(context).syncDao().getPendingCountDirect())
     }
+
+    @Test
+    fun grantReferralRewardPgrst202ShowsActionableArabicMessage() = runTest {
+        val transport = InMemoryAdminSupabaseTransport(defaultIsAdmin = true)
+        transport.nextGrantReferralResult = TransportCallResult.HttpError(
+            code = 404,
+            message = "{\"code\":\"PGRST202\",\"message\":\"Could not find the function public.grant_referral_reward in the schema cache\"}",
+            isRetryable = false
+        )
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true })
+
+        val login = SyncManager.signInCloudCredentials(context, "admin@example.com", "AdminPass123!")
+        assertTrue(login is AuthActionResult.Success)
+
+        val res = SyncManager.adminGrantReferralReward(
+            context,
+            GrantReferralRewardRequest(
+                invitedProfileId = "invited-1",
+                rewardType = "DAYS",
+                rewardValue = "10 أيام",
+                rewardDays = 10,
+                rewardTarget = "REFERRER",
+                reason = "مكافأة تجريبية"
+            )
+        )
+        assertTrue(res is AdminActionResult.Error)
+        val msg = (res as AdminActionResult.Error).message
+        assertTrue("Expected PGRST202 mention in Arabic error, got: $msg", msg.contains("PGRST202"))
+        assertTrue("Expected SQL file mention in Arabic error, got: $msg", msg.contains("audit_and_referrals_upgrade.sql"))
+        assertTrue("Expected Arabic reload schema guidance, got: $msg", msg.contains("grant_referral_reward"))
+    }
+
+    @Test
+    fun grantReferralRewardDuplicateOrFalseResultIsRejected() = runTest {
+        val transport = InMemoryAdminSupabaseTransport(defaultIsAdmin = true)
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true })
+
+        val login = SyncManager.signInCloudCredentials(context, "admin@example.com", "AdminPass123!")
+        assertTrue(login is AuthActionResult.Success)
+
+        val req = GrantReferralRewardRequest(
+            invitedProfileId = "invited-dup-1",
+            rewardType = "DAYS",
+            rewardValue = "7 أيام",
+            rewardDays = 7,
+            rewardTarget = "REFERRER",
+            reason = "اختبار منع التكرار"
+        )
+
+        // 1) Transport returns Success(false) -> must NOT be reported as Success
+        transport.nextGrantReferralResult = TransportCallResult.Success(false)
+        val falseRes = SyncManager.adminGrantReferralReward(context, req)
+        assertTrue("Success(false) must become AdminActionResult.Error", falseRes is AdminActionResult.Error)
+        assertTrue((falseRes as AdminActionResult.Error).message.contains("مسبقاً"))
+
+        // 2) Transport returns HttpError(409, already_granted) -> clear duplicate message
+        transport.nextGrantReferralResult = TransportCallResult.HttpError(
+            code = 409,
+            message = "تم منح مكافأة هذه الدعوة مسبقاً ولا يمكن تكرارها.",
+            isRetryable = false
+        )
+        val dupRes = SyncManager.adminGrantReferralReward(context, req)
+        assertTrue(dupRes is AdminActionResult.Error)
+        assertTrue((dupRes as AdminActionResult.Error).message.contains("مسبقاً"))
+    }
 }
 
 private class InMemoryAdminSupabaseTransport(
     private val defaultIsAdmin: Boolean
 ) : FakeSupabaseTransport() {
+    var nextGrantReferralResult: TransportCallResult<Boolean>? = null
 
     private var trialCfg = AdminTrialConfigDto()
     private val plans = mutableListOf(
@@ -457,5 +523,14 @@ private class InMemoryAdminSupabaseTransport(
             }
         }
         return TransportCallResult.Success(true)
+    }
+
+    override suspend fun adminGrantReferralReward(
+        context: Context,
+        session: SupabaseSession,
+        request: GrantReferralRewardRequest
+    ): TransportCallResult<Boolean> {
+        if (!defaultIsAdmin) return TransportCallResult.HttpError(403, "Forbidden", false)
+        return nextGrantReferralResult ?: TransportCallResult.Success(true)
     }
 }

@@ -381,6 +381,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _isPlansRefreshing = MutableStateFlow(false)
     val isPlansRefreshing: StateFlow<Boolean> = _isPlansRefreshing.asStateFlow()
+    @Volatile
+    private var lastAutoPlansRefreshMs: Long = 0L
 
     private val _plansSyncError = MutableStateFlow<String?>(null)
     val plansSyncError: StateFlow<String?> = _plansSyncError.asStateFlow()
@@ -1108,8 +1110,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshSubscriptionStatus(isManual: Boolean = false) {
         if (_isPlansRefreshing.value) return
+        val nowMs = System.currentTimeMillis()
+        if (!isManual && lastAutoPlansRefreshMs > 0L && (nowMs - lastAutoPlansRefreshMs) < 30_000L) {
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _isPlansRefreshing.value = true
+            if (!isManual) {
+                lastAutoPlansRefreshMs = nowMs
+            }
             if (isManual) {
                 _plansSyncError.value = null
             }

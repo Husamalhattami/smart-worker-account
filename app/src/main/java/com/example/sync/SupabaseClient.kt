@@ -3308,7 +3308,27 @@ object SupabaseClient : SupabaseTransport {
             .put("p_reason", request.reason.trim())
             .put("p_queue_sms", request.queueSms)
         return when (val res = callRpc(session, "grant_referral_reward", params)) {
-            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.Success -> {
+                val body = res.data
+                val succeeded = body.optBoolean("success", true)
+                val alreadyGranted = body.optBoolean("already_granted", false)
+                if (!succeeded || alreadyGranted) {
+                    val serverMessage = body.optString("message", "").trim().ifBlank {
+                        if (alreadyGranted) {
+                            "تم منح مكافأة هذه الدعوة مسبقاً ولا يمكن تكرارها."
+                        } else {
+                            "تعذر منح مكافأة الدعوة."
+                        }
+                    }
+                    TransportCallResult.HttpError(
+                        code = if (alreadyGranted) 409 else 400,
+                        message = serverMessage,
+                        isRetryable = false
+                    )
+                } else {
+                    TransportCallResult.Success(true)
+                }
+            }
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured

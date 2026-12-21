@@ -189,6 +189,7 @@ fun AdminDashboardDialog(
     val locallyRewardedInvitedIds = remember { mutableStateListOf<String>() }
 
     val grantedInvitedIds = remember(snapshot?.referrals, snapshot?.adminActions, locallyRewardedInvitedIds.size) {
+        val invitedIdRegex = Regex("invited_profile_id\"\\s*:\\s*\"([^\"]+)\"")
         buildSet {
             addAll(locallyRewardedInvitedIds)
             snapshot?.referrals.orEmpty()
@@ -198,7 +199,7 @@ fun AdminDashboardDialog(
                 if (act.actionType.equals("GRANT_REFERRAL_REWARD", ignoreCase = true) ||
                     act.reason.contains("مكافأة دعوة")
                 ) {
-                    val match = Regex("invited_profile_id\"\\s*:\\s*\"([^\"]+)\"").find(act.newValueJson)
+                    val match = invitedIdRegex.find(act.newValueJson)
                     match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let(::add)
                 }
             }

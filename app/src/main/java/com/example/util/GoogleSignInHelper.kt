@@ -266,7 +266,7 @@ object GoogleSignInHelper {
                 detail = detail
             )
             val msg = if (technical) {
-                "تعذر إكمال التحقق من Google Play للأمان (غالباً بسبب اختلاف بصمة SHA-1 للتطبيق أو إعدادات Google Cloud). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه."
+                "تعذر إكمال التحقق من Google Play للأمان (غالباً بسبب عدم مطابقة بصمة SHA-1 لنسخة Debug أو Release أو إعدادات عميل Android لحزمة ${context.packageName} في Google Cloud). يمكنك استخدام الدخول الآمن عبر صفحة Google أدناه."
             } else {
                 "لم تكتمل مصادقة Google داخل النافذة المنبثقة. إذا فشل الاختيار بعد تحديد الحساب، استخدم الدخول الآمن عبر صفحة Google أدناه."
             }

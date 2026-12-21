@@ -1456,3 +1456,8 @@ $$;
 REVOKE ALL ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) FROM anon;
 GRANT EXECUTE ON FUNCTION public.admin_get_dashboard_snapshot(integer, integer, integer, integer) TO authenticated;
+
+-- Ensure PostgREST refreshes its RPC/schema cache immediately so newly created
+-- functions such as public.grant_referral_reward do not fail with PGRST202.
+NOTIFY pgrst, 'reload schema';
+

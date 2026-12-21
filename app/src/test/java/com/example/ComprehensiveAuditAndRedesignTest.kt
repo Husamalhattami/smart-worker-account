@@ -623,6 +623,10 @@ class ComprehensiveAuditAndRedesignTest {
         assertFalse(sql.uppercase().contains("TRUNCATE "))
         assertFalse("SQL must NOT alter otp_requests", sql.contains("ALTER TABLE public.otp_requests"))
         assertFalse("SQL must NOT create otp_requests", sql.contains("CREATE TABLE IF NOT EXISTS public.otp_requests"))
+        assertTrue(
+            "SQL must reload PostgREST schema cache to avoid PGRST202 on grant_referral_reward",
+            sql.contains("NOTIFY pgrst, 'reload schema';")
+        )
     }
 
     @Test

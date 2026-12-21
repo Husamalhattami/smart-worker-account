@@ -2858,6 +2858,14 @@ object SyncManager {
         val base = when {
             code == 401 || code == 403 || raw.contains("Forbidden", ignoreCase = true) || raw.contains("admin privilege", ignoreCase = true) ->
                 "غير مصرح: هذه العملية تتطلب صلاحية أدمن معتمدة من الخادم."
+            raw.contains("PGRST202", ignoreCase = true) && raw.contains("grant_referral_reward", ignoreCase = true) ->
+                "تعذر العثور على دالة منح المكافآت (grant_referral_reward) في الخادم (PGRST202). يرجى تشغيل ملف supabase/audit_and_referrals_upgrade.sql في SQL Editor ثم إعادة تحميل المخطط (NOTIFY pgrst, 'reload schema';)."
+            raw.contains("PGRST202", ignoreCase = true) || raw.contains("Could not find the function", ignoreCase = true) ->
+                "الدالة الإدارية المطلوبة غير منشورة بعد على الخادم أو تحتاج تحديث ذاكرة المخطط (PGRST202). يرجى تنفيذ ملف الترقية SQL وتحديث المخطط."
+            code == 409 || raw.contains("already_granted", ignoreCase = true) || raw.contains("مسبقاً") ->
+                raw.takeIf { it.contains("مكافأة") } ?: "تم منح مكافأة هذه الدعوة مسبقاً ولا يمكن تكرارها."
+            raw.contains("نفسه") || raw.contains("self-referral", ignoreCase = true) ->
+                "لا يمكن منح مكافأة لدعوة ذاتية."
             else -> "تعذر تنفيذ العملية الإدارية: $raw"
         }
         return AppErrorFormatter.withCode(base, AppErrorFormatter.httpCode("ADMIN", code, raw))
@@ -3035,6 +3043,14 @@ object SyncManager {
         if (guardErr != null || session == null) return guardErr ?: AdminActionResult.Error("غير مصرح")
         val res = transport.adminGrantReferralReward(context, session, request)
         if (res !is TransportCallResult.Success) return mapAdminTransportFailure(context, res)
+        if (!res.data) {
+            return AdminActionResult.Error(
+                AppErrorFormatter.withCode(
+                    "تم منح مكافأة هذه الدعوة مسبقاً ولا يمكن تكرارها.",
+                    "ADMIN-REFERRAL-ALREADY-GRANTED"
+                )
+            )
+        }
         return adminLoadDashboardSnapshot(context)
     }
 

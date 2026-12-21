@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PersonAddAlt1
@@ -122,11 +123,18 @@ internal fun AdminReferralsTab(
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
 
-    val totalCount = referrals.size
-    val pendingCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.PENDING }
-    val eligibleCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.ELIGIBLE }
-    val grantedCount = referrals.count { it.status == InviteReferralHelper.ReferralStatus.GRANTED }
-    val failedSmsCount = referrals.count { it.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED }
+    val referralStats = remember(referrals) {
+        val pending = referrals.count { it.status == InviteReferralHelper.ReferralStatus.PENDING }
+        val eligible = referrals.count { it.status == InviteReferralHelper.ReferralStatus.ELIGIBLE }
+        val granted = referrals.count { it.status == InviteReferralHelper.ReferralStatus.GRANTED }
+        val failedSms = referrals.count { it.smsStatus == InviteReferralHelper.SmsRequestStatus.FAILED }
+        listOf(referrals.size, pending, eligible, granted, failedSms)
+    }
+    val totalCount = referralStats[0]
+    val pendingCount = referralStats[1]
+    val eligibleCount = referralStats[2]
+    val grantedCount = referralStats[3]
+    val failedSmsCount = referralStats[4]
 
     val filtered = remember(referrals, query, statusFilter) {
         val q = query.trim().lowercase(Locale.US)
@@ -148,13 +156,15 @@ internal fun AdminReferralsTab(
         }
     }
 
-    val filterChoices = buildList {
-        add("ALL" to "الكل ($totalCount)")
-        add(InviteReferralHelper.ReferralStatus.ELIGIBLE to "مستحقة ($eligibleCount)")
-        add(InviteReferralHelper.ReferralStatus.PENDING to "معلقة ($pendingCount)")
-        add(InviteReferralHelper.ReferralStatus.GRANTED to "ممنوحة ($grantedCount)")
-        if (failedSmsCount > 0) {
-            add("SMS_FAILED" to "SMS فشل ($failedSmsCount)")
+    val filterChoices = remember(totalCount, eligibleCount, pendingCount, grantedCount, failedSmsCount) {
+        buildList {
+            add("ALL" to "الكل ($totalCount)")
+            add(InviteReferralHelper.ReferralStatus.ELIGIBLE to "مستحقة ($eligibleCount)")
+            add(InviteReferralHelper.ReferralStatus.PENDING to "معلقة ($pendingCount)")
+            add(InviteReferralHelper.ReferralStatus.GRANTED to "ممنوحة ($grantedCount)")
+            if (failedSmsCount > 0) {
+                add("SMS_FAILED" to "SMS فشل ($failedSmsCount)")
+            }
         }
     }
 
@@ -226,6 +236,16 @@ internal fun AdminReferralsTab(
                 onValueChange = { query = it },
                 placeholder = { Text("ابحث باسم الداعي، المدعو، الهاتف أو رمز الدعوة...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+                        }
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
