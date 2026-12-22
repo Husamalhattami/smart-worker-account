@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.min
 
@@ -477,6 +478,15 @@ object SyncManager {
             )
         }
 
+        if (transport === SupabaseClient && !isInternetAvailable(context)) {
+            return@withLock SyncRunResult.RetryLater(
+                AppErrorFormatter.withCode(
+                    "لا يوجد اتصال بالإنترنت حالياً؛ تم حفظ العمليات محلياً وستُرسل عند عودة الاتصال.",
+                    "SYNC-OFFLINE"
+                )
+            )
+        }
+
         val sessionRes = transport.ensureSession(context)
         val session = when (sessionRes) {
             is TransportCallResult.Success -> sessionRes.data
@@ -497,15 +507,16 @@ object SyncManager {
                 }
                 return@withLock SyncRunResult.RetryLater(
                     AppErrorFormatter.withCode(
-                        "خطأ في المصادقة (${sessionRes.code})",
-                        AppErrorFormatter.httpCode("SYNC-SESS", sessionRes.code, sessionRes.message)
+                        friendlySyncError("التحقق من الجلسة", sessionRes.code, sessionRes.message),
+                        AppErrorFormatter.httpCode("SYNC-SESS", sessionRes.code, sessionRes.message),
+                        replaceExisting = true
                     )
                 )
             }
             is TransportCallResult.NetworkError -> {
                 return@withLock SyncRunResult.RetryLater(
                     AppErrorFormatter.withCode(
-                        sessionRes.message,
+                        "تعذر الاتصال بالخادم أثناء التحقق من الجلسة: ${sessionRes.message}",
                         AppErrorFormatter.networkCode("SYNC-SESS", sessionRes.message)
                     )
                 )
@@ -515,8 +526,17 @@ object SyncManager {
         val meta = DeviceIdentityProvider.getDeviceMetadata(context)
         val firstInstall = dao.getFirstInstallEvent()
 
-        // 1) Bootstrap or link profile idempotently
-        var account = account0
+        // Ensure localUserId is a single consistent valid UUID across bootstrap, batch sync, and status RPCs.
+        var account = if (SupabaseClient.isValidUuid(account0.localUserId)) {
+            account0
+        } else {
+            val repaired = account0.copy(localUserId = SupabaseClient.ensureValidUuid(account0.localUserId))
+            upsertSealedAccount(context, dao, repaired)
+            Log.w(TAG, "Repaired malformed localUserId before syncNow for supabaseUserId=${session.userId}")
+            repaired
+        }
+
+        // 1) Bootstrap or link profile idempotently (with safe recovery fallback on HTTP errors)
         when (val bootRes = transport.bootstrapOfflineAccount(context, session, account, meta, firstInstall)) {
             is TransportCallResult.Success -> {
                 account = applyServerStatus(context, dao, account, bootRes.data, session)
@@ -524,15 +544,48 @@ object SyncManager {
                     dao.markInstallEventSent(inst.installId, wallClockProvider())
                 }
             }
-            is TransportCallResult.HttpError -> return@withLock SyncRunResult.RetryLater(
-                AppErrorFormatter.withCode(
-                    bootRes.message,
-                    AppErrorFormatter.httpCode("SYNC-BOOT", bootRes.code, bootRes.message)
-                )
-            )
+            is TransportCallResult.HttpError -> {
+                Log.w(TAG, "syncNow bootstrapOfflineAccount HttpError: code=${bootRes.code}, msg=${bootRes.message}")
+                val isAuthOrPermError = bootRes.code == 401 || bootRes.code == 403
+                if (isAuthOrPermError) {
+                    return@withLock SyncRunResult.RetryLater(
+                        AppErrorFormatter.withCode(
+                            friendlySyncError("تهيئة الحساب", bootRes.code, bootRes.message),
+                            AppErrorFormatter.httpCode("SYNC-BOOT", bootRes.code, bootRes.message),
+                            replaceExisting = true
+                        )
+                    )
+                }
+                when (
+                    val rec = recoverOrEnsureProfileAfterBootstrapHttpError(
+                        context = context,
+                        session = session,
+                        account = account,
+                        meta = meta,
+                        firstInstall = firstInstall,
+                        bootRes = bootRes,
+                        codePrefix = "SYNC-BOOT",
+                        actionLabel = "تعذر تشغيل دالة تهيئة الحساب الكاملة"
+                    )
+                ) {
+                    is ProfileBootstrapRecoveryResult.Recovered -> {
+                        account = applyServerStatus(context, dao, account, rec.status, session)
+                    }
+                    is ProfileBootstrapRecoveryResult.Failed -> {
+                        val detailed = friendlySyncError("تهيئة الحساب", bootRes.code, bootRes.message)
+                        return@withLock SyncRunResult.RetryLater(
+                            AppErrorFormatter.withCode(
+                                detailed,
+                                AppErrorFormatter.httpCode("SYNC-BOOT", bootRes.code, bootRes.message),
+                                replaceExisting = true
+                            )
+                        )
+                    }
+                }
+            }
             is TransportCallResult.NetworkError -> return@withLock SyncRunResult.RetryLater(
                 AppErrorFormatter.withCode(
-                    bootRes.message,
+                    "تعذر الاتصال بالخادم أثناء تهيئة الحساب: ${bootRes.message}",
                     AppErrorFormatter.networkCode("SYNC-BOOT", bootRes.message)
                 )
             )
@@ -578,11 +631,13 @@ object SyncManager {
                 }
                 is TransportCallResult.HttpError -> {
                     val backoffMs = 30_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
-                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, batchRes.message)
+                    val detailed = friendlySyncError("إرسال دفعة المزامنة", batchRes.code, batchRes.message)
+                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, detailed)
                     return@withLock SyncRunResult.RetryLater(
                         AppErrorFormatter.withCode(
-                            batchRes.message,
-                            AppErrorFormatter.httpCode("SYNC-BATCH", batchRes.code, batchRes.message)
+                            detailed,
+                            AppErrorFormatter.httpCode("SYNC-BATCH", batchRes.code, batchRes.message),
+                            replaceExisting = true
                         )
                     )
                 }
@@ -661,8 +716,9 @@ object SyncManager {
                             Log.e(TAG_PLANS_SYNC, "fetchPublicPlansAndConfig HttpError: code=${pubRes.code}, msg=${pubRes.message}")
                             PlansRefreshOutcome.Error(
                                 AppErrorFormatter.withCode(
-                                    "فشل تحديث الباقات من الخادم (HTTP ${pubRes.code}). تم الإبقاء على الباقات المحفوظة محلياً.",
-                                    AppErrorFormatter.httpCode("PLANS-PUB", pubRes.code, pubRes.message)
+                                    friendlySyncError("تحديث الباقات", pubRes.code, pubRes.message),
+                                    AppErrorFormatter.httpCode("PLANS-PUB", pubRes.code, pubRes.message),
+                                    replaceExisting = true
                                 ),
                                 account
                             )
@@ -693,10 +749,10 @@ object SyncManager {
                 val msg = if (isReauth) {
                     "انتهت جلسة الحساب، يرجى إعادة تسجيل الدخول لتحديث الحالة والباقات."
                 } else {
-                    "تعذر التحقق من الجلسة السحابية (HTTP ${sessionRes.code}): ${sessionRes.message}"
+                    friendlySyncError("التحقق من الجلسة لتحديث الباقات", sessionRes.code, sessionRes.message)
                 }
                 val code = if (isReauth) "PLANS-REAUTH" else AppErrorFormatter.httpCode("PLANS-SESS", sessionRes.code, sessionRes.message)
-                return@withLock PlansRefreshOutcome.Error(AppErrorFormatter.withCode(msg, code), account)
+                return@withLock PlansRefreshOutcome.Error(AppErrorFormatter.withCode(msg, code, replaceExisting = true), account)
             }
             is TransportCallResult.NetworkError -> {
                 Log.e(TAG_PLANS_SYNC, "ensureSession NetworkError: ${sessionRes.message}")
@@ -718,7 +774,7 @@ object SyncManager {
 
         return@withLock when (val res = transport.fetchAccountStatus(context, session, account)) {
             is TransportCallResult.Success -> {
-                val updated = if (!res.data.found) {
+                var updated = if (!res.data.found) {
                     Log.d(TAG_PLANS_SYNC, "fetchAccountStatus found=false, calling bootstrapOfflineAccount")
                     when (
                         val boot = transport.bootstrapOfflineAccount(
@@ -732,8 +788,9 @@ object SyncManager {
                             Log.e(TAG_PLANS_SYNC, "bootstrapOfflineAccount HttpError: code=${boot.code}, msg=${boot.message}")
                             return@withLock PlansRefreshOutcome.Error(
                                 AppErrorFormatter.withCode(
-                                    "فشل تحديث حالة الحساب والباقات (HTTP ${boot.code}).",
-                                    AppErrorFormatter.httpCode("PLANS-BOOT", boot.code, boot.message)
+                                    friendlySyncError("تحديث حالة الحساب والباقات", boot.code, boot.message),
+                                    AppErrorFormatter.httpCode("PLANS-BOOT", boot.code, boot.message),
+                                    replaceExisting = true
                                 ),
                                 account
                             )
@@ -758,17 +815,47 @@ object SyncManager {
                 } else {
                     applyServerStatus(context, dao, account, res.data, session)
                 }
+                // Fallback: if authenticated status RPC returned zero plans, try public plans endpoint.
+                var fallbackPlansError: String? = null
+                if (res.data.plans.isEmpty() && dao.getPlansDirect().isEmpty()) {
+                    when (val pubRes = transport.fetchPublicPlansAndConfig(context)) {
+                        is TransportCallResult.Success -> {
+                            if (pubRes.data.plans.isNotEmpty()) {
+                                updated = applyPublicPlansAndConfig(context, dao, updated, pubRes.data)
+                            }
+                        }
+                        is TransportCallResult.HttpError -> {
+                            fallbackPlansError = AppErrorFormatter.withCode(
+                                friendlySyncError("جلب الباقات", pubRes.code, pubRes.message),
+                                AppErrorFormatter.httpCode("PLANS-PUB", pubRes.code, pubRes.message),
+                                replaceExisting = true
+                            )
+                        }
+                        is TransportCallResult.NetworkError -> {
+                            fallbackPlansError = AppErrorFormatter.withCode(
+                                "تعذر الاتصال بالخادم لجلب الباقات: ${pubRes.message}",
+                                AppErrorFormatter.networkCode("PLANS-PUB", pubRes.message)
+                            )
+                        }
+                        TransportCallResult.NotConfigured -> Unit
+                    }
+                }
                 val finalAcc = verifyAndPersistAdminFlag(context, dao, updated, session)
                 val cachedCount = dao.getPlansDirect().size
                 Log.d(TAG_PLANS_SYNC, "refreshStatusFromServer completed: serverPlans=${res.data.plans.size}, totalCachedPlans=$cachedCount")
-                PlansRefreshOutcome.Success(finalAcc, cachedCount)
+                if (cachedCount == 0 && fallbackPlansError != null) {
+                    PlansRefreshOutcome.Error(fallbackPlansError, finalAcc)
+                } else {
+                    PlansRefreshOutcome.Success(finalAcc, cachedCount)
+                }
             }
             is TransportCallResult.HttpError -> {
                 Log.e(TAG_PLANS_SYNC, "fetchAccountStatus HttpError: code=${res.code}, msg=${res.message}")
                 PlansRefreshOutcome.Error(
                     AppErrorFormatter.withCode(
-                        "فشل تحديث الباقات من الخادم (HTTP ${res.code}). تم الإبقاء على الباقات المحفوظة محلياً.",
-                        AppErrorFormatter.httpCode("PLANS", res.code, res.message)
+                        "${friendlySyncError("تحديث الباقات من الخادم", res.code, res.message)} تم الإبقاء على الباقات المحفوظة محلياً.",
+                        AppErrorFormatter.httpCode("PLANS", res.code, res.message),
+                        replaceExisting = true
                     ),
                     account
                 )
@@ -4141,6 +4228,8 @@ object SyncManager {
                 combined.contains("Token has expired", ignoreCase = true) ||
                 combined.contains("INVALID_OTP_FORMAT", ignoreCase = true) ->
                 "رمز التحقق غير صحيح أو انتهت صلاحيته، يرجى إعادة المحاولة أو طلب رمز جديد." to "AUTH-OTP-INVALID"
+            combined.contains("Missing phone or otp payload", ignoreCase = true) ->
+                "رفضت بوابة الرسائل طلب تأكيد الرقم بسبب نقص حقل رقم الهاتف الجديد (phone/new_phone). يرجى تحديث دالة smart-sms-gateway على Supabase." to "AUTH-SMS-HOOK-PAYLOAD"
             combined.contains("sms_send_failed", ignoreCase = true) ||
                 combined.contains("sending confirmation sms", ignoreCase = true) ||
                 combined.contains("Smart-SMS-Gateway", ignoreCase = true) ->
@@ -4193,6 +4282,67 @@ object SyncManager {
                 "تعذر إتمام الطلب: ${combined.take(180)}" to (extracted?.let { "AUTH-$it" } ?: "AUTH-ERR")
         }
         return AppErrorFormatter.withCode(message, errCode)
+    }
+
+    internal fun friendlySyncError(stage: String, httpCode: Int, rawMessage: String): String {
+        val trimmed = rawMessage.trim()
+        val parsedDetail = if (trimmed.startsWith("{")) {
+            try {
+                val obj = JSONObject(trimmed)
+                val code = listOf("code", "error_code").firstNotNullOfOrNull {
+                    obj.optString(it, "").trim().takeIf { s -> s.isNotBlank() }
+                }.orEmpty()
+                val msg = listOf("message", "msg", "error_description", "error", "details", "hint")
+                    .firstNotNullOfOrNull {
+                        obj.optString(it, "").trim().takeIf { s -> s.isNotBlank() && !s.equals("null", ignoreCase = true) }
+                    }.orEmpty()
+                listOf(code, msg).filter { it.isNotBlank() }.joinToString(": ")
+            } catch (_: Exception) {
+                trimmed.replace("{", "").replace("}", "")
+            }
+        } else {
+            trimmed
+        }
+        val combined = parsedDetail.ifBlank { trimmed }.trim()
+        val lower = combined.lowercase(Locale.US)
+        val missingFn = Regex("""public\.([a-zA-Z0-9_]+)""").find(combined)?.groupValues?.getOrNull(1)
+        return when {
+            lower.contains("plans_parse_error") ->
+                "فشل $stage بسبب تنسيق بيانات غير صالح من الخادم."
+            lower.contains("pgrst202") || lower.contains("could not find the function") -> {
+                if (!missingFn.isNullOrBlank()) {
+                    "فشل $stage (HTTP $httpCode): الدالة السحابية ($missingFn) غير موجودة على Supabase. يرجى تنفيذ ملف الترقية (Migration) أولاً."
+                } else {
+                    "فشل $stage (HTTP $httpCode): إحدى الدوال المطلوبة غير موجودة في قاعدة البيانات السحابية. يرجى تنفيذ ملف الترقية أولاً."
+                }
+            }
+            lower.contains("pgrst204") || lower.contains("42703") || lower.contains("column") && lower.contains("does not exist") ->
+                "فشل $stage (HTTP $httpCode): عدم تطابق في أعمدة قاعدة البيانات السحابية ($combined)."
+            lower.contains("42p01") || lower.contains("relation") && lower.contains("does not exist") ->
+                "فشل $stage (HTTP $httpCode): جدول مطلوب غير موجود في قاعدة البيانات السحابية."
+            lower.contains("42883") ->
+                "فشل $stage (HTTP $httpCode): عدم تطابق في معاملات دالة قاعدة البيانات."
+            lower.contains("42501") || lower.contains("permission denied") || lower.contains("row-level security") ->
+                "فشل $stage (HTTP $httpCode): صلاحية الوصول مرفوضة بسبب سياسات الحماية (RLS) أو صلاحيات المستخدم."
+            lower.contains("22p02") || lower.contains("invalid input syntax for type uuid") ->
+                "فشل $stage (HTTP $httpCode): تنسيق معرّف الحساب أو العملية (UUID) غير صالح."
+            lower.contains("23505") || lower.contains("duplicate key") ->
+                "فشل $stage (HTTP $httpCode): تعارض في معرّف الحساب المكرر على الخادم."
+            lower.contains("profile not bootstrapped") ->
+                "فشل $stage (HTTP $httpCode): ملف الحساب غير منشأ في جدول profiles بعد."
+            httpCode == 401 || lower.contains("reauth_required") || lower.contains("jwt") || lower.contains("authentication required") ->
+                "فشل $stage (HTTP $httpCode): انتهت جلسة تسجيل الدخول أو غير صالحة. يرجى إعادة تسجيل الدخول."
+            httpCode == 403 ->
+                "فشل $stage (HTTP 403): الحساب غير مصرح له بهذه العملية أو موقوف مؤقتاً."
+            httpCode == 429 ->
+                "فشل $stage (HTTP 429): تم تجاوز الحد المسموح من الطلبات مؤقتاً، يرجى الانتظار قليلاً."
+            httpCode >= 500 ->
+                "فشل $stage (HTTP $httpCode): خطأ داخلي في الخادم السحابي${if (combined.isNotBlank()) " (${combined.take(160)})" else ""}."
+            combined.isNotBlank() ->
+                "فشل $stage (HTTP $httpCode): ${combined.take(180)}"
+            else ->
+                "فشل $stage (HTTP $httpCode)."
+        }
     }
 
     suspend fun updateProfileIdentity(context: Context, displayName: String, contactInfo: String) {

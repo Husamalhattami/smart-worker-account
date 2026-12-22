@@ -2028,29 +2028,29 @@ object SupabaseClient : SupabaseTransport {
         if (plansArr != null) {
             for (i in 0 until plansArr.length()) {
                 val p = plansArr.optJSONObject(i) ?: continue
-                val curr = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
+                val curr = MoneyUtils.normalizePlanCurrency(parseSafeString(p, "currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
                 val currMeta = MoneyUtils.getCurrencyMetadata(
                     curr,
-                    p.optString("currency_name", ""),
-                    p.optString("currency_symbol", "")
+                    parseSafeString(p, "currency_name", ""),
+                    parseSafeString(p, "currency_symbol", "")
                 )
                 plansList.add(
                     ServerPlanDto(
-                        id = p.optString("id"),
-                        code = p.optString("code"),
-                        name = p.optString("name"),
-                        description = p.optString("description"),
-                        billingPeriod = p.optString("billing_period", "MONTHLY"),
-                        price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
+                        id = parseSafeString(p, "id"),
+                        code = parseSafeString(p, "code"),
+                        name = parseSafeString(p, "name"),
+                        description = parseSafeString(p, "description"),
+                        billingPeriod = parseSafeString(p, "billing_period", "MONTHLY").ifBlank { "MONTHLY" },
+                        price = MoneyUtils.roundMoney2(parseSafeDouble(p, "price", 0.0)),
                         currency = curr,
                         currencyName = currMeta.name,
                         currencySymbol = currMeta.symbol,
-                        durationDays = p.optInt("duration_days", 30),
-                        discountPercent = p.optDouble("discount_percent", 0.0),
-                        accountTier = p.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
-                        maxWorkers = p.optInt("max_workers", 1).coerceAtLeast(1),
-                        operationsLimit = if (p.isNull("operations_limit")) null else p.optInt("operations_limit").takeIf { it > 0 },
-                        features = p.optString("features", "")
+                        durationDays = parseSafeInt(p, "duration_days", 30).coerceAtLeast(1),
+                        discountPercent = parseSafeDouble(p, "discount_percent", 0.0).coerceIn(0.0, 100.0),
+                        accountTier = parseSafeString(p, "account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = parseSafeInt(p, "max_workers", 1).coerceAtLeast(1),
+                        operationsLimit = parseSafeNullablePositiveInt(p, "operations_limit"),
+                        features = parsePlanFeatures(p.opt("features"))
                     )
                 )
             }
@@ -2148,12 +2148,137 @@ object SupabaseClient : SupabaseTransport {
         )
     }
 
-    private fun ensureValidUuid(candidate: String?): String {
+    internal fun isValidUuid(candidate: String?): Boolean {
+        val trimmed = candidate.orEmpty().trim()
+        if (trimmed.isBlank()) return false
+        return try {
+            java.util.UUID.fromString(trimmed)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun ensureValidUuid(candidate: String?): String {
         val trimmed = candidate.orEmpty().trim()
         return try {
             java.util.UUID.fromString(trimmed).toString()
         } catch (_: Exception) {
             java.util.UUID.randomUUID().toString()
+        }
+    }
+
+    internal fun parseSafeString(obj: JSONObject, key: String, default: String = ""): String {
+        if (!obj.has(key) || obj.isNull(key)) return default
+        val raw = obj.opt(key) ?: return default
+        if (raw === JSONObject.NULL) return default
+        val str = raw.toString().trim()
+        return if (str.equals("null", ignoreCase = true)) default else str
+    }
+
+    internal fun parseSafeDouble(obj: JSONObject, key: String, default: Double = 0.0): Double {
+        if (!obj.has(key) || obj.isNull(key)) return default
+        val raw = obj.opt(key) ?: return default
+        val parsed = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> normalizeDigitsAndStripBidi(raw).replace(",", "").toDoubleOrNull()
+            else -> null
+        }
+        return if (parsed != null && parsed.isFinite()) parsed else default
+    }
+
+    internal fun parseSafeInt(obj: JSONObject, key: String, default: Int = 0): Int {
+        if (!obj.has(key) || obj.isNull(key)) return default
+        val raw = obj.opt(key) ?: return default
+        val parsed = when (raw) {
+            is Number -> raw.toInt()
+            is String -> {
+                val cleaned = normalizeDigitsAndStripBidi(raw).replace(",", "")
+                cleaned.toIntOrNull() ?: cleaned.toDoubleOrNull()?.takeIf { it.isFinite() }?.toInt()
+            }
+            else -> null
+        }
+        return parsed ?: default
+    }
+
+    internal fun parseSafeNullablePositiveInt(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val value = parseSafeInt(obj, key, 0)
+        return value.takeIf { it > 0 }
+    }
+
+    internal fun parsePlanFeatureBullets(raw: String): List<String> {
+        val normalized = parsePlanFeatures(raw)
+        if (normalized.isBlank()) return emptyList()
+        return normalized
+            .split(',', '،', '\n', ';', '•')
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            .distinct()
+    }
+
+    internal fun parsePlanFeatures(raw: Any?): String {
+        if (raw == null || raw === JSONObject.NULL) return ""
+        return when (raw) {
+            is JSONArray -> {
+                val items = mutableListOf<String>()
+                for (i in 0 until raw.length()) {
+                    val elem = raw.opt(i)
+                    val text = parsePlanFeatures(elem).trim()
+                    if (text.isNotBlank()) items.add(text)
+                }
+                items.joinToString(" • ")
+            }
+            is JSONObject -> {
+                val preferredArray = raw.optJSONArray("items")
+                    ?: raw.optJSONArray("features")
+                    ?: raw.optJSONArray("list")
+                if (preferredArray != null) {
+                    return parsePlanFeatures(preferredArray)
+                }
+                val singleLabel = listOf("label", "title", "name", "text", "description", "value")
+                    .firstNotNullOfOrNull { key ->
+                        parseSafeString(raw, key, "").takeIf { it.isNotBlank() }
+                    }
+                if (singleLabel != null) {
+                    return singleLabel
+                }
+                val items = mutableListOf<String>()
+                val keys = raw.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val v = raw.opt(key)
+                    if (v is Boolean) {
+                        if (v && key.isNotBlank()) items.add(key.trim())
+                    } else {
+                        val txt = parsePlanFeatures(v).trim()
+                        if (txt.isNotBlank()) items.add(txt)
+                    }
+                }
+                items.joinToString(" • ")
+            }
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true) || trimmed == "[]" || trimmed == "{}") {
+                    ""
+                } else if (trimmed.startsWith("[")) {
+                    try {
+                        parsePlanFeatures(JSONArray(trimmed))
+                    } catch (_: Exception) {
+                        trimmed
+                    }
+                } else if (trimmed.startsWith("{")) {
+                    try {
+                        parsePlanFeatures(JSONObject(trimmed))
+                    } catch (_: Exception) {
+                        trimmed
+                    }
+                } else {
+                    trimmed
+                }
+            }
+            is Boolean, is Number -> raw.toString().trim()
+            else -> raw.toString().trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
         }
     }
 
@@ -2245,15 +2370,30 @@ object SupabaseClient : SupabaseTransport {
     }
 
     internal fun parsePublicPlansAndConfigJson(plansJson: String, configJson: String): ServerAccountStatus {
-        val plansArr = if (plansJson.isBlank()) JSONArray() else JSONArray(plansJson)
-        val cfgArr = if (configJson.isBlank()) JSONArray() else JSONArray(configJson)
+        val trimmedPlans = plansJson.trim()
+        val plansArr = when {
+            trimmedPlans.isBlank() -> JSONArray()
+            trimmedPlans.startsWith("[") -> JSONArray(trimmedPlans)
+            else -> throw IllegalArgumentException("PLANS_PARSE_ERROR: صيغة استجابة الباقات غير صالحة (المتوقع مصفوفة JSON)")
+        }
+        val trimmedCfg = configJson.trim()
+        val cfgArr = try {
+            when {
+                trimmedCfg.isBlank() -> JSONArray()
+                trimmedCfg.startsWith("[") -> JSONArray(trimmedCfg)
+                trimmedCfg.startsWith("{") -> JSONArray().put(JSONObject(trimmedCfg))
+                else -> JSONArray()
+            }
+        } catch (_: Exception) {
+            JSONArray()
+        }
         val cfg = if (cfgArr.length() > 0) cfgArr.optJSONObject(0) ?: JSONObject() else JSONObject()
         val combined = JSONObject()
             .put("found", true)
             .put("available_plans", plansArr)
-            .put("support_contact", cfg.optString("support_contact", ""))
-            .put("admin_whatsapp_number", cfg.optString("admin_whatsapp_number", "967778383570"))
-            .put("transfer_instructions", cfg.optString("transfer_instructions", ""))
+            .put("support_contact", parseSafeString(cfg, "support_contact", ""))
+            .put("admin_whatsapp_number", parseSafeString(cfg, "admin_whatsapp_number", "967778383570").ifBlank { "967778383570" })
+            .put("transfer_instructions", parseSafeString(cfg, "transfer_instructions", ""))
             .put("server_now", System.currentTimeMillis())
         return parseAccountStatus(combined)
     }
@@ -2296,7 +2436,16 @@ object SupabaseClient : SupabaseTransport {
                 "[]"
             }
 
-            TransportCallResult.Success(parsePublicPlansAndConfigJson(plansText, cfgText))
+            try {
+                TransportCallResult.Success(parsePublicPlansAndConfigJson(plansText, cfgText))
+            } catch (parseErr: Exception) {
+                Log.e(TAG_PLANS_SYNC, "parsePublicPlansAndConfigJson failed: ${parseErr.message}")
+                TransportCallResult.HttpError(
+                    code = 502,
+                    message = "PLANS_PARSE_ERROR: ${parseErr.message ?: "تعذر قراءة بيانات الباقات من الخادم"}",
+                    isRetryable = false
+                )
+            }
         } catch (e: Exception) {
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
@@ -2734,28 +2883,28 @@ object SupabaseClient : SupabaseTransport {
                 val curr = MoneyUtils.normalizePlanCurrency(p.optString("currency", MoneyUtils.DEFAULT_CURRENCY_CODE))
                 val currMeta = MoneyUtils.getCurrencyMetadata(
                     curr,
-                    p.optString("currency_name", ""),
-                    p.optString("currency_symbol", "")
+                    parseSafeString(p, "currency_name", ""),
+                    parseSafeString(p, "currency_symbol", "")
                 )
                 plansList.add(
                     AdminPlanDto(
-                        id = p.optString("id"),
-                        code = p.optString("code"),
-                        name = p.optString("name"),
-                        description = p.optString("description"),
-                        billingPeriod = p.optString("billing_period", "MONTHLY"),
-                        price = MoneyUtils.roundMoney2(p.optDouble("price", 0.0)),
+                        id = parseSafeString(p, "id"),
+                        code = parseSafeString(p, "code"),
+                        name = parseSafeString(p, "name"),
+                        description = parseSafeString(p, "description"),
+                        billingPeriod = parseSafeString(p, "billing_period", "MONTHLY").ifBlank { "MONTHLY" },
+                        price = MoneyUtils.roundMoney2(parseSafeDouble(p, "price", 0.0)),
                         currency = curr,
-                        durationDays = p.optInt("duration_days", 30),
-                        discountPercent = p.optDouble("discount_percent", 0.0),
+                        durationDays = parseSafeInt(p, "duration_days", 30).coerceAtLeast(1),
+                        discountPercent = parseSafeDouble(p, "discount_percent", 0.0).coerceIn(0.0, 100.0),
                         isActive = p.optBoolean("is_active", true),
-                        sortOrder = p.optInt("sort_order", i),
+                        sortOrder = parseSafeInt(p, "sort_order", i),
                         currencyName = currMeta.name,
                         currencySymbol = currMeta.symbol,
-                        accountTier = p.optString("account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
-                        maxWorkers = p.optInt("max_workers", 1).coerceAtLeast(1),
-                        operationsLimit = if (p.isNull("operations_limit")) null else p.optInt("operations_limit").takeIf { it > 0 },
-                        features = p.optString("features", "")
+                        accountTier = parseSafeString(p, "account_tier", AccountTier.INDIVIDUAL).ifBlank { AccountTier.INDIVIDUAL }.uppercase(),
+                        maxWorkers = parseSafeInt(p, "max_workers", 1).coerceAtLeast(1),
+                        operationsLimit = parseSafeNullablePositiveInt(p, "operations_limit"),
+                        features = parsePlanFeatures(p.opt("features"))
                     )
                 )
             }

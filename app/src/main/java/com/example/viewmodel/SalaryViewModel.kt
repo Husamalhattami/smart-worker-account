@@ -2285,8 +2285,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         _userNotice.tryEmit("⚠️ $reason")
                     }
                     is SyncRunResult.RetryLater -> {
+                        val isConnectivityError = res.message.contains("SYNC-OFFLINE") ||
+                            res.message.contains("-NET") ||
+                            res.message.contains("لا يوجد اتصال")
+                        val suffix = if (isConnectivityError) {
+                            "محفوظة للإرسال التلقائي عند توفر الشبكة"
+                        } else {
+                            "محفوظة محلياً لإعادة المحاولة لاحقاً"
+                        }
                         val stamped = AppErrorFormatter.withCode(
-                            "تعذرت المزامنة حالياً (${res.message})، محفوظة للإرسال التلقائي عند توفر الشبكة",
+                            "تعذرت المزامنة حالياً: ${res.message} ($suffix)",
                             "SYNC-RETRY"
                         )
                         _lastSyncStatus.value = SyncUiStatus.Failed(

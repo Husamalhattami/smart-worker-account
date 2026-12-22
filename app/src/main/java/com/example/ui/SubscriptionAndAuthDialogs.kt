@@ -1175,9 +1175,7 @@ fun SubscriptionPaywallDialog(
                                     else -> "${plan.durationDays} يوم"
                                 }
                                 val featureBullets = remember(plan.features) {
-                                    plan.features.split(',', '،', '\n', ';', '•')
-                                        .map { it.trim() }
-                                        .filter { it.isNotBlank() }
+                                    com.example.sync.SupabaseClient.parsePlanFeatureBullets(plan.features)
                                 }
 
                                 val hasDetails = plan.description.isNotBlank() || featureBullets.isNotEmpty()
