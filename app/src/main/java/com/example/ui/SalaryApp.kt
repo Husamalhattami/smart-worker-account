@@ -2055,8 +2055,6 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             shape = RoundedCornerShape(22.dp)
         )
     }
-    }
-    }
 
     // --- PRINT WORKERS OPTIONS DIALOG (DATE & PERSON SELECTION) ---
     if (showPrintWorkersOptionsDialog) {
@@ -2095,6 +2093,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
             }
         )
+    }
+    }
     }
 }
 
