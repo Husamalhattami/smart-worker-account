@@ -223,9 +223,22 @@ object CloudBackupManager {
                 )
                 saveStatus(context, successStatus, ownerUserId = canonicalOwnerId)
                 Log.d(TAG, "Cloud backup uploaded: path=${uploadRes.data}, size=${summary.sizeBytes}, workers=${summary.workersCount}")
+                val createdMsg = when (
+                    val r = com.example.util.MessageTemplateCatalog.render(
+                        com.example.util.MessageTemplateId.BACKUP_CREATED,
+                        mapOf(
+                            "WORKERS_COUNT" to summary.workersCount.toString(),
+                            "FILE_SIZE" to BackupManager.formatFileSize(summary.sizeBytes),
+                            "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                        )
+                    )
+                ) {
+                    is com.example.util.MessageRenderResult.Success -> r.message.body
+                    else -> "✅ تم رفع النسخة الاحتياطية السحابية المضغوطة (.json.gz) بنجاح (${summary.workersCount} عامل، ${BackupManager.formatFileSize(summary.sizeBytes)})."
+                }
                 CloudBackupOutcome.Success(
                     status = successStatus,
-                    message = "✅ تم رفع النسخة الاحتياطية السحابية المضغوطة (.json.gz) بنجاح (${summary.workersCount} عامل، ${BackupManager.formatFileSize(summary.sizeBytes)})."
+                    message = createdMsg
                 )
             }
             is TransportCallResult.HttpError -> {
@@ -407,11 +420,24 @@ object CloudBackupManager {
             is com.example.sync.CloudRecoveryOutcome.Success -> {
                 val s = outcome.summary
                 val active = s.activeWorker ?: s.recoveredWorkers.firstOrNull().orEmpty()
+                val restoredMsg = when (
+                    val r = com.example.util.MessageTemplateCatalog.render(
+                        com.example.util.MessageTemplateId.BACKUP_RESTORED,
+                        mapOf(
+                            "WORKERS_COUNT" to s.workersCount.toString(),
+                            "OPERATIONS_COUNT" to s.operationsCount.toString(),
+                            "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                        )
+                    )
+                ) {
+                    is com.example.util.MessageRenderResult.Success -> r.message.body
+                    else -> "✅ تم استرجاع ${s.workersCount} عامل و${s.operationsCount} عملية لحسابك السحابي بدون تكرار."
+                }
                 RestoreOutcome.Success(
                     restoredWorkers = s.recoveredWorkers,
                     activeWorker = active,
                     totalOperations = s.operationsCount,
-                    message = "✅ تم استرجاع ${s.workersCount} عامل و${s.operationsCount} عملية لحسابك السحابي بدون تكرار."
+                    message = restoredMsg
                 )
             }
             is com.example.sync.CloudRecoveryOutcome.Error -> {

@@ -97,11 +97,18 @@ fun AccountSyncDialog(
     val colors = LocalAppColors.current
 
     val effectiveInviteCode = remember(myInviteCode, account?.localUserId) {
-        myInviteCode.ifBlank {
-            account?.localUserId?.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) }.orEmpty()
+        val currentUid = account?.localUserId.orEmpty()
+        val candidate = myInviteCode.ifBlank {
+            currentUid.takeIf { it.isNotBlank() }?.let { InviteReferralHelper.codeForUser(it) }.orEmpty()
+        }
+        if (currentUid.isNotBlank() && InviteReferralHelper.isOwnValidInviteCode(candidate, currentUid)) {
+            candidate
+        } else {
+            ""
         }
     }
     var inviteCopied by remember { mutableStateOf(false) }
+    var inviteShareError by remember { mutableStateOf<String?>(null) }
     var showGuide by remember { mutableStateOf(false) }
     var showTechDetails by remember { mutableStateOf(false) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
@@ -751,7 +758,7 @@ fun AccountSyncDialog(
                 }
 
                 // SECTION 4: Referrals & Rewards (Clear Rules & Attribution)
-                if (effectiveInviteCode.isNotBlank()) {
+                run {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = EarnedBlue.copy(alpha = 0.08f),
@@ -823,91 +830,126 @@ fun AccountSyncDialog(
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = colors.surface,
-                                border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
+                            if (effectiveInviteCode.isBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = AmberOrange.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.4f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        .testTag("missing_invite_code_message")
                                 ) {
                                     Text(
-                                        text = "رمز الدعوة الخاص بك",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textMuted
-                                    )
-                                    Text(
-                                        text = effectiveInviteCode,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.5.sp,
-                                        color = colors.text,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(effectiveInviteCode))
-                                        inviteCopied = true
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("copy_invite_code_button")
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رمز الدعوة", modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = if (inviteCopied) "تم النسخ" else "نسخ الرمز",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = InviteReferralHelper.MISSING_REFERRAL_CODE_MESSAGE,
+                                        style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = colors.text,
+                                        modifier = Modifier.padding(12.dp)
                                     )
                                 }
-                                Button(
-                                    onClick = {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(
-                                                Intent.EXTRA_TEXT,
-                                                "حمّل تطبيق حساب العامل الذكي لإدارة حسابات العمال والمستحقات بسهولة، واستخدم كود الدعوة الخاص بي عند إنشاء حسابك السحابي: $effectiveInviteCode"
-                                            )
-                                        }
-                                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة رمز الدعوة"))
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                            } else {
+                                Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("share_invite_code_button")
+                                    color = colors.surface,
+                                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.Share, contentDescription = "مشاركة رمز الدعوة", modifier = Modifier.size(16.dp), tint = Color.White)
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "رمز الدعوة الخاص بك",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        Text(
+                                            text = effectiveInviteCode,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 1.5.sp,
+                                            color = colors.text,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = "القناة: ${com.example.util.MessageTemplateId.REFERRAL_INVITATION.channel.arabicLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+
+                                inviteShareError?.let { err ->
                                     Text(
-                                        text = "مشاركة",
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = err,
+                                        style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = CrimsonRed,
+                                        modifier = Modifier.testTag("invite_share_error_text")
                                     )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(effectiveInviteCode))
+                                            inviteCopied = true
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("copy_invite_code_button")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رمز الدعوة", modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (inviteCopied) "تم النسخ" else "نسخ الرمز",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            inviteShareError = null
+                                            val result = InviteReferralHelper.openLocalInvitationSharesheet(
+                                                context = context,
+                                                referralCode = effectiveInviteCode
+                                            )
+                                            result.onFailure { err ->
+                                                inviteShareError = err.message ?: InviteReferralHelper.MISSING_REFERRAL_CODE_MESSAGE
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("share_invite_code_button")
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "دعوة صديق", modifier = Modifier.size(16.dp), tint = Color.White)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "دعوة صديق",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -5,14 +5,80 @@ import java.util.Locale
 object InviteReferralHelper {
     private val REF_TAG_REGEX = Regex("""\s*\[ref:([A-Za-z0-9_-]{3,24})]""")
 
+    const val OFFICIAL_APP_LINK_DEFAULT = ""
+    const val MISSING_REFERRAL_CODE_MESSAGE =
+        "لا يتوفر رمز دعوة حقيقي مرتبط بحسابك الحالي بعد. يُرجى تسجيل الدخول أو المزامنة لتفعيل رمز الدعوة الخاص بك."
+
     fun codeForUser(localUserId: String?): String {
         val cleaned = localUserId
             .orEmpty()
             .replace("-", "")
             .filter { it.isLetterOrDigit() }
             .uppercase(Locale.US)
-        if (cleaned.isBlank()) return "SW-000001"
+        if (cleaned.length < 4) return ""
         return "SW-" + cleaned.take(6).padEnd(6, '0')
+    }
+
+    fun isOwnValidInviteCode(rawCode: String?, currentLocalUserId: String?): Boolean {
+        val expected = codeForUser(currentLocalUserId)
+        if (expected.isBlank()) return false
+        val actual = normalizeCode(rawCode)
+        return actual.isNotBlank() && actual == expected
+    }
+
+    fun buildInvitationMessage(
+        referralCode: String?,
+        appLink: String = OFFICIAL_APP_LINK_DEFAULT
+    ): MessageRenderResult {
+        val normalized = normalizeCode(referralCode)
+        if (normalized.isBlank() || !isValidCodeFormat(normalized)) {
+            return MessageRenderResult.ValidationError(
+                templateId = MessageTemplateId.REFERRAL_INVITATION,
+                reason = MISSING_REFERRAL_CODE_MESSAGE
+            )
+        }
+        val cleanLink = appLink.trim()
+        val vars = buildMap {
+            put("REFERRAL_CODE", normalized)
+            if (cleanLink.isNotBlank()) put("APP_LINK", cleanLink)
+        }
+        return MessageTemplateCatalog.render(MessageTemplateId.REFERRAL_INVITATION, vars)
+    }
+
+    /**
+     * ينشئ Intent مشاركة محلية عبر Android Sharesheet فقط (من شريحة/تطبيقات هاتف المستخدم الشخصية).
+     * لا يستخدم Smart SMS Gateway ولا يرسل أي رسالة تلقائيًا.
+     */
+    fun buildLocalShareIntent(messageText: String): android.content.Intent =
+        android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_SUBJECT, "دعوة لتجربة حساب العامل الذكي")
+            putExtra(android.content.Intent.EXTRA_TEXT, messageText)
+        }
+
+    fun openLocalInvitationSharesheet(
+        context: android.content.Context,
+        referralCode: String?,
+        appLink: String = OFFICIAL_APP_LINK_DEFAULT
+    ): Result<String> {
+        return when (val rendered = buildInvitationMessage(referralCode, appLink)) {
+            is MessageRenderResult.Success -> {
+                val chooser = android.content.Intent.createChooser(
+                    buildLocalShareIntent(rendered.message.body),
+                    "مشاركة دعوة حساب العامل الذكي"
+                )
+                try {
+                    context.startActivity(chooser)
+                    Result.success(rendered.message.body)
+                } catch (t: Throwable) {
+                    Result.failure(IllegalStateException("تعذر فتح نافذة المشاركة على هذا الجهاز.", t))
+                }
+            }
+            is MessageRenderResult.MissingVariables ->
+                Result.failure(IllegalStateException(rendered.errorMessage))
+            is MessageRenderResult.ValidationError ->
+                Result.failure(IllegalStateException(rendered.reason))
+        }
     }
 
     fun normalizeCode(raw: String?): String {
@@ -151,9 +217,29 @@ object InviteReferralHelper {
         else -> rewardValue.ifBlank { "مكافأة" }
     }
 
-    fun buildRewardSmsPreview(summary: String, reason: String): String {
+    fun buildRewardSmsPreview(
+        summary: String,
+        reason: String,
+        beneficiaryName: String = "",
+        rewardTypeLabel: String = "",
+        durationLabel: String = "",
+        expiryDateLabel: String = ""
+    ): String {
         val cleanReason = reason.trim().ifBlank { "مكافأة دعوة معتمدة من الإدارة" }
-        return "مبروك! تم منحك مكافأة في تطبيق حساب العامل الذكي: $summary. السبب: $cleanReason."
+        val cleanSummary = summary.trim().ifBlank { "مكافأة دعوة" }
+        val vars = buildMap {
+            put("REWARD_SUMMARY", cleanSummary)
+            put("REASON", cleanReason)
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName)
+            if (rewardTypeLabel.isNotBlank()) put("REWARD_TYPE", rewardTypeLabel)
+            if (durationLabel.isNotBlank()) put("DURATION_LABEL", durationLabel)
+            if (expiryDateLabel.isNotBlank()) put("EXPIRY_DATE", expiryDateLabel)
+        }
+        return when (val res = MessageTemplateCatalog.render(MessageTemplateId.REFERRAL_REWARD_GRANTED, vars)) {
+            is MessageRenderResult.Success -> res.message.body
+            is MessageRenderResult.MissingVariables -> res.errorMessage
+            is MessageRenderResult.ValidationError -> res.reason
+        }
     }
 
     fun sanitizeRealEmail(rawEmail: String?): String {

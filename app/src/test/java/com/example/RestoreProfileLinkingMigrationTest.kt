@@ -137,13 +137,86 @@ class RestoreProfileLinkingMigrationTest {
         assertTrue(sql.contains("p_auth_uid IS DISTINCT FROM auth.uid()"))
         assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.profile_auth_identities FROM authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON TABLE public.profile_link_challenges FROM PUBLIC, anon, authenticated;"))
+        assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.access_grants FROM authenticated;"))
+        assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.subscriptions FROM authenticated;"))
+        assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.payments FROM authenticated;"))
+        assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.trial_config FROM anon, authenticated;"))
+        assertTrue(sql.contains("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.subscription_plans FROM anon, authenticated;"))
+        assertTrue(sql.contains("REVOKE DELETE, TRUNCATE ON TABLE public.profiles FROM authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.ensure_current_profile(text, text, text) FROM PUBLIC, anon;"))
         assertTrue(sql.contains("GRANT EXECUTE ON FUNCTION public.ensure_current_profile(text, text, text) TO authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.resolve_current_profile(boolean) FROM PUBLIC, anon;"))
+        assertTrue(sql.contains("GRANT EXECUTE ON FUNCTION public.resolve_current_profile(boolean) TO authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.build_account_status_payload(public.profiles) FROM PUBLIC, anon, authenticated;"))
+        assertTrue(sql.contains("GRANT EXECUTE ON FUNCTION public.build_account_status_payload(public.profiles) TO service_role;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.compute_effective_profile_access(public.profiles) FROM PUBLIC, anon, authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.extract_verified_auth_phone_digits(text, text, timestamptz, timestamptz, boolean) FROM PUBLIC, anon, authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.handle_new_auth_user() FROM PUBLIC, anon, authenticated;"))
         assertTrue(sql.contains("REVOKE ALL ON FUNCTION public.prevent_client_access_tampering() FROM PUBLIC, anon, authenticated;"))
+    }
+
+    @Test
+    fun restoreMigrationMatchesLiveColumnTypesAndAuditsAllRequiredColumns() {
+        val sql = File(workspaceRoot(), "supabase/migrations/20261221_restore_profile_linking_schema.sql").readText()
+        val executableSql = sql.lines()
+            .filterNot { it.trimStart().startsWith("--") }
+            .joinToString("\n")
+        val upperSql = executableSql.uppercase()
+
+        // 1. Live trial_config.id is boolean (not integer) and must never run WHERE id = 1
+        assertTrue(sql.contains("id boolean PRIMARY KEY DEFAULT true CHECK (id = true)"))
+        assertTrue(sql.contains("IF v_id_type = 'boolean' THEN"))
+        assertTrue(sql.contains("VALUES (true, ''BOTH_FIRST_EXPIRES''"))
+        assertFalse(
+            "Migration must not assume trial_config.id = 1 in WHERE clauses",
+            Regex("""\bWHERE\s+(?:\w+\.)?ID\s*=\s*1\b""").containsMatchIn(upperSql)
+        )
+        assertTrue(sql.contains("CASE WHEN lower(tc.id::text) IN ('true', 't', '1') THEN 0 ELSE 1 END"))
+
+        // Only the explicit integer fallback branch inside the v_id_type guard may use VALUES (1, ...)
+        val valuesOneLines = sql.lines()
+            .filterNot { it.trimStart().startsWith("--") }
+            .filter { Regex("""VALUES\s*\(\s*1\s*,""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        assertEquals("VALUES (1, ...) must appear only inside integer fallback branch", 1, valuesOneLines.size)
+        assertTrue(valuesOneLines.first().contains("''BOTH_FIRST_EXPIRES''"))
+
+        // 2. Live subscription_plans.features is jsonb (not text) and must not use COALESCE(sp.features, '')
+        assertTrue(sql.contains("features jsonb NOT NULL DEFAULT '[]'::jsonb"))
+        assertFalse(
+            "Migration must not use COALESCE(features, ...) directly on jsonb column",
+            Regex("""COALESCE\s*\(\s*(?:SP\.)?FEATURES\b""").containsMatchIn(upperSql)
+        )
+        assertTrue(sql.contains("to_jsonb(sp)->'features'"))
+        assertTrue(sql.contains("jsonb_typeof(to_jsonb(sp)->'features') = 'null'"))
+        assertTrue(sql.contains("jsonb_typeof(to_jsonb(sp)->'features') = 'string'"))
+        assertTrue(sql.contains("jsonb_typeof(to_jsonb(sp)->'features') = 'array'"))
+        assertTrue(sql.contains("jsonb_array_elements(to_jsonb(sp)->'features')"))
+
+        // 3. Must never alter existing column types
+        assertFalse("Migration must not execute ALTER COLUMN statements", upperSql.contains("ALTER COLUMN"))
+
+        // 4. Explicit ADD COLUMN IF NOT EXISTS audit across all core tables
+        listOf(
+            "ALTER TABLE public.profiles",
+            "ALTER TABLE public.access_grants",
+            "ALTER TABLE public.trial_config",
+            "ALTER TABLE public.subscription_plans",
+            "ALTER TABLE public.subscriptions",
+            "ALTER TABLE public.payments",
+            "ALTER TABLE public.profile_auth_identities",
+            "ALTER TABLE public.profile_link_challenges"
+        ).forEach { alterStmt ->
+            assertTrue("Missing ALTER TABLE column audit: $alterStmt", executableSql.contains(alterStmt))
+        }
+
+        // 5. Dynamic cleanup of stale/overly-permissive RLS policies and schema verification queries
+        assertTrue(sql.contains("FROM pg_policies"))
+        assertTrue(sql.contains("DROP POLICY IF EXISTS %I ON %I.%I"))
+        assertTrue(sql.contains("profiles_select_own"))
+        assertTrue(sql.contains("profile_auth_identities_select_own"))
+        assertTrue(sql.contains("profile_link_challenges_deny_direct"))
+        assertTrue(sql.contains("FROM information_schema.columns c"))
+        assertTrue(sql.contains("CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_auth_user_id"))
+        assertTrue(sql.contains("make_interval(days =>"))
     }
 }

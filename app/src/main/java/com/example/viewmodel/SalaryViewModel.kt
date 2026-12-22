@@ -90,7 +90,10 @@ data class UpdateInfo(
 
 data class SubscriptionActivatedNotice(
     val planName: String,
-    val expiryLabel: String
+    val expiryLabel: String,
+    val title: String = "",
+    val body: String = "",
+    val isRenewal: Boolean = false
 )
 
 enum class PhoneOtpStep {
@@ -2259,7 +2262,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                             syncedCount = res.syncedEventsCount,
                             timestampMs = System.currentTimeMillis()
                         )
-                        _userNotice.tryEmit("☁️ تمت المزامنة بنجاح (${res.syncedEventsCount} عملية)")
+                        val syncMsg = when (
+                            val r = com.example.util.MessageTemplateCatalog.render(
+                                com.example.util.MessageTemplateId.SYNC_SUCCESS,
+                                mapOf(
+                                    "OPERATIONS_COUNT" to res.syncedEventsCount.toString(),
+                                    "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                                )
+                            )
+                        ) {
+                            is com.example.util.MessageRenderResult.Success -> r.message.body
+                            else -> "☁️ تمت المزامنة بنجاح (${res.syncedEventsCount} عملية)"
+                        }
+                        _userNotice.tryEmit(syncMsg)
                     }
                     is SyncRunResult.DeferredConfigMissing -> {
                         val reason = AppErrorFormatter.withCode(res.message, "SYNC-CFG-MISSING")
@@ -2278,7 +2293,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                             reason = stamped,
                             timestampMs = System.currentTimeMillis()
                         )
-                        _userNotice.tryEmit("⏳ $stamped")
+                        val syncFailMsg = when (
+                            val r = com.example.util.MessageTemplateCatalog.render(
+                                com.example.util.MessageTemplateId.SYNC_FAILED,
+                                mapOf(
+                                    "REASON" to stamped,
+                                    "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                                )
+                            )
+                        ) {
+                            is com.example.util.MessageRenderResult.Success -> r.message.body
+                            else -> "⏳ $stamped"
+                        }
+                        _userNotice.tryEmit(syncFailMsg)
                     }
                 }
             } catch (t: Throwable) {
@@ -2291,7 +2318,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     reason = reason,
                     timestampMs = System.currentTimeMillis()
                 )
-                _userNotice.tryEmit("❌ $reason")
+                val syncFailMsg = when (
+                    val r = com.example.util.MessageTemplateCatalog.render(
+                        com.example.util.MessageTemplateId.SYNC_FAILED,
+                        mapOf(
+                            "REASON" to reason,
+                            "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                        )
+                    )
+                ) {
+                    is com.example.util.MessageRenderResult.Success -> r.message.body
+                    else -> "❌ $reason"
+                }
+                _userNotice.tryEmit(syncFailMsg)
             } finally {
                 _isSyncingNow.value = false
             }
@@ -4257,16 +4296,40 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            _userNotice.tryEmit("✅ تم استعادة النسخة الاحتياطية بنجاح لـ ($targetName)!")
+            val restoredMsg = when (
+                val r = com.example.util.MessageTemplateCatalog.render(
+                    com.example.util.MessageTemplateId.BACKUP_RESTORED,
+                    mapOf(
+                        "WORKERS_COUNT" to "1",
+                        "OPERATIONS_COUNT" to "—",
+                        "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                    )
+                )
+            ) {
+                is com.example.util.MessageRenderResult.Success -> r.message.body
+                else -> "✅ تم استعادة النسخة الاحتياطية بنجاح لـ ($targetName)!"
+            }
+            _userNotice.tryEmit(restoredMsg)
             true
         } catch (e: Exception) {
             Log.e("SalaryViewModel", "Error restoring backup JSON", e)
-            _userNotice.tryEmit(
-                AppErrorFormatter.withCode(
-                    "❌ فشلت استعادة النسخة الاحتياطية. صيغة الملف غير صحيحة.",
-                    AppErrorFormatter.exceptionCode("RESTORE-JSON", e)
-                )
+            val errReason = AppErrorFormatter.withCode(
+                "صيغة الملف غير صحيحة.",
+                AppErrorFormatter.exceptionCode("RESTORE-JSON", e)
             )
+            val failMsg = when (
+                val r = com.example.util.MessageTemplateCatalog.render(
+                    com.example.util.MessageTemplateId.BACKUP_RESTORE_FAILED,
+                    mapOf(
+                        "REASON" to errReason,
+                        "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+                    )
+                )
+            ) {
+                is com.example.util.MessageRenderResult.Success -> r.message.body
+                else -> "❌ فشلت استعادة النسخة الاحتياطية. $errReason"
+            }
+            _userNotice.tryEmit(failMsg)
             false
         }
     }
@@ -4367,34 +4430,99 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun checkAndEmitSubscriberActivationNotice(acc: LocalAccountEntity) {
+        val nowMs = System.currentTimeMillis()
         val hasRecordedBefore = sharedPrefs.contains("last_known_account_status")
         val prevStatus = sharedPrefs.getString("last_known_account_status", acc.accountStatus).orEmpty()
         val prevAccessUntil = sharedPrefs.getLong("last_known_access_until", acc.accessUntil)
         val statusChanged = prevStatus != acc.accountStatus
-        val expiryExtended = acc.accessUntil > prevAccessUntil && acc.accessUntil > System.currentTimeMillis()
+        val expiryExtended = acc.accessUntil > prevAccessUntil && acc.accessUntil > nowMs
+        val accountKey = acc.localUserId.ifBlank { "default" }
+        val appCtx = getApplication<Application>()
+
+        // لا يُرسل إشعار التفعيل أو التجديد إلا إذا كانت حالة الحساب المؤكدة ACTIVE فعلاً
         if (hasRecordedBefore && acc.accountStatus == AccountStatus.ACTIVE && (statusChanged || expiryExtended)) {
             val wasPendingOrLocked = prevStatus == AccountStatus.PENDING_PAYMENT ||
                 prevStatus == AccountStatus.EXPIRED ||
                 prevStatus == AccountStatus.TRIAL
-            if (wasPendingOrLocked || expiryExtended) {
+            val isRenewal = prevStatus == AccountStatus.ACTIVE && expiryExtended
+            if (wasPendingOrLocked || isRenewal) {
                 val matchedPlan = acc.activePlanName.ifBlank { "الاشتراك المميز" }
                 val expiryLabel = if (acc.accessUntil > 0L) {
-                    SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(acc.accessUntil))
+                    com.example.util.MessageTemplateCatalog.formatDateArabic(acc.accessUntil)
                 } else {
                     "مفعّل"
                 }
+                val templateId = if (isRenewal) {
+                    com.example.util.MessageTemplateId.SUBSCRIPTION_RENEWED
+                } else {
+                    com.example.util.MessageTemplateId.SUBSCRIPTION_ACTIVATED
+                }
+                val rendered = com.example.util.MessageTemplateCatalog.render(
+                    templateId,
+                    buildMap {
+                        put("PLAN_NAME", matchedPlan)
+                        if (expiryLabel.isNotBlank()) put("EXPIRY_DATE", expiryLabel)
+                        put("DATE", com.example.util.MessageTemplateCatalog.formatDateArabic(nowMs))
+                    }
+                )
+                val noticeTitle = (rendered as? com.example.util.MessageRenderResult.Success)?.message?.title
+                    ?: templateId.titleArabic
+                val noticeBody = (rendered as? com.example.util.MessageRenderResult.Success)?.message?.body
+                    ?: "تمت الموافقة على اشتراكك وتفعيل باقة ($matchedPlan) بنجاح."
+                val eventKey = "SUB_${if (isRenewal) "RENEWED" else "ACTIVATED"}:$accountKey:${acc.accessUntil}"
+
                 _requireSubscriptionPaywall.value = false
                 _subscriptionActivatedNotice.value = SubscriptionActivatedNotice(
                     planName = matchedPlan,
-                    expiryLabel = expiryLabel
+                    expiryLabel = expiryLabel,
+                    title = noticeTitle,
+                    body = noticeBody,
+                    isRenewal = isRenewal
                 )
                 AppNotificationHelper.notifySubscriberActivated(
-                    context = getApplication(),
+                    context = appCtx,
                     planName = matchedPlan,
-                    expiryDateLabel = expiryLabel
+                    expiryDateLabel = expiryLabel,
+                    isRenewal = isRenewal,
+                    eventKey = eventKey
                 )
             }
         }
+
+        // تنسيق تنبيه 3 أيام قبل انتهاء الاشتراك: يُلغى/يُعاد جدولته تلقائيًا عند التجديد أو تغيّر التاريخ ولا يتكرر لنفس الدورة
+        val expiryCoordinator = AppNotificationHelper.createExpiryCoordinator(appCtx)
+        when (val action = expiryCoordinator.evaluate(accountKey, acc.accountStatus, acc.accessUntil, nowMs)) {
+            is com.example.util.SubscriptionExpiryAction.CancelPrevious,
+            is com.example.util.SubscriptionExpiryAction.Reschedule -> {
+                AppNotificationHelper.cancelSubscriptionExpiryNotification(appCtx)
+            }
+            is com.example.util.SubscriptionExpiryAction.SendExpiringIn3Days -> {
+                val outcome = AppNotificationHelper.notifySubscriptionExpiringSoon(
+                    context = appCtx,
+                    eventKey = action.eventKey,
+                    daysLeft = action.daysLeft,
+                    expiryDateLabel = action.expiryLabel,
+                    planName = acc.activePlanName
+                )
+                if (outcome is com.example.util.MessageDispatchOutcome.Dispatched) {
+                    _userNotice.tryEmit(outcome.message.title)
+                }
+            }
+            is com.example.util.SubscriptionExpiryAction.SendExpired -> {
+                AppNotificationHelper.cancelSubscriptionExpiryNotification(appCtx)
+                val outcome = AppNotificationHelper.notifySubscriptionExpired(
+                    context = appCtx,
+                    eventKey = action.eventKey,
+                    expiryDateLabel = action.expiryLabel,
+                    planName = acc.activePlanName
+                )
+                if (outcome is com.example.util.MessageDispatchOutcome.Dispatched) {
+                    _userNotice.tryEmit(outcome.message.title)
+                }
+            }
+            com.example.util.SubscriptionExpiryAction.None -> Unit
+        }
+
         if (!hasRecordedBefore || statusChanged || prevAccessUntil != acc.accessUntil) {
             sharedPrefs.edit()
                 .putString("last_known_account_status", acc.accountStatus)

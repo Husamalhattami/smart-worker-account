@@ -755,8 +755,24 @@ internal fun AdminGrantRewardModal(
                                 color = colors.textSub
                             )
                             if (queueSms) {
+                                val rewardTypeLabel = InviteReferralHelper.rewardTypeArabic(selectedType)
+                                val durationLabel = if (previewDays > 0) "$previewDays يوم" else ""
                                 Text(
-                                    text = "نص الرسالة: ${InviteReferralHelper.buildRewardSmsPreview(previewSummary, reasonInput)}",
+                                    text = com.example.util.MessageTemplateCatalog.channelHeader(
+                                        com.example.util.MessageTemplateId.REFERRAL_REWARD_GRANTED
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EarnedBlue
+                                )
+                                Text(
+                                    text = InviteReferralHelper.buildRewardSmsPreview(
+                                        summary = previewSummary,
+                                        reason = reasonInput,
+                                        beneficiaryName = beneficiaryName,
+                                        rewardTypeLabel = rewardTypeLabel,
+                                        durationLabel = durationLabel
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.textMuted
                                 )

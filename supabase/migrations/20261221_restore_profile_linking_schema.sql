@@ -12,26 +12,27 @@
 --     - public.normalize_phone_digits(text)
 --     - public.build_account_status_payload(public.profiles)
 --     - public.profile_auth_identities
---   إضافةً إلى التبعيات اللازمة لتشغيلها دون أخطاء (مثل extract_verified_auth_phone_digits
---   و is_profile_owned_by_auth_uid و compute_effective_profile_access
---   و resolve_currency_metadata و is_current_admin و require_admin_uid
---   وجداول trial_config / subscription_plans / subscriptions / payments / access_grants).
+--   إضافةً إلى التبعيات اللازمة لتشغيلها دون أخطاء.
 --
--- مبادئ الأمان والتوافق:
---   1. Idempotent بالكامل: آمن لإعادة التشغيل دون تكرار أو أخطاء.
---   2. Non-destructive بالكامل: لا يحتوي على DROP TABLE أو DELETE أو TRUNCATE
---      ويحافظ على كافة بيانات المستخدمين والهويات والاشتراكات والصلاحيات الحالية.
---   3. يعتمد التعريفات الأصلية من fix_phone_profile_linking.sql و schema_phase1.sql
---      و schema_phase2_subscriptions.sql دون تصميم بديل.
---   4. يحكم صلاحيات SECURITY DEFINER بـ SET search_path = public, pg_temp
---      و REVOKE/GRANT صريحة، ويمنع أي مستخدم من ربط أو قراءة حساب لا يملكه.
---   5. لا يعدّل نظام Google OAuth أو OTP أو المفاتيح.
+-- توافق مع البنية الحية لقاعدة Supabase (تحديثات المراجعة):
+--   1. public.trial_config.id: يحافظ على النوع الفعلي الحالي (boolean في القاعدة الحية،
+--      ومتوافق أيضاً إذا كان integer في بيئة أخرى). لا يستخدم WHERE id = 1 ولا VALUES (1, ...).
+--   2. public.subscription_plans.features: يحافظ على النوع الفعلي الحالي (jsonb في القاعدة الحية،
+--      ومتوافق أيضاً مع text). دالة build_account_status_payload تتعامل معه عبر to_jsonb(sp)->'features'
+--      وتحوله إلى نص نظيف مفصول بـ ' • ' متوافق مع تطبيق Android (بدلاً من COALESCE(sp.features, '')).
+--   3. يضيف فقط الأعمدة الناقصة عبر ALTER TABLE ... ADD COLUMN IF NOT EXISTS لجميع الجداول
+--      دون الاعتماد على CREATE TABLE IF NOT EXISTS وحده، ودون تغيير نوع أي عمود موجود.
+--   4. يزيل أي سياسات RLS قديمة/واسعة غير معتمدة على الجداول المحمية (عبر pg_policies)
+--      ويضبط صلاحيات الجدول والدوال بأقل امتياز لازم.
+--   5. Non-destructive بالكامل: لا يحتوي على DROP TABLE أو DELETE FROM أو TRUNCATE،
+--      ولا يعدّل مدد التجربة أو أسعار الباقات أو صلاحيات الأدمن أو بيانات الحسابات القائمة.
+--   6. لا يعدّل نظام Google OAuth أو OTP أو المفاتيح.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- ----------------------------------------------------------------------------
--- 1. الجداول الأساسية والأعمدة اللازمة (بدون حذف أو استبدال بيانات قائمة)
+-- 1. الجداول الأساسية والأعمدة اللازمة (دون تغيير أنواع الأعمدة الحالية أو حذف بيانات)
 -- ----------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -52,7 +53,21 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- ضمان وجود كافة الأعمدة المستخدمة في الدوال حتى لو كان جدول profiles أقدم من schema_phase1
 ALTER TABLE public.profiles
+    ADD COLUMN IF NOT EXISTS auth_user_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS local_user_id uuid,
+    ADD COLUMN IF NOT EXISTS display_name text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS phone text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS email text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS account_status text NOT NULL DEFAULT 'TRIAL',
+    ADD COLUMN IF NOT EXISTS trial_started_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS access_until timestamptz NOT NULL DEFAULT (now() + interval '30 days'),
+    ADD COLUMN IF NOT EXISTS app_version text NOT NULL DEFAULT '1.3.1',
+    ADD COLUMN IF NOT EXISTS first_sync_at timestamptz,
+    ADD COLUMN IF NOT EXISTS last_sync_at timestamptz,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS first_active_at timestamptz,
     ADD COLUMN IF NOT EXISTS trial_ends_at timestamptz,
     ADD COLUMN IF NOT EXISTS trial_operations_limit integer,
@@ -70,33 +85,80 @@ ALTER TABLE public.profiles
     ADD COLUMN IF NOT EXISTS last_backup_object_path text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS last_backup_size_bytes bigint NOT NULL DEFAULT 0;
 
-UPDATE public.profiles
-SET account_tier = COALESCE(NULLIF(upper(trim(account_tier)), ''), 'INDIVIDUAL'),
-    max_workers = GREATEST(1, COALESCE(max_workers, 1))
-WHERE account_tier IS NULL OR trim(account_tier) = '' OR max_workers IS NULL OR max_workers < 1;
+-- تعبئة القيم المفقودة (NULL فقط) دون تعديل أي بيانات أو صلاحيات أو مدد تجربة قائمة
+DO $$
+BEGIN
+    PERFORM set_config('app.trusted_rpc', 'on', true);
 
-UPDATE public.profiles
-SET trial_ends_at = COALESCE(trial_ends_at, access_until),
-    first_active_at = COALESCE(first_active_at, trial_started_at)
-WHERE trial_ends_at IS NULL OR first_active_at IS NULL;
+    IF EXISTS (SELECT 1 FROM public.profiles WHERE trial_ends_at IS NULL OR first_active_at IS NULL) THEN
+        UPDATE public.profiles
+        SET trial_ends_at = COALESCE(trial_ends_at, access_until),
+            first_active_at = COALESCE(first_active_at, trial_started_at)
+        WHERE trial_ends_at IS NULL OR first_active_at IS NULL;
+    END IF;
 
-ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_account_tier_check;
-ALTER TABLE public.profiles
-    ADD CONSTRAINT profiles_account_tier_check
-    CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+    IF EXISTS (SELECT 1 FROM public.profiles WHERE account_tier IS NULL OR max_workers IS NULL) THEN
+        UPDATE public.profiles
+        SET account_tier = COALESCE(account_tier, 'INDIVIDUAL'),
+            max_workers = COALESCE(max_workers, 1)
+        WHERE account_tier IS NULL OR max_workers IS NULL;
+    END IF;
 
-ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_account_status_check;
-ALTER TABLE public.profiles
-    ADD CONSTRAINT profiles_account_status_check
-    CHECK (account_status IN (
-        'TRIAL',
-        'ACTIVE',
-        'EXPIRED',
-        'SUSPENDED',
-        'BLOCKED',
-        'PENDING_PAYMENT',
-        'GRACE_PERIOD'
-    ));
+    -- ضمان وجود قيد/فهرس فريد على profiles.auth_user_id اللازم لـ ON CONFLICT (auth_user_id)
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_index i
+        JOIN pg_class t ON t.oid = i.indrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(i.indkey)
+        WHERE n.nspname = 'public'
+          AND t.relname = 'profiles'
+          AND i.indisunique
+          AND array_length(i.indkey, 1) = 1
+          AND a.attname = 'auth_user_id'
+    ) THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE auth_user_id IS NOT NULL
+            GROUP BY auth_user_id
+            HAVING count(*) > 1
+        ) THEN
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_auth_user_id ON public.profiles(auth_user_id);
+        ELSE
+            RAISE NOTICE 'Skipped uq_profiles_auth_user_id: duplicate non-null auth_user_id rows exist in public.profiles';
+        END IF;
+    END IF;
+
+    -- تحديث القيود بأمان فقط إذا كانت جميع الصفوف القائمة مطابقة للقيم المسموحة
+    IF NOT EXISTS (
+        SELECT 1 FROM public.profiles
+        WHERE account_tier::text NOT IN ('INDIVIDUAL', 'ENTERPRISE')
+    ) THEN
+        ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_account_tier_check;
+        ALTER TABLE public.profiles
+            ADD CONSTRAINT profiles_account_tier_check
+            CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+    ELSE
+        RAISE NOTICE 'Skipped profiles_account_tier_check update to preserve existing legacy values';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.profiles
+        WHERE account_status::text NOT IN (
+            'TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'BLOCKED', 'PENDING_PAYMENT', 'GRACE_PERIOD'
+        )
+    ) THEN
+        ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_account_status_check;
+        ALTER TABLE public.profiles
+            ADD CONSTRAINT profiles_account_status_check
+            CHECK (account_status IN (
+                'TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'BLOCKED', 'PENDING_PAYMENT', 'GRACE_PERIOD'
+            ));
+    ELSE
+        RAISE NOTICE 'Skipped profiles_account_status_check update to preserve existing legacy values';
+    END IF;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_profiles_status_access ON public.profiles(account_status, access_until);
 CREATE INDEX IF NOT EXISTS idx_profiles_last_sync ON public.profiles(last_sync_at);
@@ -118,23 +180,57 @@ CREATE TABLE IF NOT EXISTS public.access_grants (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
-ALTER TABLE public.access_grants DROP CONSTRAINT IF EXISTS access_grants_grant_type_check;
 ALTER TABLE public.access_grants
-    ADD CONSTRAINT access_grants_grant_type_check
-    CHECK (grant_type IN (
-        'INITIAL_TRIAL', 'ADMIN_EXTENSION', 'SUBSCRIPTION', 'REACTIVATION',
-        'SUSPENSION', 'BLOCK', 'GRACE_PERIOD', 'MANUAL_ACTIVATION'
-    ));
+    ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS grant_type text NOT NULL DEFAULT 'INITIAL_TRIAL',
+    ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'TRIAL',
+    ADD COLUMN IF NOT EXISTS starts_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS granted_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
-ALTER TABLE public.access_grants DROP CONSTRAINT IF EXISTS access_grants_status_check;
-ALTER TABLE public.access_grants
-    ADD CONSTRAINT access_grants_status_check
-    CHECK (status IN (
-        'TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'BLOCKED', 'PENDING_PAYMENT', 'GRACE_PERIOD'
-    ));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.access_grants
+        WHERE grant_type::text NOT IN (
+            'INITIAL_TRIAL', 'ADMIN_EXTENSION', 'SUBSCRIPTION', 'REACTIVATION',
+            'SUSPENSION', 'BLOCK', 'GRACE_PERIOD', 'MANUAL_ACTIVATION'
+        )
+    ) THEN
+        ALTER TABLE public.access_grants DROP CONSTRAINT IF EXISTS access_grants_grant_type_check;
+        ALTER TABLE public.access_grants
+            ADD CONSTRAINT access_grants_grant_type_check
+            CHECK (grant_type IN (
+                'INITIAL_TRIAL', 'ADMIN_EXTENSION', 'SUBSCRIPTION', 'REACTIVATION',
+                'SUSPENSION', 'BLOCK', 'GRACE_PERIOD', 'MANUAL_ACTIVATION'
+            ));
+    ELSE
+        RAISE NOTICE 'Skipped access_grants_grant_type_check update to preserve existing legacy values';
+    END IF;
 
+    IF NOT EXISTS (
+        SELECT 1 FROM public.access_grants
+        WHERE status::text NOT IN (
+            'TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'BLOCKED', 'PENDING_PAYMENT', 'GRACE_PERIOD'
+        )
+    ) THEN
+        ALTER TABLE public.access_grants DROP CONSTRAINT IF EXISTS access_grants_status_check;
+        ALTER TABLE public.access_grants
+            ADD CONSTRAINT access_grants_status_check
+            CHECK (status IN (
+                'TRIAL', 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'BLOCKED', 'PENDING_PAYMENT', 'GRACE_PERIOD'
+            ));
+    ELSE
+        RAISE NOTICE 'Skipped access_grants_status_check update to preserve existing legacy values';
+    END IF;
+END;
+$$;
+
+-- جدول trial_config: متوافق مع النوع الفعلي الحالي للعمود id (boolean في القاعدة الحية)
 CREATE TABLE IF NOT EXISTS public.trial_config (
-    id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    id boolean PRIMARY KEY DEFAULT true CHECK (id = true),
     trial_mode text NOT NULL DEFAULT 'BOTH_FIRST_EXPIRES'
         CHECK (trial_mode IN ('DAYS', 'OPERATIONS', 'BOTH_FIRST_EXPIRES')),
     default_trial_days integer NOT NULL DEFAULT 30 CHECK (default_trial_days >= 0),
@@ -149,16 +245,67 @@ CREATE TABLE IF NOT EXISTS public.trial_config (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- إضافة أي عمود ناقص فقط دون المساس بنوع العمود id أو أي عمود أو صف قائم
 ALTER TABLE public.trial_config
+    ADD COLUMN IF NOT EXISTS trial_mode text NOT NULL DEFAULT 'BOTH_FIRST_EXPIRES',
+    ADD COLUMN IF NOT EXISTS default_trial_days integer NOT NULL DEFAULT 30,
+    ADD COLUMN IF NOT EXISTS default_operations_limit integer NOT NULL DEFAULT 150,
+    ADD COLUMN IF NOT EXISTS start_trigger text NOT NULL DEFAULT 'REGISTRATION',
+    ADD COLUMN IF NOT EXISTS default_grace_days integer NOT NULL DEFAULT 3,
+    ADD COLUMN IF NOT EXISTS require_card_upfront boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS support_contact text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS admin_whatsapp_number text NOT NULL DEFAULT '967778383570',
-    ADD COLUMN IF NOT EXISTS transfer_instructions text NOT NULL DEFAULT 'التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن.';
+    ADD COLUMN IF NOT EXISTS transfer_instructions text NOT NULL DEFAULT 'التحويل البنكي / الحوالة: يرجى التحويل وإرسال صورة إيصال الدفع عبر واتساب لإتمام التفعيل بعد مراجعة الأدمن.',
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
-INSERT INTO public.trial_config (
-    id, trial_mode, default_trial_days, default_operations_limit, start_trigger, default_grace_days, require_card_upfront, admin_whatsapp_number
-)
-VALUES (1, 'BOTH_FIRST_EXPIRES', 30, 150, 'REGISTRATION', 3, false, '967778383570')
-ON CONFLICT (id) DO NOTHING;
+-- إدخال صف افتراضي فقط إذا كان الجدول فارغاً تماماً، وبقيمة id مطابقة لنوع العمود الحقيقي
+DO $$
+DECLARE
+    v_id_type text;
+    v_has_row boolean;
+BEGIN
+    SELECT EXISTS (SELECT 1 FROM public.trial_config) INTO v_has_row;
+    IF v_has_row THEN
+        RETURN;
+    END IF;
 
+    SELECT c.data_type INTO v_id_type
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = 'trial_config'
+      AND c.column_name = 'id';
+
+    IF v_id_type = 'boolean' THEN
+        EXECUTE '
+            INSERT INTO public.trial_config (
+                id, trial_mode, default_trial_days, default_operations_limit,
+                start_trigger, default_grace_days, require_card_upfront, admin_whatsapp_number
+            )
+            VALUES (true, ''BOTH_FIRST_EXPIRES'', 30, 150, ''REGISTRATION'', 3, false, ''967778383570'')
+            ON CONFLICT (id) DO NOTHING
+        ';
+    ELSIF v_id_type IN ('integer', 'smallint', 'bigint') THEN
+        EXECUTE '
+            INSERT INTO public.trial_config (
+                id, trial_mode, default_trial_days, default_operations_limit,
+                start_trigger, default_grace_days, require_card_upfront, admin_whatsapp_number
+            )
+            VALUES (1, ''BOTH_FIRST_EXPIRES'', 30, 150, ''REGISTRATION'', 3, false, ''967778383570'')
+            ON CONFLICT (id) DO NOTHING
+        ';
+    ELSE
+        EXECUTE '
+            INSERT INTO public.trial_config (
+                trial_mode, default_trial_days, default_operations_limit,
+                start_trigger, default_grace_days, require_card_upfront, admin_whatsapp_number
+            )
+            VALUES (''BOTH_FIRST_EXPIRES'', 30, 150, ''REGISTRATION'', 3, false, ''967778383570'')
+        ';
+    END IF;
+END;
+$$;
+
+-- جدول subscription_plans: يحافظ على العمود features بنوع jsonb كما في القاعدة الحية
 CREATE TABLE IF NOT EXISTS public.subscription_plans (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     code text UNIQUE NOT NULL,
@@ -176,23 +323,48 @@ CREATE TABLE IF NOT EXISTS public.subscription_plans (
     account_tier text NOT NULL DEFAULT 'INDIVIDUAL',
     max_workers integer NOT NULL DEFAULT 1,
     operations_limit integer,
-    features text NOT NULL DEFAULT '',
+    features jsonb NOT NULL DEFAULT '[]'::jsonb,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- إضافة أي عمود ناقص فقط دون المساس بنوع العمود features (jsonb أو text) أو أي أسعار/بيانات قائمة
 ALTER TABLE public.subscription_plans
+    ADD COLUMN IF NOT EXISTS code text,
+    ADD COLUMN IF NOT EXISTS name text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS billing_period text NOT NULL DEFAULT 'MONTHLY',
+    ADD COLUMN IF NOT EXISTS price numeric(12, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'YER',
     ADD COLUMN IF NOT EXISTS currency_name text NOT NULL DEFAULT 'ريال يمني',
     ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي',
+    ADD COLUMN IF NOT EXISTS duration_days integer NOT NULL DEFAULT 30,
+    ADD COLUMN IF NOT EXISTS discount_percent numeric(5, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS account_tier text NOT NULL DEFAULT 'INDIVIDUAL',
     ADD COLUMN IF NOT EXISTS max_workers integer NOT NULL DEFAULT 1,
     ADD COLUMN IF NOT EXISTS operations_limit integer,
-    ADD COLUMN IF NOT EXISTS features text NOT NULL DEFAULT '';
+    ADD COLUMN IF NOT EXISTS features jsonb NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
-ALTER TABLE public.subscription_plans DROP CONSTRAINT IF EXISTS subscription_plans_account_tier_check;
-ALTER TABLE public.subscription_plans
-    ADD CONSTRAINT subscription_plans_account_tier_check
-    CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.subscription_plans
+        WHERE account_tier IS NOT NULL
+          AND account_tier::text NOT IN ('INDIVIDUAL', 'ENTERPRISE')
+    ) THEN
+        ALTER TABLE public.subscription_plans DROP CONSTRAINT IF EXISTS subscription_plans_account_tier_check;
+        ALTER TABLE public.subscription_plans
+            ADD CONSTRAINT subscription_plans_account_tier_check
+            CHECK (account_tier IN ('INDIVIDUAL', 'ENTERPRISE'));
+    ELSE
+        RAISE NOTICE 'Skipped subscription_plans_account_tier_check update to preserve existing legacy values';
+    END IF;
+END;
+$$;
 
 CREATE TABLE IF NOT EXISTS public.subscriptions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -208,6 +380,19 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.subscriptions
+    ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS plan_id uuid REFERENCES public.subscription_plans(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'ACTIVE',
+    ADD COLUMN IF NOT EXISTS started_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS grace_until timestamptz,
+    ADD COLUMN IF NOT EXISTS auto_renew boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'STRIPE',
+    ADD COLUMN IF NOT EXISTS provider_subscription_id text,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 
 CREATE TABLE IF NOT EXISTS public.payments (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -237,21 +422,51 @@ CREATE TABLE IF NOT EXISTS public.payments (
 );
 
 ALTER TABLE public.payments
-    ADD COLUMN IF NOT EXISTS client_uuid uuid UNIQUE,
+    ADD COLUMN IF NOT EXISTS client_uuid uuid,
+    ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS subscription_id uuid REFERENCES public.subscriptions(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS plan_id uuid REFERENCES public.subscription_plans(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS plan_name text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS billing_period text NOT NULL DEFAULT 'MONTHLY',
+    ADD COLUMN IF NOT EXISTS amount numeric(12, 2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'YER',
     ADD COLUMN IF NOT EXISTS currency_name text NOT NULL DEFAULT 'ريال يمني',
     ADD COLUMN IF NOT EXISTS currency_symbol text NOT NULL DEFAULT 'ر.ي',
+    ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'PENDING',
+    ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'MANUAL_TRANSFER',
+    ADD COLUMN IF NOT EXISTS provider_payment_id text,
     ADD COLUMN IF NOT EXISTS transfer_reference text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS user_note text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS admin_rejection_reason text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS reviewed_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
-    ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+    ADD COLUMN IF NOT EXISTS reviewed_at timestamptz,
+    ADD COLUMN IF NOT EXISTS checkout_url text,
+    ADD COLUMN IF NOT EXISTS paid_at timestamptz,
+    ADD COLUMN IF NOT EXISTS failure_reason text,
+    ADD COLUMN IF NOT EXISTS raw_reference jsonb NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
-ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_status_check;
-ALTER TABLE public.payments
-    ADD CONSTRAINT payments_status_check
-    CHECK (status IN ('PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID', 'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED'));
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM public.payments
+        WHERE status::text NOT IN (
+            'PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID',
+            'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED'
+        )
+    ) THEN
+        ALTER TABLE public.payments DROP CONSTRAINT IF EXISTS payments_status_check;
+        ALTER TABLE public.payments
+            ADD CONSTRAINT payments_status_check
+            CHECK (status IN (
+                'PENDING', 'PENDING_REVIEW', 'APPROVED', 'REJECTED', 'PAID',
+                'FAILED', 'REFUNDED', 'CANCELLED', 'EXPIRED'
+            ));
+    ELSE
+        RAISE NOTICE 'Skipped payments_status_check update to preserve existing legacy values';
+    END IF;
+END;
+$$;
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status ON public.subscriptions(user_id, status, expires_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payments_user_created ON public.payments(user_id, created_at DESC);
@@ -264,6 +479,11 @@ CREATE TABLE IF NOT EXISTS public.profile_auth_identities (
     verified_contact text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.profile_auth_identities
+    ADD COLUMN IF NOT EXISTS identity_type text NOT NULL DEFAULT 'PRIMARY',
+    ADD COLUMN IF NOT EXISTS verified_contact text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
 CREATE INDEX IF NOT EXISTS idx_profile_auth_identities_profile_id
     ON public.profile_auth_identities(profile_id);
@@ -278,6 +498,15 @@ CREATE TABLE IF NOT EXISTS public.profile_link_challenges (
     consumed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.profile_link_challenges
+    ADD COLUMN IF NOT EXISTS challenge_secret uuid DEFAULT gen_random_uuid(),
+    ADD COLUMN IF NOT EXISTS target_profile_id uuid REFERENCES public.profiles(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS target_phone_digits text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS created_by_auth_uid uuid,
+    ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT (now() + interval '15 minutes'),
+    ADD COLUMN IF NOT EXISTS consumed_at timestamptz,
+    ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
 -- ----------------------------------------------------------------------------
 -- 2. الدوال المساعدة بالترتيب الصحيح للتبعيات (التعريفات الأصلية)
@@ -327,29 +556,35 @@ STABLE
 AS $$
 DECLARE
     v_now timestamptz := now();
+    v_status text := COALESCE(p_profile.account_status::text, 'TRIAL');
     v_trial_end timestamptz := COALESCE(p_profile.trial_ends_at, p_profile.access_until);
+    v_grace_days integer := GREATEST(0, COALESCE(p_profile.grace_days::integer, 0));
     v_grace_end timestamptz := COALESCE(
         p_profile.grace_until,
-        CASE WHEN p_profile.grace_days > 0 THEN COALESCE(p_profile.access_until, v_trial_end) + (p_profile.grace_days || ' days')::interval ELSE NULL END
+        CASE WHEN v_grace_days > 0 THEN COALESCE(p_profile.access_until, v_trial_end) + make_interval(days => v_grace_days) ELSE NULL END
     );
-    v_ops_exceeded boolean := (p_profile.trial_operations_limit IS NOT NULL AND p_profile.trial_operations_limit > 0 AND p_profile.trial_operations_used >= p_profile.trial_operations_limit);
+    v_ops_exceeded boolean := (
+        p_profile.trial_operations_limit IS NOT NULL
+        AND p_profile.trial_operations_limit > 0
+        AND COALESCE(p_profile.trial_operations_used, 0) >= p_profile.trial_operations_limit
+    );
 BEGIN
-    IF p_profile.account_status = 'BLOCKED' THEN
+    IF v_status = 'BLOCKED' THEN
         RETURN QUERY SELECT 'BLOCKED'::text, false, v_grace_end;
         RETURN;
     END IF;
 
-    IF p_profile.account_status = 'SUSPENDED' THEN
+    IF v_status = 'SUSPENDED' THEN
         RETURN QUERY SELECT 'SUSPENDED'::text, false, v_grace_end;
         RETURN;
     END IF;
 
-    IF p_profile.account_status = 'PENDING_PAYMENT' THEN
+    IF v_status = 'PENDING_PAYMENT' THEN
         RETURN QUERY SELECT 'PENDING_PAYMENT'::text, false, v_grace_end;
         RETURN;
     END IF;
 
-    IF p_profile.account_status = 'ACTIVE' THEN
+    IF v_status = 'ACTIVE' THEN
         IF p_profile.access_until >= v_now THEN
             RETURN QUERY SELECT 'ACTIVE'::text, true, v_grace_end;
             RETURN;
@@ -362,7 +597,7 @@ BEGIN
         END IF;
     END IF;
 
-    IF p_profile.account_status = 'TRIAL' THEN
+    IF v_status = 'TRIAL' THEN
         IF v_trial_end >= v_now AND NOT v_ops_exceeded THEN
             RETURN QUERY SELECT 'TRIAL'::text, true, v_grace_end;
             RETURN;
@@ -375,7 +610,7 @@ BEGIN
         END IF;
     END IF;
 
-    IF p_profile.account_status = 'GRACE_PERIOD' THEN
+    IF v_status = 'GRACE_PERIOD' THEN
         IF v_grace_end IS NOT NULL AND v_grace_end >= v_now THEN
             RETURN QUERY SELECT 'GRACE_PERIOD'::text, true, v_grace_end;
             RETURN;
@@ -585,7 +820,7 @@ FOR EACH ROW
 EXECUTE FUNCTION public.prevent_client_access_tampering();
 
 -- ----------------------------------------------------------------------------
--- 3. الدوال الأساسية لحل الهوية وبناء حالة الحساب وإنشاء الملف (التعريفات الأصلية)
+-- 3. الدوال الأساسية لحل الهوية وبناء حالة الحساب وإنشاء الملف (متوافقة مع البنية الحية)
 -- ----------------------------------------------------------------------------
 
 CREATE OR REPLACE FUNCTION public.resolve_current_profile(
@@ -689,7 +924,7 @@ BEGIN
         SELECT p.* INTO v_profile
         FROM public.profiles p
         WHERE lower(trim(p.email)) = v_verified_email
-        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
         LIMIT 1;
 
         IF v_profile.id IS NOT NULL THEN
@@ -703,7 +938,7 @@ BEGIN
         SELECT p.* INTO v_profile
         FROM public.profiles p
         WHERE public.normalize_phone_digits(p.phone) = v_verified_phone_digits
-        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
         LIMIT 1;
 
         IF v_profile.id IS NOT NULL THEN
@@ -761,36 +996,52 @@ BEGIN
         'id', sp.id,
         'code', sp.code,
         'name', sp.name,
-        'description', sp.description,
-        'billing_period', sp.billing_period,
+        'description', COALESCE(sp.description, ''),
+        'billing_period', sp.billing_period::text,
         'price', sp.price,
-        'currency', sp.currency,
-        'currency_name', COALESCE(NULLIF(trim(sp.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
-        'currency_symbol', COALESCE(NULLIF(trim(sp.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency, NULL, NULL))),
+        'currency', sp.currency::text,
+        'currency_name', COALESCE(NULLIF(trim(COALESCE(sp.currency_name::text, '')), ''), (SELECT currency_name FROM public.resolve_currency_metadata(sp.currency::text, NULL, NULL))),
+        'currency_symbol', COALESCE(NULLIF(trim(COALESCE(sp.currency_symbol::text, '')), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(sp.currency::text, NULL, NULL))),
         'duration_days', sp.duration_days,
-        'discount_percent', sp.discount_percent,
-        'account_tier', COALESCE(NULLIF(upper(trim(sp.account_tier)), ''), 'INDIVIDUAL'),
+        'discount_percent', COALESCE(sp.discount_percent, 0),
+        'account_tier', COALESCE(NULLIF(upper(trim(COALESCE(sp.account_tier::text, ''))), ''), 'INDIVIDUAL'),
         'max_workers', GREATEST(1, COALESCE(sp.max_workers, 1)),
         'operations_limit', sp.operations_limit,
-        'features', COALESCE(sp.features, '')
-    ) ORDER BY sp.sort_order ASC, sp.price ASC), '[]'::jsonb)
+        -- متوافق مع subscription_plans.features سواء كان jsonb (البنية الحية) أو text
+        'features', CASE
+            WHEN (to_jsonb(sp)->'features') IS NULL OR jsonb_typeof(to_jsonb(sp)->'features') = 'null' THEN ''
+            WHEN jsonb_typeof(to_jsonb(sp)->'features') = 'string' THEN to_jsonb(sp)->>'features'
+            WHEN jsonb_typeof(to_jsonb(sp)->'features') = 'array' THEN COALESCE((
+                SELECT string_agg(
+                    CASE
+                        WHEN jsonb_typeof(elem) = 'string' THEN NULLIF(trim(elem #>> '{}'), '')
+                        WHEN jsonb_typeof(elem) = 'null' THEN NULL
+                        ELSE elem::text
+                    END,
+                    ' • '
+                )
+                FROM jsonb_array_elements(to_jsonb(sp)->'features') AS elem
+            ), '')
+            ELSE (to_jsonb(sp)->'features')::text
+        END
+    ) ORDER BY COALESCE(sp.sort_order, 0) ASC, sp.price ASC), '[]'::jsonb)
     INTO v_plans
     FROM public.subscription_plans sp
-    WHERE sp.is_active = true;
+    WHERE COALESCE(sp.is_active, false) = true;
 
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'id', py.id,
         'client_uuid', COALESCE(py.client_uuid::text, py.id::text),
         'plan_name', COALESCE(NULLIF(py.plan_name, ''), ''),
-        'billing_period', py.billing_period,
+        'billing_period', py.billing_period::text,
         'amount', py.amount,
-        'currency', py.currency,
-        'currency_name', COALESCE(NULLIF(trim(py.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
-        'currency_symbol', COALESCE(NULLIF(trim(py.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency, NULL, NULL))),
-        'status', py.status,
-        'provider', py.provider,
-        'transfer_reference', py.transfer_reference,
-        'user_note', py.user_note,
+        'currency', py.currency::text,
+        'currency_name', COALESCE(NULLIF(trim(COALESCE(py.currency_name::text, '')), ''), (SELECT currency_name FROM public.resolve_currency_metadata(py.currency::text, NULL, NULL))),
+        'currency_symbol', COALESCE(NULLIF(trim(COALESCE(py.currency_symbol::text, '')), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(py.currency::text, NULL, NULL))),
+        'status', py.status::text,
+        'provider', py.provider::text,
+        'transfer_reference', COALESCE(py.transfer_reference, ''),
+        'user_note', COALESCE(py.user_note, ''),
         'admin_rejection_reason', COALESCE(NULLIF(py.admin_rejection_reason, ''), COALESCE(py.failure_reason, '')),
         'paid_at', CASE WHEN py.paid_at IS NOT NULL THEN (EXTRACT(EPOCH FROM py.paid_at) * 1000)::bigint ELSE NULL END,
         'created_at', (EXTRACT(EPOCH FROM py.created_at) * 1000)::bigint,
@@ -805,7 +1056,7 @@ BEGIN
         'id', s.id,
         'plan_id', s.plan_id,
         'plan_name', COALESCE(sp.name, ''),
-        'status', s.status,
+        'status', s.status::text,
         'expires_at', (EXTRACT(EPOCH FROM s.expires_at) * 1000)::bigint
     )
     INTO v_active_sub
@@ -815,9 +1066,17 @@ BEGIN
     ORDER BY s.expires_at DESC
     LIMIT 1;
 
-    SELECT support_contact, admin_whatsapp_number, transfer_instructions
+    -- متوافق مع trial_config.id سواء كان boolean (true في القاعدة الحية) أو integer (1)
+    SELECT
+        tc.support_contact::text,
+        tc.admin_whatsapp_number::text,
+        tc.transfer_instructions::text
     INTO v_support, v_whatsapp, v_transfer_info
-    FROM public.trial_config WHERE id = 1;
+    FROM public.trial_config tc
+    ORDER BY
+        CASE WHEN lower(tc.id::text) IN ('true', 't', '1') THEN 0 ELSE 1 END,
+        tc.id::text ASC
+    LIMIT 1;
 
     SELECT COALESCE(jsonb_agg(DISTINCT uid_txt), '[]'::jsonb)
     INTO v_linked_uids
@@ -854,7 +1113,7 @@ BEGIN
         'admin_whatsapp_number', COALESCE(NULLIF(v_whatsapp, ''), '967778383570'),
         'transfer_instructions', COALESCE(v_transfer_info, ''),
         'active_subscription', v_active_sub,
-        'account_tier', COALESCE(NULLIF(upper(trim(p_profile.account_tier)), ''), 'INDIVIDUAL'),
+        'account_tier', COALESCE(NULLIF(upper(trim(COALESCE(p_profile.account_tier::text, ''))), ''), 'INDIVIDUAL'),
         'max_workers', GREATEST(1, COALESCE(p_profile.max_workers, 1)),
         'last_backup_at', CASE WHEN p_profile.last_backup_at IS NOT NULL THEN (EXTRACT(EPOCH FROM p_profile.last_backup_at) * 1000)::bigint ELSE NULL END,
         'last_backup_status', COALESCE(p_profile.last_backup_status, ''),
@@ -890,6 +1149,8 @@ DECLARE
     v_clean_phone text := '';
     v_phone_digits text := '';
     v_trial_start timestamptz := now();
+    v_trial_days integer := 15;
+    v_grace_days integer := 3;
     v_access_until timestamptz;
     v_grace_until timestamptz;
     v_eval record;
@@ -939,10 +1200,19 @@ BEGIN
         END IF;
         v_clean_phone := CASE WHEN length(v_phone_digits) >= 7 THEN ('+' || v_phone_digits) ELSE COALESCE(trim(p_phone), '') END;
 
-        SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
-        v_access_until := v_trial_start + (COALESCE(v_cfg.default_trial_days, 15) || ' days')::interval;
+        -- قراءة متوافقة مع trial_config.id سواء كان boolean أو integer
+        SELECT * INTO v_cfg
+        FROM public.trial_config tc
+        ORDER BY
+            CASE WHEN lower(tc.id::text) IN ('true', 't', '1') THEN 0 ELSE 1 END,
+            tc.id::text ASC
+        LIMIT 1;
+
+        v_trial_days := GREATEST(0, COALESCE(v_cfg.default_trial_days::integer, 15));
+        v_grace_days := GREATEST(0, COALESCE(v_cfg.default_grace_days::integer, 3));
+        v_access_until := v_trial_start + make_interval(days => v_trial_days);
         v_grace_until := CASE
-            WHEN COALESCE(v_cfg.default_grace_days, 3) > 0 THEN v_access_until + (v_cfg.default_grace_days || ' days')::interval
+            WHEN v_grace_days > 0 THEN v_access_until + make_interval(days => v_grace_days)
             ELSE NULL
         END;
 
@@ -959,8 +1229,8 @@ BEGIN
                 v_clean_phone,
                 v_clean_email,
                 'TRIAL', v_trial_start, v_access_until, v_access_until,
-                CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
-                0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+                CASE WHEN COALESCE(v_cfg.trial_mode::text, '') IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+                0, v_grace_days, v_grace_until,
                 v_trial_start, '1.3.3', now(), now(), now(), v_trial_start, now()
             )
             ON CONFLICT (auth_user_id) DO NOTHING
@@ -985,12 +1255,12 @@ BEGIN
 
             IF NOT EXISTS (
                 SELECT 1 FROM public.access_grants ag
-                WHERE ag.user_id = v_profile.id AND ag.grant_type = 'INITIAL_TRIAL'
+                WHERE ag.user_id = v_profile.id AND ag.grant_type::text = 'INITIAL_TRIAL'
             ) THEN
                 INSERT INTO public.access_grants (user_id, grant_type, status, starts_at, expires_at, reason)
                 VALUES (
                     v_profile.id, 'INITIAL_TRIAL', 'TRIAL', v_trial_start, v_access_until,
-                    'فترة تجريبية مجانية (' || COALESCE(v_cfg.default_trial_days, 15) || ' يوماً)'
+                    'فترة تجريبية مجانية (' || v_trial_days || ' يوماً)'
                 );
             END IF;
         END IF;
@@ -1001,7 +1271,7 @@ BEGIN
     END IF;
 
     SELECT * INTO v_eval FROM public.compute_effective_profile_access(v_profile);
-    IF v_eval.effective_status IS DISTINCT FROM v_profile.account_status THEN
+    IF v_eval.effective_status IS DISTINCT FROM v_profile.account_status::text THEN
         UPDATE public.profiles
         SET account_status = v_eval.effective_status, updated_at = now()
         WHERE id = v_profile.id
@@ -1028,6 +1298,8 @@ DECLARE
     v_clean_phone text := '';
     v_display_name text := '';
     v_trial_start timestamptz := now();
+    v_trial_days integer := 15;
+    v_grace_days integer := 3;
     v_access_until timestamptz;
     v_grace_until timestamptz;
     v_identity_type text := 'PRIMARY';
@@ -1055,7 +1327,7 @@ BEGIN
         SELECT p.* INTO v_profile
         FROM public.profiles p
         WHERE lower(trim(p.email)) = v_verified_email
-        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
         LIMIT 1;
         IF v_profile.id IS NOT NULL THEN
             v_identity_type := 'EMAIL';
@@ -1067,7 +1339,7 @@ BEGIN
         SELECT p.* INTO v_profile
         FROM public.profiles p
         WHERE public.normalize_phone_digits(p.phone) = v_verified_phone_digits
-        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
         LIMIT 1;
         IF v_profile.id IS NOT NULL THEN
             v_identity_type := 'PHONE';
@@ -1101,10 +1373,19 @@ BEGIN
         ''
     );
 
-    SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
-    v_access_until := v_trial_start + (COALESCE(v_cfg.default_trial_days, 15) || ' days')::interval;
+    -- قراءة متوافقة مع trial_config.id سواء كان boolean أو integer
+    SELECT * INTO v_cfg
+    FROM public.trial_config tc
+    ORDER BY
+        CASE WHEN lower(tc.id::text) IN ('true', 't', '1') THEN 0 ELSE 1 END,
+        tc.id::text ASC
+    LIMIT 1;
+
+    v_trial_days := GREATEST(0, COALESCE(v_cfg.default_trial_days::integer, 15));
+    v_grace_days := GREATEST(0, COALESCE(v_cfg.default_grace_days::integer, 3));
+    v_access_until := v_trial_start + make_interval(days => v_trial_days);
     v_grace_until := CASE
-        WHEN COALESCE(v_cfg.default_grace_days, 3) > 0 THEN v_access_until + (v_cfg.default_grace_days || ' days')::interval
+        WHEN v_grace_days > 0 THEN v_access_until + make_interval(days => v_grace_days)
         ELSE NULL
     END;
 
@@ -1117,8 +1398,8 @@ BEGIN
     VALUES (
         NEW.id, gen_random_uuid(), v_display_name, v_clean_phone, v_clean_email,
         'TRIAL', v_trial_start, v_access_until, v_access_until,
-        CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
-        0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+        CASE WHEN COALESCE(v_cfg.trial_mode::text, '') IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+        0, v_grace_days, v_grace_until,
         v_trial_start, '1.3.3', now(), now(), now(), v_trial_start, now()
     )
     ON CONFLICT (auth_user_id) DO NOTHING
@@ -1149,7 +1430,7 @@ FOR EACH ROW
 EXECUTE FUNCTION public.handle_new_auth_user();
 
 -- ----------------------------------------------------------------------------
--- 4. تفعيل RLS وتحديث السياسات لدعم الهويات المرتبطة بأمان
+-- 4. تفعيل RLS وإزالة أي سياسات قديمة/واسعة غير معتمدة وتطبيق السياسات الصحيحة
 -- ----------------------------------------------------------------------------
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -1160,6 +1441,41 @@ ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profile_auth_identities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profile_link_challenges ENABLE ROW LEVEL SECURITY;
+
+-- إزالة أي سياسات قديمة غير مدرجة ضمن القائمة المعتمدة لمنع توسيع الصلاحيات عبر OR
+DO $$
+DECLARE
+    v_pol record;
+BEGIN
+    FOR v_pol IN
+        SELECT schemaname, tablename, policyname
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND (
+              (tablename = 'profiles' AND policyname NOT IN ('profiles_select_own', 'profiles_update_own', 'profiles_insert_own'))
+              OR (tablename = 'profile_auth_identities' AND policyname NOT IN ('profile_auth_identities_select_own'))
+              OR (tablename = 'profile_link_challenges' AND policyname NOT IN ('profile_link_challenges_deny_direct'))
+              OR (tablename = 'access_grants' AND policyname NOT IN ('access_grants_select_own'))
+              OR (tablename = 'trial_config' AND policyname NOT IN ('trial_config_read_all'))
+              OR (tablename = 'subscription_plans' AND policyname NOT IN ('subscription_plans_read_active'))
+              OR (tablename = 'subscriptions' AND policyname NOT IN ('subscriptions_select_own'))
+              OR (tablename = 'payments' AND policyname NOT IN ('payments_select_own'))
+              OR (tablename = 'devices' AND policyname NOT IN ('devices_select_own'))
+              OR (tablename = 'install_events' AND policyname NOT IN ('install_events_select_own'))
+              OR (tablename = 'sync_events' AND policyname NOT IN ('sync_events_select_own'))
+              OR (tablename = 'worker_accounts' AND policyname NOT IN ('worker_accounts_rw_own'))
+              OR (tablename = 'worker_transactions' AND policyname NOT IN ('worker_transactions_rw_own'))
+              OR (tablename = 'worker_salary_histories' AND policyname NOT IN ('worker_salary_histories_rw_own'))
+              OR (tablename = 'worker_leaves' AND policyname NOT IN ('worker_leaves_rw_own'))
+              OR (tablename = 'worker_piece_types' AND policyname NOT IN ('worker_piece_types_rw_own'))
+              OR (tablename = 'worker_currencies' AND policyname NOT IN ('worker_currencies_rw_own'))
+              OR (tablename = 'admin_actions' AND policyname NOT IN ('admin_actions_select_admin'))
+          )
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON %I.%I', v_pol.policyname, v_pol.schemaname, v_pol.tablename);
+    END LOOP;
+END;
+$$;
 
 DROP POLICY IF EXISTS profiles_select_own ON public.profiles;
 CREATE POLICY profiles_select_own ON public.profiles
@@ -1205,7 +1521,7 @@ CREATE POLICY trial_config_read_all ON public.trial_config
 DROP POLICY IF EXISTS subscription_plans_read_active ON public.subscription_plans;
 CREATE POLICY subscription_plans_read_active ON public.subscription_plans
     FOR SELECT TO authenticated, anon
-    USING (is_active = true OR public.is_current_admin());
+    USING (COALESCE(is_active, false) = true OR public.is_current_admin());
 
 DROP POLICY IF EXISTS subscriptions_select_own ON public.subscriptions;
 CREATE POLICY subscriptions_select_own ON public.subscriptions
@@ -1312,12 +1628,36 @@ $$;
 -- 5. ضبط الصلاحيات الصارم (Least Privilege / REVOKE & GRANT)
 -- ----------------------------------------------------------------------------
 
--- منع التعديل المباشر على جدول ربط الهويات وجدول التحديات من أي عميل
+-- صلاحيات الجداول: منع الكتابة المباشرة على جداول الهويات والاشتراكات والدفع والإعدادات
+REVOKE ALL ON TABLE public.profiles FROM PUBLIC, anon;
+REVOKE DELETE, TRUNCATE ON TABLE public.profiles FROM authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.profiles TO authenticated;
+
 REVOKE ALL ON TABLE public.profile_auth_identities FROM PUBLIC, anon;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.profile_auth_identities FROM authenticated;
 GRANT SELECT ON TABLE public.profile_auth_identities TO authenticated;
 
 REVOKE ALL ON TABLE public.profile_link_challenges FROM PUBLIC, anon, authenticated;
+
+REVOKE ALL ON TABLE public.access_grants FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.access_grants FROM authenticated;
+GRANT SELECT ON TABLE public.access_grants TO authenticated;
+
+REVOKE ALL ON TABLE public.subscriptions FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.subscriptions FROM authenticated;
+GRANT SELECT ON TABLE public.subscriptions TO authenticated;
+
+REVOKE ALL ON TABLE public.payments FROM PUBLIC, anon;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.payments FROM authenticated;
+GRANT SELECT ON TABLE public.payments TO authenticated;
+
+REVOKE ALL ON TABLE public.trial_config FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.trial_config FROM anon, authenticated;
+GRANT SELECT ON TABLE public.trial_config TO anon, authenticated;
+
+REVOKE ALL ON TABLE public.subscription_plans FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.subscription_plans FROM anon, authenticated;
+GRANT SELECT ON TABLE public.subscription_plans TO anon, authenticated;
 
 -- الدوال المستدعاة من التطبيق أو سياسات RLS (للمستخدمين المصادقين فقط)
 REVOKE ALL ON FUNCTION public.ensure_current_profile(text, text, text) FROM PUBLIC, anon;
@@ -1367,6 +1707,8 @@ DECLARE
     v_phone_digits text;
     v_backfill_email text;
     v_backfill_phone text;
+    v_trial_days integer := 15;
+    v_grace_days integer := 3;
     v_access_until timestamptz;
     v_grace_until timestamptz;
 BEGIN
@@ -1402,7 +1744,7 @@ BEGIN
         SELECT * INTO v_canonical
         FROM public.profiles p
         WHERE lower(trim(p.email)) = v_row.clean_email
-        ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+        ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
         LIMIT 1;
 
         IF v_canonical.id IS NOT NULL THEN
@@ -1433,7 +1775,7 @@ BEGIN
             SELECT * INTO v_canonical
             FROM public.profiles p
             WHERE public.normalize_phone_digits(p.phone) = v_phone_digits
-            ORDER BY p.is_admin DESC, (p.account_status = 'ACTIVE') DESC, p.created_at ASC
+            ORDER BY p.is_admin DESC, (p.account_status::text = 'ACTIVE') DESC, p.created_at ASC
             LIMIT 1;
 
             IF v_canonical.id IS NOT NULL THEN
@@ -1445,7 +1787,17 @@ BEGIN
     END LOOP;
 
     -- د) إنشاء ملف حساب TRIAL لأي مستخدم auth.users غير مجهول لم يُربط بأي ملف بعد
-    SELECT * INTO v_cfg FROM public.trial_config WHERE id = 1;
+    -- قراءة متوافقة مع trial_config.id سواء كان boolean أو integer
+    SELECT * INTO v_cfg
+    FROM public.trial_config tc
+    ORDER BY
+        CASE WHEN lower(tc.id::text) IN ('true', 't', '1') THEN 0 ELSE 1 END,
+        tc.id::text ASC
+    LIMIT 1;
+
+    v_trial_days := GREATEST(0, COALESCE(v_cfg.default_trial_days::integer, 15));
+    v_grace_days := GREATEST(0, COALESCE(v_cfg.default_grace_days::integer, 3));
+
     FOR v_row IN
         SELECT
             u.id AS auth_uid,
@@ -1463,9 +1815,9 @@ BEGIN
         v_phone_digits := '';
         v_new_profile := NULL;
 
-        v_access_until := v_row.created_at + (COALESCE(v_cfg.default_trial_days, 15) || ' days')::interval;
+        v_access_until := v_row.created_at + make_interval(days => v_trial_days);
         v_grace_until := CASE
-            WHEN COALESCE(v_cfg.default_grace_days, 3) > 0 THEN v_access_until + (v_cfg.default_grace_days || ' days')::interval
+            WHEN v_grace_days > 0 THEN v_access_until + make_interval(days => v_grace_days)
             ELSE NULL
         END;
 
@@ -1494,8 +1846,8 @@ BEGIN
         VALUES (
             v_row.auth_uid, gen_random_uuid(), v_row.display_name, v_backfill_phone, v_backfill_email,
             'TRIAL', v_row.created_at, v_access_until, v_access_until,
-            CASE WHEN v_cfg.trial_mode IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
-            0, COALESCE(v_cfg.default_grace_days, 3), v_grace_until,
+            CASE WHEN COALESCE(v_cfg.trial_mode::text, '') IN ('OPERATIONS', 'BOTH_FIRST_EXPIRES') THEN v_cfg.default_operations_limit ELSE NULL END,
+            0, v_grace_days, v_grace_until,
             v_row.created_at, '1.3.3', now(), now(), now(), v_row.created_at, now()
         )
         ON CONFLICT (auth_user_id) DO NOTHING
@@ -1513,12 +1865,12 @@ BEGIN
 
             IF NOT EXISTS (
                 SELECT 1 FROM public.access_grants ag
-                WHERE ag.user_id = v_new_profile.id AND ag.grant_type = 'INITIAL_TRIAL'
+                WHERE ag.user_id = v_new_profile.id AND ag.grant_type::text = 'INITIAL_TRIAL'
             ) THEN
                 INSERT INTO public.access_grants (user_id, grant_type, status, starts_at, expires_at, reason)
                 VALUES (
                     v_new_profile.id, 'INITIAL_TRIAL', 'TRIAL', v_row.created_at, v_access_until,
-                    'فترة تجريبية مجانية (' || COALESCE(v_cfg.default_trial_days, 15) || ' يوماً)'
+                    'فترة تجريبية مجانية (' || v_trial_days || ' يوماً)'
                 );
             END IF;
         END IF;
@@ -1536,6 +1888,25 @@ NOTIFY pgrst, 'reload schema';
 -- 8. استعلامات تحقق للقراءة فقط (يمكن تشغيلها مباشرة في Supabase SQL Editor)
 -- ----------------------------------------------------------------------------
 
+-- أ) التحقق من الأنواع الفعلية للأعمدة الحساسة (خاصة trial_config.id و subscription_plans.features)
+SELECT
+    c.table_name,
+    c.column_name,
+    c.data_type,
+    c.udt_name,
+    c.is_nullable
+FROM information_schema.columns c
+WHERE c.table_schema = 'public'
+  AND (
+      (c.table_name = 'trial_config' AND c.column_name IN ('id', 'trial_mode', 'default_trial_days', 'default_grace_days', 'default_operations_limit', 'support_contact', 'admin_whatsapp_number', 'transfer_instructions'))
+      OR (c.table_name = 'subscription_plans' AND c.column_name IN ('id', 'code', 'name', 'features', 'is_active', 'account_tier', 'max_workers', 'currency_name', 'currency_symbol'))
+      OR (c.table_name = 'payments' AND c.column_name IN ('id', 'client_uuid', 'user_id', 'status', 'currency_name', 'currency_symbol', 'admin_rejection_reason'))
+      OR (c.table_name = 'subscriptions' AND c.column_name IN ('id', 'user_id', 'plan_id', 'status', 'expires_at'))
+      OR (c.table_name = 'profiles' AND c.column_name IN ('id', 'auth_user_id', 'local_user_id', 'account_status', 'trial_ends_at', 'is_admin', 'account_tier', 'max_workers'))
+  )
+ORDER BY c.table_name, c.column_name;
+
+-- ب) التحقق من الدوال وصلاحيات التنفيذ و SECURITY DEFINER و search_path
 SELECT
     p.proname AS function_name,
     pg_get_function_identity_arguments(p.oid) AS signature,
@@ -1562,6 +1933,7 @@ WHERE n.nspname = 'public'
   )
 ORDER BY p.proname;
 
+-- ج) التحقق من تفعيل RLS ومراجعة جميع السياسات النشطة للتأكد من عدم بقاء أي سياسة قديمة واسعة
 SELECT
     c.relname AS table_name,
     c.relrowsecurity AS rls_enabled
@@ -1580,6 +1952,28 @@ WHERE n.nspname = 'public'
   )
 ORDER BY c.relname;
 
+SELECT
+    tablename,
+    policyname,
+    cmd,
+    roles,
+    qual,
+    with_check
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN (
+      'profiles',
+      'profile_auth_identities',
+      'profile_link_challenges',
+      'access_grants',
+      'trial_config',
+      'subscription_plans',
+      'subscriptions',
+      'payments'
+  )
+ORDER BY tablename, policyname;
+
+-- د) التحقق من اكتمال ربط الحسابات والـ Triggers
 SELECT
     (SELECT count(*) FROM auth.users u
      WHERE COALESCE(u.is_anonymous, false) = false

@@ -2005,7 +2005,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             title = {
                 Text(
-                    text = "🎉 تم تفعيل اشتراكك بنجاح!",
+                    text = notice.title.ifBlank { com.example.util.MessageTemplateId.SUBSCRIPTION_ACTIVATED.titleArabic },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = LocalAppColors.current.text,
@@ -2015,7 +2015,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "تمت الموافقة على اشتراكك وتفعيل باقة (${notice.planName}) بنجاح.",
+                        text = notice.body.ifBlank {
+                            "تمت الموافقة على اشتراكك وتفعيل باقة (${notice.planName}) بنجاح."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalAppColors.current.text
                     )
@@ -2034,11 +2036,6 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             )
                         }
                     }
-                    Text(
-                        text = "جميع مزايا الحساب والكتابة والمزامنة متاحة الآن.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalAppColors.current.textSub
-                    )
                 }
             },
             confirmButton = {
