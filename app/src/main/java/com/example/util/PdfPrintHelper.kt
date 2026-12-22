@@ -347,8 +347,12 @@ object PdfPrintHelper {
         }
 
         // Accurately calculate day-by-day metrics across the report period using salaryHistories
+        // Option A strict day-rollover separation:
+        //   - Days strictly before today (< todayMidnight) are accumulated and included in finalNetBalance.
+        //   - Today (== todayMidnight) is shown separately as pending and excluded from accumulated/finalNetBalance.
         var workedDaysInPeriod = 0
         var totalEarnedSalaryInPeriod = 0.0
+        var todayPendingEarnedInPeriod = 0.0
         var totalPiecesInPeriod = 0.0
         val pieceWorkDaysSet = mutableSetOf<Long>()
         var periodSpendings = 0.0
@@ -356,6 +360,8 @@ object PdfPrintHelper {
         var periodDeposits = 0.0
         var absenceHoursTotal = 0.0
         var absenceDeduction = 0.0
+        var todayAbsenceDeduction = 0.0
+        val reportIncludesToday = lastDayMidnightMs >= todayMidnight
 
         val preCalcCal = Calendar.getInstance().apply {
             timeInMillis = startCal.timeInMillis
@@ -368,6 +374,7 @@ object PdfPrintHelper {
 
         while (preCalcCal.timeInMillis <= preCalcEndMs) {
             val dayMidnight = preCalcCal.timeInMillis
+            val isTodayDay = dayMidnight == todayMidnight
 
             val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
 
@@ -377,7 +384,11 @@ object PdfPrintHelper {
                     (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
             if (isWorkDay) {
                 workedDaysInPeriod++
-                totalEarnedSalaryInPeriod += dayDailyWage
+                if (isTodayDay) {
+                    todayPendingEarnedInPeriod += dayDailyWage
+                } else {
+                    totalEarnedSalaryInPeriod += dayDailyWage
+                }
             }
 
             val dayTxs = periodTransactions.filter { tx ->
@@ -390,7 +401,11 @@ object PdfPrintHelper {
                     "DRAW" -> periodDraws += tx.amount
                     "DEPOSIT" -> periodDeposits += tx.amount
                     "PIECE_WORK" -> {
-                        totalEarnedSalaryInPeriod += tx.amount
+                        if (isTodayDay) {
+                            todayPendingEarnedInPeriod += tx.amount
+                        } else {
+                            totalEarnedSalaryInPeriod += tx.amount
+                        }
                         totalPiecesInPeriod += tx.pieceQuantity
                         pieceWorkDaysSet.add(dayMidnight)
                     }
@@ -398,7 +413,11 @@ object PdfPrintHelper {
                         val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                         absenceHoursTotal += absHours
                         val absDed = absHours * (dayDailyWage / 12.0)
-                        absenceDeduction += absDed
+                        if (isTodayDay) {
+                            todayAbsenceDeduction += absDed
+                        } else {
+                            absenceDeduction += absDed
+                        }
                     }
                 }
             }
@@ -410,6 +429,11 @@ object PdfPrintHelper {
             workedDaysInPeriod = pieceWorkDaysSet.size
         }
         totalEarnedSalaryInPeriod = MoneyUtils.roundMoney2(totalEarnedSalaryInPeriod)
+        val netTodayPendingInPeriod = if (isPieceMode) {
+            MoneyUtils.roundMoney2(todayPendingEarnedInPeriod)
+        } else {
+            maxOf(0.0, MoneyUtils.roundMoney2(todayPendingEarnedInPeriod - todayAbsenceDeduction))
+        }
         periodSpendings = MoneyUtils.roundMoney2(periodSpendings)
         periodDraws = MoneyUtils.roundMoney2(periodDraws)
         periodDeposits = MoneyUtils.roundMoney2(periodDeposits)
@@ -715,10 +739,16 @@ object PdfPrintHelper {
                 """ else ""
 
                 val earnedSummaryLabel = if (isPieceMode) {
-                    "مستحق إنتاج القطع ($totalPiecesDisplay قطعة) (+)"
+                    "المستحقات المتراكمة (أيام سابقة) (+)"
                 } else {
-                    "مستحق أجر العمل للفترة ($workedDaysInPeriod يوم) (+)"
+                    "المستحقات المتراكمة (أيام سابقة) (+)"
                 }
+                val todayPendingSummaryBlock = if (reportIncludesToday) """
+                            <div class="step-item" style="border-color: #fbbf24; background-color: #fffbeb; flex: 1; min-width: 90px;">
+                                <span style="color: #92400e; display: block; font-size: 8.5px; font-weight: bold;">مستحقات اليوم المعلّقة (غير مرحّلة)</span>
+                                <span style="font-weight: bold; color: #b45309;">${fmtInt(netTodayPendingInPeriod)} $currencyHtml</span>
+                            </div>
+                """.trimIndent() else ""
 
                 // Top Piece-Type Breakdown inside Summary Box for Piece-Rate Workers
                 val topPieceBreakdownHtml = if (isPieceMode && pieceTxsForSummary.isNotEmpty()) {
@@ -786,6 +816,7 @@ object PdfPrintHelper {
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">$earnedSummaryLabel</span>
                                 <span style="font-weight: bold; color: #047857;">+${fmtInt(totalEarnedSalaryInPeriod)} $currencyHtml</span>
                             </div>
+                            $todayPendingSummaryBlock
                             $priorBalanceGridItem
                             $depositSummaryBlock
                             <div class="step-item" style="flex: 1; min-width: 75px;">
@@ -973,12 +1004,13 @@ object PdfPrintHelper {
                     }
 
                     val dayDailyWage = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, settings, activeHistories)
+                    val isTodaySumRow = dayMidnight == todayMidnight
 
                     val inLeave = LeaveUtils.isDayInLeave(dayMidnight, activeLeaves)
                     val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
                             dayMidnight <= todayMidnight &&
                             (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
-                    if (isWorkDay) {
+                    if (isWorkDay && !isTodaySumRow) {
                         if (transactionTypeFilter == "ALL") {
                             sMonthWorkDays++
                             sMonthEarned += dayDailyWage
@@ -1015,18 +1047,18 @@ object PdfPrintHelper {
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                 val absDed = absHours * (dayDailyWage / 12.0)
-                                if (matchesFilter) sMonthAbsences += absDed
-                                runningBalance -= absDed
+                                if (matchesFilter && !isTodaySumRow) sMonthAbsences += absDed
+                                if (!isTodaySumRow) runningBalance -= absDed
                             }
                             "PIECE_WORK" -> {
                                 if (matchesFilter) {
-                                    sMonthEarned += tx.amount
+                                    if (!isTodaySumRow) sMonthEarned += tx.amount
                                     sMonthPieces += tx.pieceQuantity
                                     val pNameKey = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
                                     sMonthPieceByType[pNameKey] = (sMonthPieceByType[pNameKey] ?: 0.0) + tx.pieceQuantity
                                     sMonthPieceDays.add(dayMidnight)
                                 }
-                                runningBalance += tx.amount
+                                if (!isTodaySumRow) runningBalance += tx.amount
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
                                 runningBalance = tx.amount
@@ -1185,27 +1217,42 @@ object PdfPrintHelper {
                         SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMidnight
                     }
 
+                    val isTodayPendingDay = dayMidnight == todayMidnight
                     val isWorkDay = !isPieceMode && !inLeave && dayMidnight >= effectiveWorkStart &&
                             dayMidnight <= todayMidnight &&
                             (effectiveWorkStop == null || dayMidnight <= effectiveWorkStop)
 
                     if (dayTxList.isEmpty()) {
                         if (isWorkDay) {
-                            // Work day with no special deductions -> standard daily wage earned
-                            runningBalance += dayDailyWage
-                            monthEarned += dayDailyWage
+                            if (isTodayPendingDay) {
+                                append("""
+                                    <tr style="background-color: #fffbeb;">
+                                        <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                        <td><span style="color: #b45309; font-weight: bold;">${fmtInt(dayDailyWage)} $currencyHtml<br/><span style="font-size: 7.5px;">معلّق اليوم</span></span></td>
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td style="text-align: right; padding-right: 6px; color: #92400e;">أجر عمل اليوم (معلّق - يُرحّل تلقائياً غداً) ⏳</td>
+                                        <td>$formattedDate</td>
+                                    </tr>
+                                """.trimIndent())
+                            } else {
+                                // Work day with no special deductions -> standard daily wage earned
+                                runningBalance += dayDailyWage
+                                monthEarned += dayDailyWage
 
-                            append("""
-                                <tr>
-                                    <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
-                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
-                                    <td>-</td>
-                                    <td>-</td>
-                                    <td>-</td>
-                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
-                                    <td>$formattedDate</td>
-                                </tr>
-                            """.trimIndent())
+                                append("""
+                                    <tr>
+                                        <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                        <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
+                                        <td>$formattedDate</td>
+                                    </tr>
+                                """.trimIndent())
+                            }
                         }
                     } else {
                         var dailyWageCredited = false
@@ -1261,7 +1308,7 @@ object PdfPrintHelper {
                                     monthSpendings += tx.amount
                                     val spendingImpact = if (settings.isSpendingDeductedFromSalary) tx.amount else 0.0
 
-                                    if (!dailyWageCredited && isWorkDay) {
+                                    if (!dailyWageCredited && isWorkDay && !isTodayPendingDay) {
                                         runningBalance += (dayDailyWage - spendingImpact)
                                         monthEarned += dayDailyWage
                                         earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
@@ -1279,7 +1326,7 @@ object PdfPrintHelper {
                                     drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
                                     monthDraws += tx.amount
 
-                                    if (!dailyWageCredited && isWorkDay) {
+                                    if (!dailyWageCredited && isWorkDay && !isTodayPendingDay) {
                                         runningBalance += (dayDailyWage - tx.amount)
                                         monthEarned += dayDailyWage
                                         earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
@@ -1293,16 +1340,21 @@ object PdfPrintHelper {
                                     val absDed = absHours * (dayDailyWage / 12.0)
                                     val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
                                     noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
-                                    absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
-                                    monthAbsences += absDed
-
-                                    if (!dailyWageCredited && isWorkDay) {
-                                        runningBalance += (dayDailyWage - absDed)
-                                        monthEarned += dayDailyWage
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
-                                        dailyWageCredited = true
+                                    if (isTodayPendingDay) {
+                                        noteLabel += " [ضمن حساب اليوم المعلّق]"
+                                        absenceCell = "<span style='color: #b45309; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
                                     } else {
-                                        runningBalance -= absDed
+                                        absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
+                                        monthAbsences += absDed
+
+                                        if (!dailyWageCredited && isWorkDay) {
+                                            runningBalance += (dayDailyWage - absDed)
+                                            monthEarned += dayDailyWage
+                                            earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
+                                            dailyWageCredited = true
+                                        } else {
+                                            runningBalance -= absDed
+                                        }
                                     }
                                 }
                                 "PIECE_WORK" -> {
@@ -1310,16 +1362,22 @@ object PdfPrintHelper {
                                     val rawPName = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
                                     val pNameDisplay = escapeHtml(rawPName)
                                     val extraNote = if (rawNoteText.isNotBlank() && !rawNoteText.contains(rawPName)) "<div style='font-size: 8px; color: #64748b;'>ملاحظة: $noteText</div>" else ""
+                                    val pendingBadge = if (isTodayPendingDay) "<div style='font-size: 8px; color: #b45309; font-weight: bold;'>⏳ معلّق اليوم (يُرحّل تلقائياً غداً)</div>" else ""
                                     noteLabel = """
                                         <div style="font-weight: bold; color: #0f172a;">✂️ إنتاج: $pNameDisplay</div>
                                         <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currencyHtml</b></div>
+                                        $pendingBadge
                                         $extraNote
                                     """.trimIndent()
-                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
-                                    monthEarned += tx.amount
+                                    if (isTodayPendingDay) {
+                                        earnedCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
+                                    } else {
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                                        monthEarned += tx.amount
+                                        runningBalance += tx.amount
+                                    }
                                     monthPieces += tx.pieceQuantity
                                     monthPieceByType[rawPName] = (monthPieceByType[rawPName] ?: 0.0) + tx.pieceQuantity
-                                    runningBalance += tx.amount
                                 }
                             }
 
@@ -1340,22 +1398,37 @@ object PdfPrintHelper {
                         }
 
                         if (!dailyWageCredited && isWorkDay) {
-                            runningBalance += dayDailyWage
-                            monthEarned += dayDailyWage
-                            dailyWageCredited = true
-                            val absDailyCell = if (!isPieceMode) "<td>-</td>" else ""
+                            if (isTodayPendingDay) {
+                                val absDailyCell = if (!isPieceMode) "<td>-</td>" else ""
+                                append("""
+                                    <tr style="background-color: #fffbeb;">
+                                        <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                        <td><span style="color: #b45309; font-weight: bold;">${fmtInt(dayDailyWage)} $currencyHtml<br/><span style="font-size: 7.5px;">معلّق اليوم</span></span></td>
+                                        $absDailyCell
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td style="text-align: right; padding-right: 6px; color: #92400e;">أجر عمل اليوم (معلّق - يُرحّل تلقائياً غداً) ⏳</td>
+                                        <td>$formattedDate</td>
+                                    </tr>
+                                """.trimIndent())
+                            } else {
+                                runningBalance += dayDailyWage
+                                monthEarned += dayDailyWage
+                                dailyWageCredited = true
+                                val absDailyCell = if (!isPieceMode) "<td>-</td>" else ""
 
-                            append("""
-                                <tr>
-                                    <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
-                                    <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
-                                    $absDailyCell
-                                    <td>-</td>
-                                    <td>-</td>
-                                    <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
-                                    <td>$formattedDate</td>
-                                </tr>
-                            """.trimIndent())
+                                append("""
+                                    <tr>
+                                        <td style="text-align: center;">${formatBalanceHtml(runningBalance, currency, balanceDisplayMode)}</td>
+                                        <td><span style="color: #047857; font-weight: bold;">+${fmtInt(dayDailyWage)} $currencyHtml</span></td>
+                                        $absDailyCell
+                                        <td>-</td>
+                                        <td>-</td>
+                                        <td style="text-align: right; padding-right: 6px; color: #334155;">أجر عمل يومي مستحق 💼</td>
+                                        <td>$formattedDate</td>
+                                    </tr>
+                                """.trimIndent())
+                            }
                         }
                     }
 
@@ -1426,16 +1499,18 @@ object PdfPrintHelper {
                     }
                     var dailyWageApplied = false
 
+                    val isTodayFilteredDay = dayMidnight == todayMidnight
                     for (tx in dayPeriodTxs) {
-                        if (!dailyWageApplied && isWorkDay && tx.type != "SETTLEMENT" && tx.type != "OPENING_BALANCE") {
+                        if (!dailyWageApplied && isWorkDay && !isTodayFilteredDay && tx.type != "SETTLEMENT" && tx.type != "OPENING_BALANCE") {
                             runningBalance += dayDailyWage
                             dailyWageApplied = true
                         }
                         when (tx.type) {
                             "SPENDING" -> if (settings.isSpendingDeductedFromSalary) runningBalance -= tx.amount
                             "DRAW" -> runningBalance -= tx.amount
-                            "DEPOSIT", "PIECE_WORK" -> runningBalance += tx.amount
-                            "ABSENCE" -> if (!isPieceMode && !inLeave) {
+                            "DEPOSIT" -> runningBalance += tx.amount
+                            "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += tx.amount
+                            "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                 runningBalance -= absHours * (dayDailyWage / 12.0)
                             }
@@ -1887,13 +1962,16 @@ object PdfPrintHelper {
                         }
                     }
 
+                    val pendingSubHtml = if (worker.todayPendingEarned > 0.001) {
+                        """<div style="font-size: 8.5px; color: #b45309; font-weight: bold;">معلّق اليوم: +${fmtInt(worker.todayPendingEarned)} $wCurrHtml</div>"""
+                    } else ""
                     append("""
                         <tr>
                             <td>${index + 1}</td>
                             <td style="font-weight: bold; text-align: right; padding-right: 10px; color: #0f172a;">$wNameHtml</td>
                             <td>$salaryStr</td>
                             <td>$startDateStr</td>
-                            <td style="color: #047857; font-weight: bold;">+${fmtInt(worker.totalEarned)} $wCurrHtml</td>
+                            <td style="color: #047857; font-weight: bold;">+${fmtInt(worker.totalEarned)} $wCurrHtml$pendingSubHtml</td>
                             <td style="color: #b91c1c; font-weight: bold;">-${fmtInt(worker.totalDeductions)} $wCurrHtml</td>
                             <td>$balanceHtml</td>
                         </tr>

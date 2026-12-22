@@ -51,7 +51,11 @@ data class SalaryMetrics(
     val openingBalance: Double = 0.0,
     val totalPiecesProduced: Double = 0.0,
     val workMode: String = "MONTHLY",
-    val pieceTypeSummaries: List<PieceProductionSummary> = emptyList()
+    val pieceTypeSummaries: List<PieceProductionSummary> = emptyList(),
+    val accumulatedEarned: Double = 0.0,
+    val todayPendingEarned: Double = 0.0,
+    val todayPiecesProduced: Double = 0.0,
+    val todayAbsenceDeduction: Double = 0.0
 )
 
 data class AppSecurityState(
@@ -70,14 +74,18 @@ data class WorkerBalanceItem(
     val workMode: String = "MONTHLY",
     val totalEarned: Double = 0.0,
     val totalDeductions: Double = 0.0,
-    val totalPieces: Double = 0.0
+    val totalPieces: Double = 0.0,
+    val accumulatedEarned: Double = 0.0,
+    val todayPendingEarned: Double = 0.0
 )
 
 private data class WorkerBalanceBreakdown(
     val netBalance: Double,
     val totalEarned: Double,
     val totalDeductions: Double,
-    val totalPieces: Double
+    val totalPieces: Double,
+    val accumulatedEarned: Double = 0.0,
+    val todayPendingEarned: Double = 0.0
 )
 
 data class UpdateInfo(
@@ -310,7 +318,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         .flatMapLatest { it.allPieceTypes }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val _currentDayStartMs = MutableStateFlow(SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis()))
+
     val metrics: StateFlow<SalaryMetrics>
+
+    fun refreshCurrentDayIfChanged() {
+        val todayStart = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+        if (_currentDayStartMs.value != todayStart) {
+            _currentDayStartMs.value = todayStart
+        }
+    }
 
     // Voice & UI State Flow
     private val _isListening = MutableStateFlow(false)
@@ -2552,10 +2569,25 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Combine settings, transactions, salaryHistories, and leaves to compute metrics in real-time
-        metrics = combine(settings, transactions, salaryHistoriesState, leavesState) { settingsVal, txList, historiesList, leavesList ->
+        // Automatically trigger daily rollover at local midnight even if the app stays open without internet
+        viewModelScope.launch {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val nextMidnight = Calendar.getInstance().apply {
+                    timeInMillis = SalaryCalculationEngine.startOfDayMs(now)
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }.timeInMillis
+                val waitMs = (nextMidnight - now + 500L).coerceIn(1_000L, 86_400_500L)
+                delay(waitMs)
+                refreshCurrentDayIfChanged()
+            }
+        }
+
+        // Combine settings, transactions, salaryHistories, leaves, and currentDayStartMs to compute metrics in real-time
+        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, dayStartMs ->
             val actualSettings = settingsVal ?: SalarySettings()
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList)
+            val effectiveNowMs = maxOf(System.currentTimeMillis(), dayStartMs)
+            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
@@ -2879,7 +2911,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         workMode = uSettings.workMode,
                         totalEarned = breakdown.totalEarned,
                         totalDeductions = breakdown.totalDeductions,
-                        totalPieces = breakdown.totalPieces
+                        totalPieces = breakdown.totalPieces,
+                        accumulatedEarned = breakdown.accumulatedEarned,
+                        todayPendingEarned = breakdown.todayPendingEarned
                     )
                 )
             } catch (e: Exception) {
@@ -2915,7 +2949,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             netBalance = result.netBalance,
             totalEarned = result.totalEarned,
             totalDeductions = result.totalDeductions,
-            totalPieces = result.totalPieces
+            totalPieces = result.totalPieces,
+            accumulatedEarned = result.accumulatedEarned,
+            todayPendingEarned = result.todayPendingEarned
         )
     }
 
@@ -2923,13 +2959,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         settings: SalarySettings,
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
-        leaves: List<LeaveRecord> = emptyList()
+        leaves: List<LeaveRecord> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
     ): SalaryMetrics {
         return SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
             txList = txList,
             salaryHistories = salaryHistories,
-            leaves = leaves
+            leaves = leaves,
+            nowMs = nowMs
         )
     }
 
@@ -3632,11 +3670,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     // Announce current balance and status aloud using Arabic words
     fun announceFinancialStatus() {
+        refreshCurrentDayIfChanged()
         val m = metrics.value
         val s = settings.value ?: SalarySettings()
         val cur = s.currency
         
-        val earnedStr = ArabicNumbersToWords.convert(m.earnedSalary.toInt())
+        val earnedStr = ArabicNumbersToWords.convert(m.accumulatedEarned.toInt())
+        val pendingWords = ArabicNumbersToWords.convert(m.todayPendingEarned.toInt())
         val spendingsStr = ArabicNumbersToWords.convert(m.totalSpendings.toInt())
         val drawsStr = ArabicNumbersToWords.convert(m.totalDraws.toInt())
         
@@ -3652,17 +3692,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ""
         }
+        val pendingStr = if (m.todayPendingEarned > 0.001) {
+            "ومستحقات اليوم المعلّقة غير المرحّلة هي $pendingWords $cur وتُرحّل تلقائياً بداية اليوم التالي. "
+        } else ""
         
         val text = if (s.workMode == "PIECE") {
             val piecesWords = ArabicNumbersToWords.convert(m.totalPiecesProduced.toInt())
-            "$balanceSpeech. ${openingStr}ومستحقاتك من الشغل بالقطعة حتى اليوم هي $earnedStr $cur بإجمالي $piecesWords قطعة. وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur."
+            "$balanceSpeech. ${openingStr}ومستحقاتك المتراكمة من الشغل بالقطعة للأيام السابقة هي $earnedStr $cur بإجمالي $piecesWords قطعة. ${pendingStr}وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur."
         } else {
             val absenceCountText = if (m.absenceCount % 1.0 == 0.0) {
                 ArabicNumbersToWords.convert(m.absenceCount.toInt()) + " أيام"
             } else {
                 String.format(Locale.US, "%.1f", m.absenceCount) + " أيام"
             }
-            "$balanceSpeech. ${openingStr}وراتبك المستحق حتى اليوم هو $earnedStr $cur. وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur. وغبت $absenceCountText."
+            "$balanceSpeech. ${openingStr}ومستحقاتك المتراكمة للأيام السابقة هي $earnedStr $cur. ${pendingStr}وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur. وغبت $absenceCountText."
         }
         speakOutText(text)
     }
@@ -3830,7 +3873,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             
             📅 تاريخ بدء العمل: $startDateStr
             ✂️ نظام الحساب: بالقطعة (حسب الإنتاج)
-            💰 مستحقات الإنتاج حتى اليوم: ${formatReportAmount(m.earnedSalary)} $cur$openingBalanceLine
+            💰 المستحقات المتراكمة (أيام سابقة): ${formatReportAmount(m.accumulatedEarned)} $cur
+            ⏳ مستحقات اليوم المعلّقة (تُرحّل غداً): ${formatReportAmount(m.todayPendingEarned)} $cur$openingBalanceLine
             🧵 إجمالي القطع المنتجة: $totalPiecesStr قطعة
             🛠️ أيام الإنتاج المسجلة: ${actualWorkedDays.toInt()} أيام
             
@@ -3859,7 +3903,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             
             📅 تاريخ بدء العمل: $startDateStr
             💵 الراتب الشهري الأساسي: ${formatReportAmount(s.monthlySalary)} $cur
-            💰 الراتب المستحق حتى اليوم: ${formatReportAmount(m.earnedSalary)} $cur$openingBalanceLine
+            💰 المستحقات المتراكمة (أيام سابقة): ${formatReportAmount(m.accumulatedEarned)} $cur
+            ⏳ مستحقات اليوم المعلّقة (تُرحّل غداً): ${formatReportAmount(m.todayPendingEarned)} $cur$openingBalanceLine
             
             📅 إجمالي أيام المنقضية: ${m.elapsedDays} أيام
             ❌ غيابات غير مدفوعة: $absenceStr أيام

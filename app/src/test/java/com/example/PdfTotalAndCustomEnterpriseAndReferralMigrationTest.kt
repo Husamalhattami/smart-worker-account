@@ -132,12 +132,14 @@ class PdfTotalAndCustomEnterpriseAndReferralMigrationTest {
         val zeroTxs = listOf(
             Transaction(id = 5, clientUuid = "z1", type = "DRAW", amount = 1_000.0, timestamp = day1)
         )
-        val zeroMetrics = SalaryCalculationEngine.calculateSalaryMetrics(zeroSettings, zeroTxs, nowMs = day1)
+        val zeroNow = day1 + 86_400_000L
+        val zeroMetrics = SalaryCalculationEngine.calculateSalaryMetrics(zeroSettings, zeroTxs, nowMs = zeroNow)
+        assertEquals(0.0, zeroMetrics.netBalance, 0.01)
         val zeroHtml = PdfPrintHelper.buildSalaryReportHtml(
             settings = zeroSettings,
             transactions = zeroTxs,
             metrics = zeroMetrics,
-            nowMs = day1
+            nowMs = zeroNow
         )
         val zeroRow = extractFinalTotalRowHtml(zeroHtml)
         assertEquals(2, countTdCells(zeroRow))

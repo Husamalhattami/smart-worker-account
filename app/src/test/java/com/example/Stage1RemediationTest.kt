@@ -134,10 +134,14 @@ class Stage1RemediationTest {
             nowMs = day2Now
         )
 
-        // Day 1 earned 1000 + Day 2 earned 2000 = 3000; half-day (6h -> 0.5 day) absence on Day 2 = 1000 -> net = 2000
+        // Under Option A: Day 1 earned 1000 is accumulated (net = 1000);
+        // Day 2 earned 2000 minus half-day (6h -> 0.5 day) absence 1000 = 1000 remains pending today.
         assertEquals(2000.0, metrics.dailyRate, 0.01)
         assertEquals(0.5, metrics.absenceCount, 0.01)
-        assertEquals(2000.0, metrics.netBalance, 0.01)
+        assertEquals(1000.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(1000.0, metrics.todayPendingEarned, 0.01)
+        assertEquals(1000.0, metrics.todayAbsenceDeduction, 0.01)
+        assertEquals(1000.0, metrics.netBalance, 0.01)
 
         // Piece rounding check (10.334 + 20.334 = 30.668 -> 30.67)
         val pieceSettings = settings.copy(workMode = "PIECE", monthlySalary = 0.0)
@@ -298,9 +302,11 @@ class Stage1RemediationTest {
         assertFalse("Raw <img onerror> tag must be escaped", html.contains("<img src=x"))
         assertFalse("Raw <svg onload> tag must be escaped", html.contains("<svg onload"))
         assertTrue("Escaped employee script payload should appear safely", html.contains("&lt;script&gt;alert(&#39;emp&#39;)&lt;/script&gt;"))
-        assertTrue("Filtered DRAW report must still report true net balance -750.75", html.contains("عليه: 750.75"))
+        // Under Option A: Day 1 earned 1000 is accumulated; Day 2 wage (1000) & 36h absence (3000, capped -> 0 pending) stay isolated.
+        // Net balance = 1000 - 250.75 spending - 500 draw = +249.25.
+        assertTrue("Filtered DRAW report must still report true net balance +249.25", html.contains("له: 249.25"))
         assertTrue("Filtered DRAW report must include full period spendings", html.contains("250.75"))
-        assertTrue("Capped absence deduction should match 2,000 not 3,000", html.contains("-2,000"))
+        assertTrue("Prior accumulated absence deduction should remain 0 when 36h absence is on today", html.contains("-0 "))
         assertFalse("Excessive uncapped absence amount 3,000 must not appear", html.contains("-3,000"))
 
         // Zero monthly salary & blank employee fallback check

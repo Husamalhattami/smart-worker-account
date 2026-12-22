@@ -13,7 +13,9 @@ data class WorkerBalanceBreakdownResult(
     val netBalance: Double,
     val totalEarned: Double,
     val totalDeductions: Double,
-    val totalPieces: Double
+    val totalPieces: Double,
+    val accumulatedEarned: Double = totalEarned,
+    val todayPendingEarned: Double = 0.0
 )
 
 data class SettlementComputation(
@@ -98,6 +100,7 @@ object SalaryCalculationEngine {
 
         val startMidnightMs = startOfDayMs(settings.startWorkDate)
         val activePeriodStart = if (isIntradayStart) settings.startWorkDate else startMidnightMs
+        val todayMidnightMs = startOfDayMs(nowMs)
 
         val effectiveEndMs = effectiveCutoffEndMs(nowMs, settings.stopWorkDate)
         val endMidnightMs = startOfDayMs(effectiveEndMs)
@@ -119,13 +122,18 @@ object SalaryCalculationEngine {
         }
 
         val pieceWorkTxs = activeTxList.filter { it.type == "PIECE_WORK" }
+        val priorPieceWorkTxs = pieceWorkTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }
+        val todayPieceWorkTxs = pieceWorkTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }
         val totalPiecesProduced = pieceWorkTxs.sumOf { it.pieceQuantity }
+        val todayPiecesProduced = todayPieceWorkTxs.sumOf { it.pieceQuantity }
 
-        var grossEarned = 0.0
+        var priorGrossEarned = 0.0
+        var todayGrossEarned = 0.0
         var totalLeaveDays = 0
         var currentDailyRate = 0.0
         var absenceCount = 0.0
-        var absenceDeduction = 0.0
+        var priorAbsenceDeduction = 0.0
+        var todayAbsenceDeduction = 0.0
 
         if (!isPieceMode) {
             val dayCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
@@ -134,7 +142,12 @@ object SalaryCalculationEngine {
                 if (LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
                     totalLeaveDays++
                 } else {
-                    grossEarned += resolveDailyRateForDay(dayMs, settings, activeHistories)
+                    val dayRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
+                    if (dayMs < todayMidnightMs) {
+                        priorGrossEarned += dayRate
+                    } else if (dayMs == todayMidnightMs) {
+                        todayGrossEarned += dayRate
+                    }
                 }
                 dayCal.add(Calendar.DAY_OF_YEAR, 1)
             }
@@ -151,11 +164,19 @@ object SalaryCalculationEngine {
                 if (it.amount <= 0.0) 12.0 else it.amount
             } + (settings.priorAbsenceCount * 12.0)
 
-            absenceDeduction = validAbsenceTxs.sumOf { tx ->
+            for (tx in validAbsenceTxs) {
+                val txDayMs = startOfDayMs(tx.timestamp)
                 val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                val txRate = resolveDailyRateForDay(startOfDayMs(tx.timestamp), settings, activeHistories)
-                txHours * (txRate / 12.0)
-            } + (settings.priorAbsenceCount * 12.0 * currentHourlyRate)
+                val txRate = resolveDailyRateForDay(txDayMs, settings, activeHistories)
+                val ded = txHours * (txRate / 12.0)
+                if (txDayMs < todayMidnightMs) {
+                    priorAbsenceDeduction += ded
+                } else if (txDayMs == todayMidnightMs) {
+                    todayAbsenceDeduction += ded
+                }
+            }
+            // Prior absence count always belongs to accumulated prior days
+            priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * currentHourlyRate
 
             absenceCount = totalAbsenceHours / 12.0
         }
@@ -170,16 +191,25 @@ object SalaryCalculationEngine {
             maxOf(0.0, elapsedDays.toDouble() - totalLeaveDays.toDouble() - absenceCount)
         }
 
-        val earnedSalary = if (isPieceMode) {
-            pieceWorkTxs.sumOf { it.amount }
+        // Strict automatic day-rollover separation (Option A):
+        // - Prior days (< todayMidnightMs) are accumulated and included in netBalance.
+        // - Today's earnings (== todayMidnightMs) remain pending and are NOT added to accumulatedEarned
+        //   or netBalance until the date automatically transitions to the next day.
+        val accumulatedEarned = if (isPieceMode) {
+            priorPieceWorkTxs.sumOf { it.amount }
         } else {
-            maxOf(0.0, grossEarned - absenceDeduction)
+            maxOf(0.0, priorGrossEarned - priorAbsenceDeduction)
+        }
+        val todayPendingEarned = if (isPieceMode) {
+            todayPieceWorkTxs.sumOf { it.amount }
+        } else {
+            maxOf(0.0, todayGrossEarned - todayAbsenceDeduction)
         }
 
         val netBalance = if (settings.isSpendingDeductedFromSalary) {
-            earnedSalary + settings.openingBalance + totalDeposits - totalSpendings - totalDraws
+            accumulatedEarned + settings.openingBalance + totalDeposits - totalSpendings - totalDraws
         } else {
-            earnedSalary + settings.openingBalance + totalDeposits - totalDraws
+            accumulatedEarned + settings.openingBalance + totalDeposits - totalDraws
         }
 
         val pieceTypeSummaries = if (isPieceMode && pieceWorkTxs.isNotEmpty()) {
@@ -205,12 +235,16 @@ object SalaryCalculationEngine {
             totalSpendings = MoneyUtils.roundMoney2(totalSpendings),
             totalDraws = MoneyUtils.roundMoney2(totalDraws),
             totalDeposits = MoneyUtils.roundMoney2(totalDeposits),
-            earnedSalary = MoneyUtils.roundMoney2(earnedSalary),
+            earnedSalary = MoneyUtils.roundMoney2(accumulatedEarned),
             netBalance = MoneyUtils.roundMoney2(netBalance),
             openingBalance = MoneyUtils.roundMoney2(settings.openingBalance),
             totalPiecesProduced = totalPiecesProduced,
             workMode = settings.workMode,
-            pieceTypeSummaries = pieceTypeSummaries
+            pieceTypeSummaries = pieceTypeSummaries,
+            accumulatedEarned = MoneyUtils.roundMoney2(accumulatedEarned),
+            todayPendingEarned = MoneyUtils.roundMoney2(todayPendingEarned),
+            todayPiecesProduced = todayPiecesProduced,
+            todayAbsenceDeduction = MoneyUtils.roundMoney2(todayAbsenceDeduction)
         )
     }
 
@@ -276,13 +310,17 @@ object SalaryCalculationEngine {
                 it.type != "OPENING_BALANCE"
         }
 
-        var totalEarned = 0.0
+        val todayMidnightMs = startOfDayMs(nowMs)
+        var priorEarned = 0.0
+        var todayEarned = 0.0
         var totalPieces = 0.0
-        var absenceDeduction = 0.0
+        var priorAbsenceDeduction = 0.0
+        var todayAbsenceDeduction = 0.0
 
         if (settings.workMode == "PIECE") {
             val pieceTxs = activeTxs.filter { it.type == "PIECE_WORK" }
-            totalEarned = pieceTxs.sumOf { it.amount }
+            priorEarned = pieceTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }.sumOf { it.amount }
+            todayEarned = pieceTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }.sumOf { it.amount }
             totalPieces = pieceTxs.sumOf { it.pieceQuantity }
         } else {
             val calcCal = Calendar.getInstance().apply { timeInMillis = baseStartMs }
@@ -291,14 +329,23 @@ object SalaryCalculationEngine {
                 val inLeave = LeaveUtils.isDayInLeave(dayMs, activeLeaves)
                 if (!inLeave) {
                     val dayDailyRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
-                    totalEarned += dayDailyRate
+                    if (dayMs < todayMidnightMs) {
+                        priorEarned += dayDailyRate
+                    } else if (dayMs == todayMidnightMs) {
+                        todayEarned += dayDailyRate
+                    }
 
                     val dayAbsTxs = activeTxs.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
                     for (tx in dayAbsTxs) {
                         val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                        absenceDeduction += absHours * (dayDailyRate / 12.0)
+                        val ded = absHours * (dayDailyRate / 12.0)
+                        if (dayMs < todayMidnightMs) {
+                            priorAbsenceDeduction += ded
+                        } else if (dayMs == todayMidnightMs) {
+                            todayAbsenceDeduction += ded
+                        }
                     }
                 }
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
@@ -306,7 +353,7 @@ object SalaryCalculationEngine {
 
             if (priorSettlement == null && settings.priorAbsenceCount > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
             }
         }
 
@@ -317,11 +364,16 @@ object SalaryCalculationEngine {
         val totalDraws = activeTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + priorDraws
         val totalDeposits = activeTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
 
-        val earnedSalary = maxOf(0.0, totalEarned - absenceDeduction)
+        val accumulatedEarned = maxOf(0.0, priorEarned - priorAbsenceDeduction)
+        val todayPendingEarned = if (settings.workMode == "PIECE") {
+            todayEarned
+        } else {
+            maxOf(0.0, todayEarned - todayAbsenceDeduction)
+        }
         val effectiveSpendings = if (settings.isSpendingDeductedFromSalary) totalSpendings else 0.0
-        val netBalance = baseOpening + earnedSalary + totalDeposits - effectiveSpendings - totalDraws
-        val totalCreditSide = totalEarned + totalDeposits + (if (baseOpening > 0) baseOpening else 0.0)
-        val effectiveAbsenceDed = minOf(absenceDeduction, totalEarned)
+        val netBalance = baseOpening + accumulatedEarned + totalDeposits - effectiveSpendings - totalDraws
+        val totalCreditSide = priorEarned + totalDeposits + (if (baseOpening > 0) baseOpening else 0.0)
+        val effectiveAbsenceDed = minOf(priorAbsenceDeduction, priorEarned)
         val totalDebitSide = effectiveSpendings + totalDraws + effectiveAbsenceDed +
             (if (baseOpening < 0) kotlin.math.abs(baseOpening) else 0.0)
 
@@ -329,7 +381,9 @@ object SalaryCalculationEngine {
             netBalance = MoneyUtils.roundMoney2(netBalance),
             totalEarned = MoneyUtils.roundMoney2(totalCreditSide),
             totalDeductions = MoneyUtils.roundMoney2(totalDebitSide),
-            totalPieces = totalPieces
+            totalPieces = totalPieces,
+            accumulatedEarned = MoneyUtils.roundMoney2(accumulatedEarned),
+            todayPendingEarned = MoneyUtils.roundMoney2(todayPendingEarned)
         )
     }
 

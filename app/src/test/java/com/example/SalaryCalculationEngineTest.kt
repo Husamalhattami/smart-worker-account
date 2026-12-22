@@ -98,12 +98,15 @@ class SalaryCalculationEngineTest {
             nowMs = nowMs
         )
 
-        // 3 elapsed days (Mar 1..3), 1 leave day (Mar 2) => 2 worked days, 0 valid absence deduction, earned = 2000
+        // 3 elapsed days (Mar 1..3), 1 leave day (Mar 2) => 2 worked days, 0 valid absence deduction.
+        // Under Option A: Day 1 (1000) is accumulated/net, Day 3 (1000) is pending today.
         assertEquals(3, metrics.elapsedDays)
         assertEquals(2.0, metrics.workedDays, 0.01)
         assertEquals(0.0, metrics.absenceCount, 0.01)
-        assertEquals(2000.0, metrics.earnedSalary, 0.01)
-        assertEquals(2000.0, metrics.netBalance, 0.01)
+        assertEquals(1000.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(1000.0, metrics.earnedSalary, 0.01)
+        assertEquals(1000.0, metrics.todayPendingEarned, 0.01)
+        assertEquals(1000.0, metrics.netBalance, 0.01)
 
         // Verify PdfPrintHelper HTML produces matching net balance and excludes future/deleted txs
         val html = PdfPrintHelper.buildSalaryReportHtml(
@@ -114,7 +117,8 @@ class SalaryCalculationEngineTest {
             leaves = leaves,
             nowMs = nowMs
         )
-        assertTrue(html.contains("2,000"))
+        assertTrue(html.contains("1,000"))
+        assertTrue(html.contains("مستحقات اليوم المعلّقة"))
         assertFalse(html.contains("5,000"))
         assertFalse(html.contains("900"))
     }

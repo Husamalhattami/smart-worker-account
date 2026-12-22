@@ -291,6 +291,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshCurrentDayIfChanged()
                 viewModel.refreshSubscriptionStatus()
                 hasRecordPermission = ContextCompat.checkSelfPermission(
                     context, Manifest.permission.RECORD_AUDIO
@@ -2295,7 +2296,7 @@ fun BalanceDial(
             )
 
             // Calculate Angles
-            val total = metrics.earnedSalary
+            val total = metrics.accumulatedEarned
             if (total > 0f) {
                 val spentProportion = (metrics.totalSpendings / total).toFloat()
                 val drawnProportion = (metrics.totalDraws / total).toFloat()
@@ -2440,13 +2441,56 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         ) {
             if (metrics.workMode == "PIECE") {
                 StatCard(
-                    title = "أجر القطع المستحق",
-                    value = "${metrics.earnedSalary.toInt()}",
+                    title = "المستحقات المتراكمة",
+                    value = "${metrics.accumulatedEarned.toInt()}",
                     unit = currency,
                     color = EarnedBlue,
                     icon = Icons.Default.CheckCircle,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("accumulated_dues_card")
                 )
+                StatCard(
+                    title = "مستحقات اليوم المعلّقة",
+                    value = "${metrics.todayPendingEarned.toInt()}",
+                    unit = "$currency (تُرحّل غداً)",
+                    color = AmberOrange,
+                    icon = Icons.Default.Schedule,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("today_pending_dues_card")
+                )
+            } else {
+                // Accumulated Earned from previous days (Blue)
+                StatCard(
+                    title = "المستحقات المتراكمة",
+                    value = "${metrics.accumulatedEarned.toInt()}",
+                    unit = currency,
+                    color = EarnedBlue,
+                    icon = Icons.Default.CheckCircle,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("accumulated_dues_card")
+                )
+                // Today's Pending Dues (Amber) — rolled over automatically at midnight
+                StatCard(
+                    title = "مستحقات اليوم المعلّقة",
+                    value = "${metrics.todayPendingEarned.toInt()}",
+                    unit = "$currency (تُرحّل غداً)",
+                    color = AmberOrange,
+                    icon = Icons.Default.Schedule,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("today_pending_dues_card")
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (metrics.workMode == "PIECE") {
                 val piecesStr = if (metrics.totalPiecesProduced % 1.0 == 0.0) {
                     "${metrics.totalPiecesProduced.toInt()}"
                 } else {
@@ -2458,18 +2502,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                     unit = "قطعة",
                     color = EmeraldGreen,
                     icon = Icons.Default.ContentCut,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             } else {
-                // Earned Salary (Blue)
-                StatCard(
-                    title = "الراتب المستحق",
-                    value = "${metrics.earnedSalary.toInt()}",
-                    unit = currency,
-                    color = EarnedBlue,
-                    icon = Icons.Default.CheckCircle,
-                    modifier = Modifier.weight(1f)
-                )
                 // Absence days (Grey)
                 val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
                 StatCard(
@@ -2478,7 +2513,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                     unit = "يوم غياب",
                     color = Color.Gray,
                     icon = Icons.Default.Cancel,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
