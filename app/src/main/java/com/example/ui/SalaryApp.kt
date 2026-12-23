@@ -260,6 +260,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showUserSettingsDialog by remember { mutableStateOf(false) }
     var showSalaryHistoryDialog by remember { mutableStateOf(false) }
     var showLeaveManagementDialog by remember { mutableStateOf(false) }
+    var activeLeaveToPickEndDate by remember { mutableStateOf<LeaveRecord?>(null) }
     var showPieceTypesDialog by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showGuideDialog by remember { mutableStateOf(false) }
@@ -858,13 +859,16 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                         if (!canWriteOperations) {
                                             viewModel.openSubscriptionPaywall()
                                         } else {
-                                            viewModel.endOngoingLeave(activeLeave.id, System.currentTimeMillis())
+                                            activeLeaveToPickEndDate = activeLeave
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.weight(1.2f)
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("active_leave_end_button_${activeLeave.id}")
                                 ) {
                                     Text(
                                         text = if (canWriteOperations) "إنهاء الإجازة والعودة ◀️" else "مغلق — اشترك للتعديل 🔒",
@@ -878,7 +882,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 onClick = { showLeaveManagementDialog = true },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Text("إدارة الإجازات ⚙️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                             }
@@ -1202,6 +1208,20 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onDeleteLeave = { leaveId ->
                 viewModel.deleteLeavePeriod(leaveId)
+            }
+        )
+    }
+
+    // --- UNIFIED MANUAL END DATE PICKER FOR ACTIVE LEAVE BANNER ---
+    activeLeaveToPickEndDate?.let { targetLeave ->
+        LeaveEndDatePickerDialog(
+            leave = targetLeave,
+            onConfirm = { pickedEndMs ->
+                viewModel.endOngoingLeave(targetLeave.id, pickedEndMs)
+                activeLeaveToPickEndDate = null
+            },
+            onDismiss = {
+                activeLeaveToPickEndDate = null
             }
         )
     }
@@ -10516,32 +10536,16 @@ fun LeaveManagementDialog(
 
     // Manual End Date Picker Dialog for an existing leave in history (ongoing or finished)
     leaveToPickEndDate?.let { targetLeave ->
-        val startMinMs = com.example.util.SalaryCalculationEngine.startOfDayMs(targetLeave.startDate)
-        val initialMs = maxOf(targetLeave.endDate ?: System.currentTimeMillis(), startMinMs)
-        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
-        android.app.DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val newCal = Calendar.getInstance().apply {
-                    set(year, month, dayOfMonth, 23, 59, 59)
-                    set(Calendar.MILLISECOND, 999)
-                }
-                onEndOngoingLeave(targetLeave.id, newCal.timeInMillis)
-                Toast.makeText(
-                    context,
-                    "تم اعتماد تاريخ انتهاء الإجازة: ${sdf.format(Date(newCal.timeInMillis))}",
-                    Toast.LENGTH_SHORT
-                ).show()
+        LeaveEndDatePickerDialog(
+            leave = targetLeave,
+            onConfirm = { pickedEndMs ->
+                onEndOngoingLeave(targetLeave.id, pickedEndMs)
                 leaveToPickEndDate = null
             },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).apply {
-            datePicker.minDate = startMinMs
-            setOnCancelListener { leaveToPickEndDate = null }
-            show()
-        }
+            onDismiss = {
+                leaveToPickEndDate = null
+            }
+        )
     }
 
     // Delete Confirmation Dialog
@@ -10567,6 +10571,69 @@ fun LeaveManagementDialog(
                 }
             }
         )
+    }
+}
+
+@Composable
+fun LeaveEndDatePickerDialog(
+    leave: LeaveRecord,
+    onConfirm: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val currentOnConfirm by rememberUpdatedState(onConfirm)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    DisposableEffect(leave.id, leave.startDate, leave.endDate) {
+        val startMinMs = com.example.util.SalaryCalculationEngine.startOfDayMs(leave.startDate)
+        val initialMs = maxOf(leave.endDate ?: System.currentTimeMillis(), startMinMs)
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        var confirmed = false
+
+        val dialog = android.app.DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val pickedEndMs = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 23, 59, 59)
+                    set(Calendar.MILLISECOND, 999)
+                }.timeInMillis
+                if (pickedEndMs < startMinMs) {
+                    Toast.makeText(
+                        context,
+                        "⚠️ تاريخ انتهاء الإجازة يجب أن يكون في نفس يوم البدء أو بعده",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    confirmed = true
+                    currentOnConfirm(pickedEndMs)
+                    Toast.makeText(
+                        context,
+                        "تم اعتماد تاريخ انتهاء الإجازة: ${sdf.format(Date(pickedEndMs))}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).apply {
+            setTitle("اختر تاريخ انتهاء الإجازة")
+            datePicker.minDate = startMinMs
+            setOnCancelListener {
+                if (!confirmed) currentOnDismiss()
+            }
+            setOnDismissListener {
+                if (!confirmed) currentOnDismiss()
+            }
+            show()
+        }
+
+        onDispose {
+            if (dialog.isShowing) {
+                dialog.dismiss()
+            }
+        }
     }
 }
 

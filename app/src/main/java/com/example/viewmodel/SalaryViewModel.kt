@@ -3181,7 +3181,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun endOngoingLeave(leaveId: Int, endDate: Long = System.currentTimeMillis()) {
+    fun endOngoingLeave(leaveId: Int, endDate: Long) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val leaves = repository.getAllLeavesDirect()

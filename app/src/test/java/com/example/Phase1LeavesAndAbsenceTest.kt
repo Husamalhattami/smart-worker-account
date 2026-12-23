@@ -505,4 +505,37 @@ class Phase1LeavesAndAbsenceTest {
         assertTrue(sql.contains("COALESCE((v_payload->>'with_spending')::boolean, true)"))
         assertTrue(sql.contains("with_spending = EXCLUDED.with_spending"))
     }
+
+    @Test
+    fun unifiedLeaveEndDateFlowPreventsImplicitCurrentTimeAndEnforcesMinDate() {
+        fun locate(relPath: String): File {
+            return listOf(File(relPath), File("../$relPath")).firstOrNull { it.exists() }
+                ?: error("Could not locate $relPath")
+        }
+
+        val uiSource = locate("app/src/main/java/com/example/ui/SalaryApp.kt").readText()
+        val vmSource = locate("app/src/main/java/com/example/viewmodel/SalaryViewModel.kt").readText()
+
+        // No direct silent endOngoingLeave(..., System.currentTimeMillis()) calls anywhere in UI
+        assertFalse(
+            "Active leave banner or UI must not pass System.currentTimeMillis() directly to endOngoingLeave",
+            uiSource.contains("endOngoingLeave(activeLeave.id, System.currentTimeMillis())")
+        )
+        assertFalse(
+            "ViewModel.endOngoingLeave must require an explicit endDate instead of defaulting to System.currentTimeMillis()",
+            vmSource.contains("fun endOngoingLeave(leaveId: Int, endDate: Long = System.currentTimeMillis())")
+        )
+        assertTrue(vmSource.contains("fun endOngoingLeave(leaveId: Int, endDate: Long)"))
+        assertTrue(vmSource.contains("if (endMidnight < startMidnight)"))
+
+        // Both active leave banner and LeaveManagementDialog route through the shared LeaveEndDatePickerDialog
+        assertTrue(uiSource.contains("activeLeaveToPickEndDate = activeLeave"))
+        assertTrue(uiSource.contains("fun LeaveEndDatePickerDialog("))
+        val pickerUsages = Regex("LeaveEndDatePickerDialog\\(").findAll(uiSource).count()
+        assertTrue("Expected LeaveEndDatePickerDialog to be called from both banner and dialog", pickerUsages >= 2)
+        assertTrue(uiSource.contains("datePicker.minDate = startMinMs"))
+        assertTrue(uiSource.contains("if (pickedEndMs < startMinMs)"))
+        assertTrue(uiSource.contains("setOnCancelListener"))
+        assertTrue(uiSource.contains("setOnDismissListener"))
+    }
 }
