@@ -1,13 +1,40 @@
--- Phase 2: Spending & Salary Histories Enhancement
--- Creates `public.worker_spending_histories` matching `public.worker_salary_histories`
--- so period-based daily spending changes sync idempotently across devices without
--- modifying or recalculating any prior transactions or balances.
--- Also updates `public.process_sync_batch` (preserving Phase 1 `with_spending`)
--- and `public.pull_user_cloud_data` to include `spending_histories`.
--- Safe & idempotent: do NOT run on live DB until reviewed.
+-- Phase 2: Spending Histories Table, RLS & Hardened Sync RPCs (Idempotent)
+-- Purpose:
+--   1) Create public.worker_spending_histories matching Room SpendingHistory entity
+--      and existing public.worker_salary_histories conventions.
+--   2) Enable RLS with direct ownership policy via public.profiles + auth.uid()
+--      (and public.profile_auth_identities when present) — NO dependency on missing helper functions.
+--   3) Update public.process_sync_batch to support SPENDING_HISTORY while preserving
+--      ALL existing security checks:
+--        * Authenticated session check (auth.uid())
+--        * p_local_user_id matches authenticated profile.local_user_id
+--        * p_device_id is registered to the authenticated profile (public.devices)
+--        * Explicit entity_type & operation allow-lists
+--        * Prevent event_id reuse across different accounts or devices
+--        * Prevent cross-account client_uuid overwrites on all child tables
+--        * Subscription / read-only write enforcement (v_eval.can_write)
+--        * Enterprise worker limit enforcement
+--        * Phase 1 worker_transactions.with_spending preserved untouched
+--   4) Update public.pull_user_cloud_data to add spending_histories while keeping
+--      every existing key and payload shape unchanged.
+--
+-- Safety:
+--   * Does NOT drop or recreate any existing table.
+--   * Does NOT alter any historical transaction, balance, or period calculation.
+--   * Safe & idempotent (can be re-run without side effects).
+--   * Do NOT apply to live Supabase until reviewed and approved.
 
 BEGIN;
 
+-- ----------------------------------------------------------------------------
+-- 0. Ensure Phase 1 column exists without modifying any existing rows
+-- ----------------------------------------------------------------------------
+ALTER TABLE IF EXISTS public.worker_transactions
+    ADD COLUMN IF NOT EXISTS with_spending boolean NOT NULL DEFAULT true;
+
+-- ----------------------------------------------------------------------------
+-- 1. Create public.worker_spending_histories
+-- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.worker_spending_histories (
     client_uuid uuid PRIMARY KEY,
     user_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
@@ -19,18 +46,93 @@ CREATE TABLE IF NOT EXISTS public.worker_spending_histories (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- Indexes aligned with query and sync patterns
 CREATE INDEX IF NOT EXISTS idx_worker_spending_histories_user_worker
     ON public.worker_spending_histories(user_id, local_worker_key);
 
+CREATE INDEX IF NOT EXISTS idx_worker_spending_histories_user_updated
+    ON public.worker_spending_histories(user_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_worker_spending_histories_user_worker_effective
+    ON public.worker_spending_histories(user_id, local_worker_key, effective_start_date DESC);
+
+-- Enable RLS & least-privilege grants
 ALTER TABLE public.worker_spending_histories ENABLE ROW LEVEL SECURITY;
 
-DROP POLICY IF EXISTS worker_spending_histories_rw_own ON public.worker_spending_histories;
-CREATE POLICY worker_spending_histories_rw_own ON public.worker_spending_histories
-    FOR ALL TO authenticated
-    USING (public.is_profile_owned_by_auth_uid(user_id))
-    WITH CHECK (public.is_profile_owned_by_auth_uid(user_id));
+REVOKE ALL ON TABLE public.worker_spending_histories FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.worker_spending_histories TO authenticated;
 
--- Update process_sync_batch to handle SPENDING_HISTORY alongside Phase 1 `with_spending`.
+-- Ownership RLS policy matching existing tables using profiles.auth_user_id = auth.uid()
+-- (plus profile_auth_identities when that table exists on the target database).
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS worker_spending_histories_rw_own ON public.worker_spending_histories;
+
+    IF to_regclass('public.profile_auth_identities') IS NOT NULL THEN
+        EXECUTE $policy$
+            CREATE POLICY worker_spending_histories_rw_own ON public.worker_spending_histories
+                FOR ALL TO authenticated
+                USING (
+                    EXISTS (
+                        SELECT 1
+                        FROM public.profiles p
+                        WHERE p.id = user_id
+                          AND (
+                              p.auth_user_id = auth.uid()
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM public.profile_auth_identities pai
+                                  WHERE pai.profile_id = p.id
+                                    AND pai.auth_user_id = auth.uid()
+                              )
+                          )
+                    )
+                )
+                WITH CHECK (
+                    EXISTS (
+                        SELECT 1
+                        FROM public.profiles p
+                        WHERE p.id = user_id
+                          AND (
+                              p.auth_user_id = auth.uid()
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM public.profile_auth_identities pai
+                                  WHERE pai.profile_id = p.id
+                                    AND pai.auth_user_id = auth.uid()
+                              )
+                          )
+                    )
+                )
+        $policy$;
+    ELSE
+        EXECUTE $policy$
+            CREATE POLICY worker_spending_histories_rw_own ON public.worker_spending_histories
+                FOR ALL TO authenticated
+                USING (
+                    EXISTS (
+                        SELECT 1
+                        FROM public.profiles p
+                        WHERE p.id = user_id
+                          AND p.auth_user_id = auth.uid()
+                    )
+                )
+                WITH CHECK (
+                    EXISTS (
+                        SELECT 1
+                        FROM public.profiles p
+                        WHERE p.id = user_id
+                          AND p.auth_user_id = auth.uid()
+                    )
+                )
+        $policy$;
+    END IF;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- 2. Hardened public.process_sync_batch (preserves all security checks + Phase 1)
+-- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.process_sync_batch(
     p_local_user_id uuid,
     p_device_id text,
@@ -46,6 +148,7 @@ DECLARE
     v_auth_uid uuid := auth.uid();
     v_profile public.profiles%ROWTYPE;
     v_eval record;
+    v_device_owned boolean := false;
     v_event jsonb;
     v_event_id uuid;
     v_entity_type text;
@@ -54,6 +157,8 @@ DECLARE
     v_client_created_ms bigint;
     v_payload jsonb;
     v_inserted_event_id uuid;
+    v_existing_event_user_id uuid;
+    v_existing_event_device_id text;
     v_acked jsonb := '[]'::jsonb;
     v_deferred jsonb := '[]'::jsonb;
     v_client_uuid uuid;
@@ -67,32 +172,94 @@ DECLARE
     v_allowed_workers integer;
     v_incoming_updated_ms bigint;
     v_incoming_updated_ts timestamptz;
+    v_spending_amount double precision;
 BEGIN
+    -- 2.1 Authentication check
     IF v_auth_uid IS NULL THEN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
     PERFORM set_config('app.trusted_rpc', 'on', true);
 
-    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    -- 2.2 Resolve authenticated profile (uses resolve_current_profile when available)
+    IF to_regprocedure('public.resolve_current_profile(boolean)') IS NOT NULL THEN
+        SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    ELSE
+        SELECT * INTO v_profile
+        FROM public.profiles
+        WHERE auth_user_id = v_auth_uid
+        LIMIT 1;
+    END IF;
 
     IF v_profile.id IS NULL THEN
         RAISE EXCEPTION 'Profile not bootstrapped yet';
     END IF;
 
+    -- 2.3 Verify p_local_user_id matches the authenticated profile
+    IF p_local_user_id IS NULL THEN
+        RAISE EXCEPTION 'Local user id is required';
+    END IF;
+
+    IF v_profile.local_user_id IS DISTINCT FROM p_local_user_id THEN
+        RAISE EXCEPTION 'Local user id does not match authenticated profile';
+    END IF;
+
+    -- 2.4 Verify p_device_id is registered and owned by this account
+    IF p_device_id IS NULL OR length(trim(p_device_id)) = 0 THEN
+        RAISE EXCEPTION 'Device id is required';
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.devices d
+        WHERE d.device_id = p_device_id
+          AND d.user_id = v_profile.id
+    ) INTO v_device_owned;
+
+    IF NOT v_device_owned THEN
+        RAISE EXCEPTION 'Device is not registered to this account';
+    END IF;
+
+    -- 2.5 Evaluate subscription / trial / read-only permissions
     SELECT * INTO v_eval FROM public.compute_effective_profile_access(v_profile);
 
     IF p_events IS NOT NULL AND jsonb_typeof(p_events) = 'array' THEN
         FOR v_event IN SELECT * FROM jsonb_array_elements(p_events)
         LOOP
-            v_event_id := (v_event->>'event_id')::uuid;
-            v_entity_type := COALESCE(v_event->>'entity_type', 'UNKNOWN');
-            v_operation := COALESCE(v_event->>'operation', 'UPSERT');
+            v_event_id := NULLIF(trim(COALESCE(v_event->>'event_id', '')), '')::uuid;
+            IF v_event_id IS NULL THEN
+                RAISE EXCEPTION 'Event id is required';
+            END IF;
+
+            v_entity_type := upper(trim(COALESCE(v_event->>'entity_type', '')));
+            v_operation := upper(trim(COALESCE(v_event->>'operation', 'UPSERT')));
             v_local_key := COALESCE(v_event->>'local_entity_key', '');
             v_client_created_ms := COALESCE((v_event->>'created_at')::bigint, (EXTRACT(EPOCH FROM now()) * 1000)::bigint);
             v_payload := COALESCE(v_event->'payload', '{}'::jsonb);
 
-            IF v_entity_type NOT IN ('PROFILE', 'PAYMENT_REQUEST') AND NOT v_eval.can_write THEN
+            -- 2.6 Validate allowed entity types and operations
+            IF v_entity_type NOT IN (
+                'PROFILE',
+                'WORKER',
+                'TRANSACTION',
+                'SALARY_HISTORY',
+                'SPENDING_HISTORY',
+                'LEAVE',
+                'PIECE_TYPE',
+                'CURRENCY',
+                'PAYMENT_REQUEST'
+            ) THEN
+                RAISE EXCEPTION 'Unsupported entity_type: %', v_entity_type;
+            END IF;
+
+            IF v_operation NOT IN ('UPSERT', 'DELETE', 'HEARTBEAT') THEN
+                RAISE EXCEPTION 'Unsupported operation: %', v_operation;
+            END IF;
+
+            -- 2.7 Enforce subscription / read-only write restrictions
+            IF v_operation <> 'HEARTBEAT'
+               AND v_entity_type NOT IN ('PROFILE', 'PAYMENT_REQUEST')
+               AND NOT v_eval.can_write THEN
                 v_deferred := v_deferred || to_jsonb(v_event_id::text);
                 CONTINUE;
             END IF;
@@ -100,6 +267,7 @@ BEGIN
             v_incoming_updated_ms := COALESCE(NULLIF((v_payload->>'updated_at_ms')::bigint, 0), v_client_created_ms);
             v_incoming_updated_ts := LEAST(to_timestamp(v_incoming_updated_ms / 1000.0), now() + interval '1 day');
 
+            -- 2.8 Enforce worker limit for non-archived WORKER upserts
             IF v_entity_type = 'WORKER' AND v_operation = 'UPSERT' THEN
                 v_worker_key := COALESCE(NULLIF(trim(v_payload->>'local_worker_key'), ''), NULLIF(trim(v_local_key), ''), 'default');
                 v_worker_archived := COALESCE((v_payload->>'is_archived')::boolean, false);
@@ -130,6 +298,7 @@ BEGIN
                 END IF;
             END IF;
 
+            -- 2.9 Atomic idempotency gate + prevent event_id reuse across accounts/devices
             INSERT INTO public.sync_events (
                 event_id, user_id, device_id, entity_type, operation, local_entity_key, client_created_at
             )
@@ -140,7 +309,23 @@ BEGIN
             ON CONFLICT (event_id) DO NOTHING
             RETURNING event_id INTO v_inserted_event_id;
 
-            IF v_inserted_event_id IS NOT NULL THEN
+            IF v_inserted_event_id IS NULL THEN
+                SELECT se.user_id, se.device_id
+                INTO v_existing_event_user_id, v_existing_event_device_id
+                FROM public.sync_events se
+                WHERE se.event_id = v_event_id;
+
+                IF v_existing_event_user_id IS DISTINCT FROM v_profile.id
+                   OR v_existing_event_device_id IS DISTINCT FROM p_device_id THEN
+                    RAISE EXCEPTION 'event_id already belongs to another account or device';
+                END IF;
+
+                -- Same account + same device replay: idempotent ack with no duplicate mutation
+                v_acked := v_acked || to_jsonb(v_event_id::text);
+                CONTINUE;
+            END IF;
+
+            IF v_operation <> 'HEARTBEAT' THEN
                 CASE v_entity_type
                     WHEN 'PROFILE' THEN
                         UPDATE public.profiles
@@ -159,7 +344,7 @@ BEGIN
                         )
                         VALUES (
                             v_profile.id,
-                            COALESCE(v_payload->>'local_worker_key', v_local_key),
+                            COALESCE(NULLIF(trim(v_payload->>'local_worker_key'), ''), NULLIF(trim(v_local_key), ''), 'default'),
                             COALESCE(v_payload->>'employee_name', ''),
                             COALESCE(v_payload->>'work_mode', 'MONTHLY'),
                             COALESCE((v_payload->>'monthly_salary')::double precision, 0),
@@ -191,7 +376,16 @@ BEGIN
                         WHERE (EXTRACT(EPOCH FROM public.worker_accounts.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'TRANSACTION' THEN
-                        v_client_uuid := (v_payload->>'client_uuid')::uuid;
+                        v_client_uuid := NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid;
+                        IF v_client_uuid IS NULL THEN
+                            RAISE EXCEPTION 'client_uuid is required for TRANSACTION';
+                        END IF;
+                        IF EXISTS (
+                            SELECT 1 FROM public.worker_transactions wt
+                            WHERE wt.client_uuid = v_client_uuid AND wt.user_id <> v_profile.id
+                        ) THEN
+                            RAISE EXCEPTION 'TRANSACTION client_uuid belongs to another account';
+                        END IF;
                         INSERT INTO public.worker_transactions (
                             client_uuid, user_id, local_worker_key, type, amount, tx_timestamp,
                             voice_text, piece_name, piece_quantity, piece_unit_price, with_spending,
@@ -223,13 +417,23 @@ BEGIN
                             with_spending = EXCLUDED.with_spending,
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = EXCLUDED.updated_at
-                        WHERE (EXTRACT(EPOCH FROM public.worker_transactions.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
+                        WHERE public.worker_transactions.user_id = v_profile.id
+                          AND (EXTRACT(EPOCH FROM public.worker_transactions.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
                         IF v_operation = 'UPSERT' THEN
                             v_new_ops := v_new_ops + 1;
                         END IF;
 
                     WHEN 'SALARY_HISTORY' THEN
-                        v_client_uuid := (v_payload->>'client_uuid')::uuid;
+                        v_client_uuid := NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid;
+                        IF v_client_uuid IS NULL THEN
+                            RAISE EXCEPTION 'client_uuid is required for SALARY_HISTORY';
+                        END IF;
+                        IF EXISTS (
+                            SELECT 1 FROM public.worker_salary_histories sh
+                            WHERE sh.client_uuid = v_client_uuid AND sh.user_id <> v_profile.id
+                        ) THEN
+                            RAISE EXCEPTION 'SALARY_HISTORY client_uuid belongs to another account';
+                        END IF;
                         INSERT INTO public.worker_salary_histories (
                             client_uuid, user_id, local_worker_key, monthly_salary, daily_rate,
                             effective_start_date, note, is_deleted, updated_at
@@ -252,10 +456,24 @@ BEGIN
                             note = EXCLUDED.note,
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = EXCLUDED.updated_at
-                        WHERE (EXTRACT(EPOCH FROM public.worker_salary_histories.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
+                        WHERE public.worker_salary_histories.user_id = v_profile.id
+                          AND (EXTRACT(EPOCH FROM public.worker_salary_histories.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'SPENDING_HISTORY' THEN
-                        v_client_uuid := (v_payload->>'client_uuid')::uuid;
+                        v_client_uuid := NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid;
+                        IF v_client_uuid IS NULL THEN
+                            RAISE EXCEPTION 'client_uuid is required for SPENDING_HISTORY';
+                        END IF;
+                        IF EXISTS (
+                            SELECT 1 FROM public.worker_spending_histories sph
+                            WHERE sph.client_uuid = v_client_uuid AND sph.user_id <> v_profile.id
+                        ) THEN
+                            RAISE EXCEPTION 'SPENDING_HISTORY client_uuid belongs to another account';
+                        END IF;
+                        v_spending_amount := COALESCE((v_payload->>'daily_amount')::double precision, 0);
+                        IF v_operation = 'UPSERT' AND v_spending_amount < 0 THEN
+                            RAISE EXCEPTION 'daily_amount must be non-negative';
+                        END IF;
                         INSERT INTO public.worker_spending_histories (
                             client_uuid, user_id, local_worker_key, daily_amount,
                             effective_start_date, note, is_deleted, updated_at
@@ -263,23 +481,34 @@ BEGIN
                         VALUES (
                             v_client_uuid,
                             v_profile.id,
-                            COALESCE(v_payload->>'local_worker_key', ''),
-                            COALESCE((v_payload->>'daily_amount')::double precision, 0),
+                            COALESCE(NULLIF(trim(v_payload->>'local_worker_key'), ''), NULLIF(trim(v_local_key), ''), 'default'),
+                            v_spending_amount,
                             COALESCE((v_payload->>'effective_start_date')::bigint, 0),
                             COALESCE(v_payload->>'note', ''),
                             (v_operation = 'DELETE') OR COALESCE((v_payload->>'is_deleted')::boolean, false),
                             v_incoming_updated_ts
                         )
                         ON CONFLICT (client_uuid) DO UPDATE
-                        SET daily_amount = EXCLUDED.daily_amount,
+                        SET local_worker_key = EXCLUDED.local_worker_key,
+                            daily_amount = EXCLUDED.daily_amount,
                             effective_start_date = EXCLUDED.effective_start_date,
                             note = EXCLUDED.note,
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = EXCLUDED.updated_at
-                        WHERE (EXTRACT(EPOCH FROM public.worker_spending_histories.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
+                        WHERE public.worker_spending_histories.user_id = v_profile.id
+                          AND (EXTRACT(EPOCH FROM public.worker_spending_histories.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'LEAVE' THEN
-                        v_client_uuid := (v_payload->>'client_uuid')::uuid;
+                        v_client_uuid := NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid;
+                        IF v_client_uuid IS NULL THEN
+                            RAISE EXCEPTION 'client_uuid is required for LEAVE';
+                        END IF;
+                        IF EXISTS (
+                            SELECT 1 FROM public.worker_leaves wl
+                            WHERE wl.client_uuid = v_client_uuid AND wl.user_id <> v_profile.id
+                        ) THEN
+                            RAISE EXCEPTION 'LEAVE client_uuid belongs to another account';
+                        END IF;
                         INSERT INTO public.worker_leaves (
                             client_uuid, user_id, local_worker_key, start_date, end_date,
                             reason, created_at, is_deleted, updated_at
@@ -301,10 +530,20 @@ BEGIN
                             reason = EXCLUDED.reason,
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = EXCLUDED.updated_at
-                        WHERE (EXTRACT(EPOCH FROM public.worker_leaves.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
+                        WHERE public.worker_leaves.user_id = v_profile.id
+                          AND (EXTRACT(EPOCH FROM public.worker_leaves.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'PIECE_TYPE' THEN
-                        v_client_uuid := (v_payload->>'client_uuid')::uuid;
+                        v_client_uuid := NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid;
+                        IF v_client_uuid IS NULL THEN
+                            RAISE EXCEPTION 'client_uuid is required for PIECE_TYPE';
+                        END IF;
+                        IF EXISTS (
+                            SELECT 1 FROM public.worker_piece_types pt
+                            WHERE pt.client_uuid = v_client_uuid AND pt.user_id <> v_profile.id
+                        ) THEN
+                            RAISE EXCEPTION 'PIECE_TYPE client_uuid belongs to another account';
+                        END IF;
                         INSERT INTO public.worker_piece_types (
                             client_uuid, user_id, local_worker_key, name, unit_price,
                             created_at, is_deleted, updated_at
@@ -324,7 +563,8 @@ BEGIN
                             unit_price = EXCLUDED.unit_price,
                             is_deleted = EXCLUDED.is_deleted,
                             updated_at = EXCLUDED.updated_at
-                        WHERE (EXTRACT(EPOCH FROM public.worker_piece_types.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
+                        WHERE public.worker_piece_types.user_id = v_profile.id
+                          AND (EXTRACT(EPOCH FROM public.worker_piece_types.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'CURRENCY' THEN
                         v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
@@ -394,8 +634,6 @@ BEGIN
                             to_timestamp(v_client_created_ms / 1000.0)
                         )
                         ON CONFLICT (client_uuid) DO NOTHING;
-                    ELSE
-                        NULL;
                 END CASE;
             END IF;
 
@@ -432,7 +670,12 @@ BEGIN
 END;
 $$;
 
--- Update pull_user_cloud_data to return `spending_histories` alongside existing arrays.
+REVOKE ALL ON FUNCTION public.process_sync_batch(uuid, text, text, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.process_sync_batch(uuid, text, text, jsonb) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 3. Update public.pull_user_cloud_data (preserves all existing keys + adds spending_histories)
+-- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.pull_user_cloud_data()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -447,7 +690,15 @@ BEGIN
         RAISE EXCEPTION 'Authentication required';
     END IF;
 
-    SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    IF to_regprocedure('public.resolve_current_profile(boolean)') IS NOT NULL THEN
+        SELECT * INTO v_profile FROM public.resolve_current_profile(true);
+    ELSE
+        SELECT * INTO v_profile
+        FROM public.profiles
+        WHERE auth_user_id = v_auth_uid
+        LIMIT 1;
+    END IF;
+
     IF v_profile.id IS NULL THEN
         RETURN jsonb_build_object('found', false);
     END IF;
@@ -485,5 +736,8 @@ BEGIN
     );
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.pull_user_cloud_data() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.pull_user_cloud_data() TO authenticated;
 
 COMMIT;

@@ -398,6 +398,7 @@ class Phase2SpendingAndSalaryTest {
         val syncSource = locate("app/src/main/java/com/example/sync/SyncManager.kt").readText()
         val supaSource = locate("app/src/main/java/com/example/sync/SupabaseClient.kt").readText()
         val sql = locate("supabase/migrations/20261224_phase2_spending_histories.sql").readText()
+        val verifySql = locate("supabase/verify_phase2_spending_histories.sql").readText()
 
         // Client sync wiring
         assertTrue(syncSource.contains("suspend fun enqueueSpendingHistory("))
@@ -406,17 +407,60 @@ class Phase2SpendingAndSalaryTest {
         assertTrue(supaSource.contains("val spendingHistories: List<JSONObject> = emptyList()"))
         assertTrue(supaSource.contains("jsonList(\"spending_histories\")"))
 
-        // Idempotent SQL migration + RLS + Phase 1 preservation
+        // Table + indexes + RLS without missing helper function
         assertTrue(sql.contains("CREATE TABLE IF NOT EXISTS public.worker_spending_histories"))
+        assertTrue(sql.contains("idx_worker_spending_histories_user_worker"))
+        assertTrue(sql.contains("idx_worker_spending_histories_user_updated"))
+        assertTrue(sql.contains("idx_worker_spending_histories_user_worker_effective"))
+        assertTrue(sql.contains("ENABLE ROW LEVEL SECURITY"))
         assertTrue(sql.contains("worker_spending_histories_rw_own"))
+        assertTrue(sql.contains("p.auth_user_id = auth.uid()"))
+        assertFalse(
+            "Migration must NOT depend on missing is_profile_owned_by_auth_uid helper",
+            sql.contains("is_profile_owned_by_auth_uid")
+        )
+        assertTrue(sql.contains("REVOKE ALL ON TABLE public.worker_spending_histories FROM PUBLIC, anon;"))
+
+        // process_sync_batch security guards
+        assertTrue(sql.contains("v_profile.local_user_id IS DISTINCT FROM p_local_user_id"))
+        assertTrue(sql.contains("Device is not registered to this account"))
+        assertTrue(sql.contains("Unsupported entity_type"))
+        assertTrue(sql.contains("Unsupported operation"))
+        assertTrue(sql.contains("event_id already belongs to another account or device"))
         assertTrue(sql.contains("WHEN 'SPENDING_HISTORY' THEN"))
-        assertTrue(sql.contains("'spending_histories'"))
+        assertTrue(sql.contains("SPENDING_HISTORY client_uuid belongs to another account"))
+        assertTrue(sql.contains("public.worker_spending_histories.user_id = v_profile.id"))
+        assertTrue(sql.contains("public.worker_transactions.user_id = v_profile.id"))
+        assertTrue(sql.contains("public.worker_salary_histories.user_id = v_profile.id"))
+        assertTrue(sql.contains("public.worker_leaves.user_id = v_profile.id"))
+        assertTrue(sql.contains("public.worker_piece_types.user_id = v_profile.id"))
+        assertTrue(sql.contains("v_eval.can_write"))
+
+        // Phase 1 preservation & pull_user_cloud_data keys
         assertTrue(
-            "Phase 2 process_sync_batch must preserve Phase 1 with_spending support",
+            "Phase 2 migration must preserve Phase 1 with_spending support",
             sql.contains("with_spending")
         )
+        listOf(
+            "'found'",
+            "'workers'",
+            "'transactions'",
+            "'salary_histories'",
+            "'spending_histories'",
+            "'leaves'",
+            "'piece_types'",
+            "'currencies'"
+        ).forEach { key ->
+            assertTrue("pull_user_cloud_data must preserve key $key", sql.contains(key))
+        }
         assertTrue(sql.contains("BEGIN;"))
         assertTrue(sql.contains("COMMIT;"))
+
+        // Verification script is strictly transactional and rolled back
+        assertTrue(verifySql.contains("BEGIN;"))
+        assertTrue(verifySql.contains("ROLLBACK;"))
+        assertTrue(verifySql.contains("SPENDING_HISTORY"))
+        assertTrue(verifySql.contains("with_spending"))
     }
 
     @Test
