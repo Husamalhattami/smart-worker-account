@@ -550,7 +550,10 @@ object BackupManager {
                 archivedWorkers = archivedList,
                 workers = workerPayloads,
                 ownerUserId = finalOwnerId,
-                ownerEmail = finalOwnerEmail
+                ownerEmail = finalOwnerEmail,
+                usedEmployeeNumbers = com.example.util.EmployeeRegistryManager.readUsedNumbers(prefs).sorted(),
+                nextEmployeeNumber = com.example.util.EmployeeRegistryManager.getNextCounterValue(prefs),
+                companySettingsJson = com.example.util.CompanySettingsStore.load(prefs).toJson().toString()
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->
@@ -1850,6 +1853,13 @@ object BackupManager {
                                 )
                                 totalOps += finalOps
                                 restoredNames.add(w.workerName)
+                                if (w.settings.employeeNumber >= com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                                    com.example.util.EmployeeRegistryManager.mergeExternalRegistryState(
+                                        prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE),
+                                        externalUsedNumbers = listOf(w.settings.employeeNumber),
+                                        externalWorkerNumbers = mapOf(w.workerName to w.settings.employeeNumber)
+                                    )
+                                }
 
                                 if (w.deletedSpendingDates.isNotEmpty()) {
                                     deletedDatesUpdates["deleted_spending_dates_${w.workerName}"] =
@@ -1889,6 +1899,19 @@ object BackupManager {
                             }
                             deletedDatesUpdates.forEach { (k, v) -> editor.putStringSet(k, v) }
                             editor.commit()
+                            com.example.util.EmployeeRegistryManager.mergeExternalRegistryState(
+                                prefs = prefs,
+                                externalUsedNumbers = payload.usedEmployeeNumbers,
+                                externalNextCounter = payload.nextEmployeeNumber
+                            )
+                            payload.companySettingsJson?.takeIf { it.isNotBlank() }?.let { raw ->
+                                try {
+                                    val restoredCompany = com.example.util.CompanySettings.fromJson(org.json.JSONObject(raw))
+                                    if (restoredCompany.companyName.isNotBlank() || restoredCompany.phone.isNotBlank() || restoredCompany.address.isNotBlank()) {
+                                        com.example.util.CompanySettingsStore.save(prefs, restoredCompany)
+                                    }
+                                } catch (_: Exception) {}
+                            }
 
                             Log.d(
                                 TAG_BACKUP_RESTORE,

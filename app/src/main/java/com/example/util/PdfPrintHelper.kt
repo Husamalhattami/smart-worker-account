@@ -97,6 +97,8 @@ object PdfPrintHelper {
         transactionTypeFilter: String = "ALL", // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
+        companyName: String = "",
+        companyContact: String = "",
         onSuccess: (() -> Unit)? = null
     ) {
         val empName = if (settings.employeeName.isBlank()) "العامل" else settings.employeeName.trim()
@@ -110,7 +112,9 @@ object PdfPrintHelper {
             balanceDisplayMode = balanceDisplayMode,
             transactionTypeFilter = transactionTypeFilter,
             salaryHistories = salaryHistories,
-            leaves = leaves
+            leaves = leaves,
+            companyName = companyName,
+            companyContact = companyContact
         )
 
         val activity = findActivity(context)
@@ -176,23 +180,37 @@ object PdfPrintHelper {
         transactionTypeFilter: String = "ALL",
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        companyName: String = "",
+        companyContact: String = ""
     ): String {
         val sdf = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
         val dateString = sdf.format(Date(nowMs))
 
         val startSdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
-        val startWorkDateStr = startSdf.format(Date(settings.startWorkDate))
-
         val currency = if (settings.currency.isBlank()) "ريال" else settings.currency
         val currencyHtml = escapeHtml(currency)
 
-        val activeAllTransactions = transactions.filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
+        // Exclude deleted records and no-spending absences; deduplicate by clientUuid to prevent duplicate statement rows
+        val activeAllTransactions = transactions
+            .filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
+            .distinctBy { tx ->
+                tx.clientUuid.trim().ifBlank { "${tx.id}|${tx.type}|${tx.timestamp}|${tx.amount}" }
+            }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
 
+        // Full statement MUST start from the very first day of work, NEVER from the last settlement date
+        val earliestTxMs = activeAllTransactions.minOfOrNull { it.timestamp }
+        val trueFirstWorkDayMs = if (earliestTxMs != null) {
+            minOf(settings.startWorkDate, earliestTxMs)
+        } else {
+            settings.startWorkDate
+        }
+        val startWorkDateStr = startSdf.format(Date(trueFirstWorkDayMs))
+
         val startCal = Calendar.getInstance().apply {
-            timeInMillis = startDateFilter ?: settings.startWorkDate
+            timeInMillis = startDateFilter ?: trueFirstWorkDayMs
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
@@ -254,7 +272,7 @@ object PdfPrintHelper {
         } else if (endDateFilter != null) {
             "حتى ${startSdf.format(Date(endDateFilter))}"
         } else {
-            "كشف شامل من بداية التسجيل حتى اليوم"
+            "كشف شامل من أول يوم عمل ($startWorkDateStr) حتى اليوم"
         }
 
         // Calculate opening balance at report start date
@@ -636,19 +654,26 @@ object PdfPrintHelper {
                 <body>
                     <div class="header-container">
                         <div>
+                            ${if (companyName.isNotBlank()) """<div style="font-size: 11px; font-weight: bold; color: #059669; margin-bottom: 2px;">${escapeHtml(companyName.trim())}${if (companyContact.isNotBlank()) " — ${escapeHtml(companyContact.trim())}" else ""}</div>""" else ""}
                             <h1 class="app-title">$typeFilterTitle 📋</h1>
                             <p class="report-subtitle">مستند مالي محدد للفترة: ($periodLabel)</p>
                         </div>
                         <div style="text-align: left; font-size: 9.5px; color: #64748b;">
-                            تاريخ الإصدار: $dateString
+                            تاريخ إعداد الكشف: $dateString
                         </div>
                     </div>
 
                     <div class="employee-card">
-                        <div class="employee-name">الموظف / العامل: $empNameHtml</div>
+                        <div class="employee-name">الموظف / العامل: $empNameHtml${if (settings.employeeNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) """ <span style="font-size: 11px; color: #059669; font-weight: bold;">(رقم الموظف: ${settings.employeeNumber})</span>""" else ""}</div>
                         <div class="meta-grid">
+                            ${if (settings.employeeNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) """
                             <div class="meta-item">
-                                <span class="meta-label">تاريخ بدء العمل</span>
+                                <span class="meta-label">الرقم الوظيفي</span>
+                                <span class="meta-value" style="color: #059669;">#${settings.employeeNumber}</span>
+                            </div>
+                            """ else ""}
+                            <div class="meta-item">
+                                <span class="meta-label">تاريخ أول يوم عمل</span>
                                 <span class="meta-value">$startWorkDateStr</span>
                             </div>
                             ${if (isPieceMode) """
@@ -1070,8 +1095,9 @@ object PdfPrintHelper {
                 }
                 emitSummaryMonthRow()
             } else if (transactionTypeFilter == "ALL") {
-                // Detailed daily breakdown with daily wage accrual aligned with summary loop bounds
-                val effectiveStartMsForLoop = maxOf(startCal.timeInMillis, effectiveWorkStart)
+                // Detailed daily breakdown starting from startCal so pre-settlement transactions are NEVER hidden
+                // (daily wage accrual remains gated by isWorkDay >= effectiveWorkStart to avoid double-counting)
+                val effectiveStartMsForLoop = startCal.timeInMillis
 
                 val currLoopCal = Calendar.getInstance().apply {
                     timeInMillis = effectiveStartMsForLoop

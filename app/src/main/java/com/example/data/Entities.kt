@@ -31,6 +31,10 @@ data class SalarySettings(
     val themeMode: String = "SYSTEM",
     val appLanguage: String = "ar",
     val workMode: String = "MONTHLY", // "MONTHLY" (بالشهر) or "PIECE" (بالقطعة)
+    val employeeNumber: Int = 0, // 0 = legacy unassigned, >=101 = immutable locked employee number
+    val contactPhone: String = "",
+    val contactEmail: String = "",
+    val employeeNotes: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING"
 )

@@ -183,6 +183,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val leavesState by viewModel.leavesState.collectAsState()
     val pieceTypesState by viewModel.pieceTypesState.collectAsState()
     val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
+    val companySettingsState by viewModel.companySettings.collectAsStateWithLifecycle()
+    val guestTrialState by viewModel.guestTrialState.collectAsStateWithLifecycle()
+    val trialPolicyState by viewModel.trialPolicy.collectAsStateWithLifecycle()
+    val employeeNumbersState by viewModel.employeeNumbers.collectAsStateWithLifecycle()
+    val isEnterpriseMode = localAccountState?.let {
+        if (it.isAuthenticatedUser) it.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        else guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+    } ?: guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+    val effectiveMaxWorkers = viewModel.effectiveMaxAllowedWorkers()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncingNow by viewModel.isSyncingNow.collectAsStateWithLifecycle()
     val lastSyncStatus by viewModel.lastSyncStatus.collectAsStateWithLifecycle()
@@ -219,6 +228,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val adminPendingPaymentsCount by viewModel.adminPendingPaymentsCount.collectAsStateWithLifecycle()
     val isAdFree = com.example.sync.SyncManager.isAdFreeAccount(context, localAccountState)
     val isExpiringSoon = com.example.sync.SyncManager.isExpiringSoon(context, localAccountState)
+
+    // Phase 5: Automatically preserve & migrate guest trial records when signing in (idempotent)
+    LaunchedEffect(localAccountState?.isAuthenticatedUser, localAccountState?.supabaseUserId, guestTrialState.isGuestTrialActive) {
+        val acc = localAccountState
+        val uid = acc?.supabaseUserId?.trim().orEmpty()
+        if (acc?.isAuthenticatedUser == true && uid.isNotBlank() && guestTrialState.isGuestTrialActive) {
+            viewModel.migrateGuestTrialDataToAuthenticatedUser(uid)
+        }
+    }
 
     var showMainMenuDialog by remember { mutableStateOf(false) }
     var showAccountSyncDialog by remember { mutableStateOf(false) }
@@ -271,6 +289,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showAddTxDialog by remember { mutableStateOf(false) }
     var addTxInitialType by remember { mutableStateOf<String?>(null) }
     var showPdfOptionsDialog by remember { mutableStateOf(false) }
+    var statementPreviewHtml by remember { mutableStateOf<String?>(null) }
+    var showCompanySettingsDialog by remember { mutableStateOf(false) }
     var showSettleConfirmDialog by remember { mutableStateOf(false) }
     var showWorkerAccountsDialog by remember { mutableStateOf(false) }
     var showPrintWorkersOptionsDialog by remember { mutableStateOf(false) }
@@ -453,6 +473,24 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         ) {
             CircularProgressIndicator(color = EmeraldGreen)
         }
+    } else if (!guestTrialState.hasSelectedAccountType && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
+        AccountTypeOnboardingScreen(
+            selectedTier = guestTrialState.selectedAccountTier,
+            trialPolicy = trialPolicyState,
+            onSelectTier = { tier -> viewModel.selectOnboardingAccountType(tier) },
+            onStartFreeTrial = { tier ->
+                viewModel.startFreeGuestTrial(tier)
+            },
+            onOpenAuth = { tier ->
+                viewModel.selectOnboardingAccountType(tier)
+                viewModel.clearCloudAuthError()
+                showCloudAuthDialog = true
+            },
+            onOpenBackupRestore = {
+                viewModel.refreshSavedBackupFiles()
+                showBackupDialog = true
+            }
+        )
     } else if (userRequestedAccountSwitch || activeUser.isNullOrBlank() || settingsState?.employeeName.isNullOrBlank() || registeredUsers.isEmpty()) {
         WelcomeLoginScreen(
             registeredUsers = registeredUsers,
@@ -739,6 +777,34 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         }
                     }
                 }
+            }
+
+            // --- PHASE 5: Guest Trial Status Banner ---
+            if (localAccountState?.isAuthenticatedUser != true && guestTrialState.isGuestTrialActive) {
+                GuestTrialStatusBanner(
+                    guestState = guestTrialState,
+                    trialPolicy = trialPolicyState,
+                    onUpgradeClick = {
+                        viewModel.clearCloudAuthError()
+                        showCloudAuthDialog = true
+                    }
+                )
+            }
+
+            // --- PHASE 5: Enterprise Hub (STRICTLY hidden in Individual mode) ---
+            if (isEnterpriseMode) {
+                val activeEmployeesCount = registeredUsers.count { w ->
+                    archivedWorkers.none { it.equals(w, ignoreCase = true) }
+                }
+                EnterpriseHubSection(
+                    companySettings = companySettingsState,
+                    workersCount = activeEmployeesCount,
+                    maxWorkers = effectiveMaxWorkers,
+                    onOpenEmployees = { showWorkerAccountsDialog = true },
+                    onOpenCompanySettings = { showCompanySettingsDialog = true },
+                    onOpenAccounts = { showPdfOptionsDialog = true },
+                    onOpenSystemSettings = { showSettingsDialog = true }
+                )
             }
 
             // --- HEADER: Welcome & Date info ---
@@ -1075,9 +1141,30 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     // --- PDF OPTIONS DIALOG ---
     if (showPdfOptionsDialog) {
+        val pdfCompanyName = if (isEnterpriseMode) companySettingsState.companyName else ""
+        val pdfCompanyContact = if (isEnterpriseMode) {
+            listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ")
+        } else ""
         PdfOptionsDialog(
             settings = settingsState ?: SalarySettings(),
             onDismiss = { showPdfOptionsDialog = false },
+            onPreview = { startDate, endDate, showSummary, balanceMode, typeFilter ->
+                val settings = settingsState ?: SalarySettings()
+                statementPreviewHtml = PdfPrintHelper.buildSalaryReportHtml(
+                    settings = settings,
+                    transactions = transactionsState,
+                    metrics = metricsState,
+                    startDateFilter = startDate,
+                    endDateFilter = endDate,
+                    showTotalSummary = showSummary,
+                    balanceDisplayMode = balanceMode,
+                    transactionTypeFilter = typeFilter,
+                    salaryHistories = salaryHistoriesState,
+                    leaves = leavesState,
+                    companyName = pdfCompanyName,
+                    companyContact = pdfCompanyContact
+                )
+            },
             onPrint = { startDate, endDate, showSummary, balanceMode, typeFilter ->
                 showPdfOptionsDialog = false
                 val settings = settingsState ?: SalarySettings()
@@ -1095,10 +1182,53 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     transactionTypeFilter = typeFilter,
                     salaryHistories = salaryHistoriesState,
                     leaves = leavesState,
+                    companyName = pdfCompanyName,
+                    companyContact = pdfCompanyContact,
                     onSuccess = {
                         AdMobManager.showInterstitialAd(activity)
                     }
                 )
+            }
+        )
+    }
+
+    // --- PHASE 4: RTL STATEMENT PREVIEW DIALOG ---
+    statementPreviewHtml?.let { previewHtml ->
+        StatementPreviewDialog(
+            htmlContent = previewHtml,
+            onDismiss = { statementPreviewHtml = null },
+            onPrint = {
+                statementPreviewHtml = null
+                showPdfOptionsDialog = false
+                val settings = settingsState ?: SalarySettings()
+                PdfPrintHelper.printSalaryReport(
+                    context = context,
+                    settings = settings,
+                    transactions = transactionsState,
+                    metrics = metricsState,
+                    startDateFilter = null,
+                    endDateFilter = null,
+                    showTotalSummary = true,
+                    balanceDisplayMode = "AFTER_EACH_TX",
+                    transactionTypeFilter = "ALL",
+                    salaryHistories = salaryHistoriesState,
+                    leaves = leavesState,
+                    companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
+                    companyContact = if (isEnterpriseMode) listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ") else "",
+                    onSuccess = { AdMobManager.showInterstitialAd(activity) }
+                )
+            }
+        )
+    }
+
+    // --- PHASE 5: COMPANY SETTINGS DIALOG (Separate from Employee Settings) ---
+    if (showCompanySettingsDialog) {
+        CompanySettingsDialog(
+            currentSettings = companySettingsState,
+            onDismiss = { showCompanySettingsDialog = false },
+            onSave = { updatedCompany ->
+                viewModel.saveCompanySettings(updatedCompany)
+                showCompanySettingsDialog = false
             }
         )
     }
@@ -1233,8 +1363,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     // --- WORKER ACCOUNTS & SWITCH WORKER DIALOG ---
     if (showWorkerAccountsDialog) {
-        val maxAllowed = com.example.sync.SyncManager.getMaxAllowedWorkers(localAccountState)
-        val isEnt = localAccountState?.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        val maxAllowed = effectiveMaxWorkers
+        val isEnt = isEnterpriseMode
         WorkerAccountsDialog(
             currentActiveUser = activeUser,
             registeredUsers = registeredUsers,
@@ -1246,6 +1376,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             cloudLinkedWorker = cloudLinkedWorkerName,
             isIndividualSwitchLocked = isIndividualCloudSwitchLocked,
             canWriteOperations = canWriteOperations,
+            nextEmployeeNumber = viewModel.peekNextEmployeeNumber(),
+            employeeNumbers = employeeNumbersState,
             onRequireSubscription = {
                 showWorkerAccountsDialog = false
                 viewModel.openSubscriptionPaywall()
@@ -1280,6 +1412,27 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     openingBalance = openingBalance,
                     workMode = workMode,
                     initialPieces = initialPieces
+                )
+            },
+            onRegisterWithDetails = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance, workMode, initialPieces, empNum, phone, email, notes ->
+                showWorkerAccountsDialog = false
+                hasGreeted = false
+                viewModel.registerNewUserAccount(
+                    name = name,
+                    salary = salary,
+                    startDate = startDate,
+                    currency = currency,
+                    standardSpending = standardSpending,
+                    dailyReminderEnabled = dailyReminderEnabled,
+                    dailyReminderHour = dailyReminderHour,
+                    dailyReminderMinute = dailyReminderMinute,
+                    openingBalance = openingBalance,
+                    workMode = workMode,
+                    initialPieces = initialPieces,
+                    requestedEmployeeNumber = empNum,
+                    contactPhone = phone,
+                    contactEmail = email,
+                    employeeNotes = notes
                 )
             },
             onDeleteUser = { userName ->
@@ -4502,6 +4655,7 @@ fun SettingsDialog(
 fun PdfOptionsDialog(
     settings: SalarySettings,
     onDismiss: () -> Unit,
+    onPreview: ((startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit)? = null,
     onPrint: (startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit
 ) {
     val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
@@ -4514,14 +4668,36 @@ fun PdfOptionsDialog(
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
     }
+    val lastMonthRange = remember {
+        val cStart = Calendar.getInstance().apply {
+            add(Calendar.MONTH, -1)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val cEnd = Calendar.getInstance().apply {
+            timeInMillis = cStart.timeInMillis
+            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }
+        Pair(cStart.timeInMillis, cEnd.timeInMillis)
+    }
+    val last30DaysMs = remember { System.currentTimeMillis() - (29L * 24L * 60L * 60L * 1000L) }
+    val last90DaysMs = remember { System.currentTimeMillis() - (89L * 24L * 60L * 60L * 1000L) }
 
-    var startDateFilter by remember { mutableStateOf<Long?>(startOfMonthMs) }
+    // Phase 4: Default strictly to FULL statement from the very first day of work (null = no settlement truncation)
+    var startDateFilter by remember { mutableStateOf<Long?>(null) }
     var endDateFilter by remember { mutableStateOf<Long?>(System.currentTimeMillis()) }
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
     var showTotalSummary by remember { mutableStateOf(true) }
-    var balanceDisplayMode by remember { mutableStateOf("SUMMARY_ONLY") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
+    var balanceDisplayMode by remember { mutableStateOf("AFTER_EACH_TX") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
     var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
 
     Dialog(onDismissRequest = onDismiss) {
@@ -4590,9 +4766,54 @@ fun PdfOptionsDialog(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "من بداية التسجيل (كشف شامل لكافة التواريخ)",
+                        text = "من أول يوم عمل (كشف كامل شامل ما قبل التصفية)",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (isFromStartSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+
+                // Quick Period Chips (Phase 4)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = startDateFilter == startOfMonthMs,
+                        onClick = {
+                            startDateFilter = startOfMonthMs
+                            endDateFilter = System.currentTimeMillis()
+                        },
+                        label = { Text("هذا الشهر") },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = startDateFilter == lastMonthRange.first && endDateFilter == lastMonthRange.second,
+                        onClick = {
+                            startDateFilter = lastMonthRange.first
+                            endDateFilter = lastMonthRange.second
+                        },
+                        label = { Text("الشهر الماضي") },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = startDateFilter == last30DaysMs,
+                        onClick = {
+                            startDateFilter = last30DaysMs
+                            endDateFilter = System.currentTimeMillis()
+                        },
+                        label = { Text("آخر 30 يوم") },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = startDateFilter == last90DaysMs,
+                        onClick = {
+                            startDateFilter = last90DaysMs
+                            endDateFilter = System.currentTimeMillis()
+                        },
+                        label = { Text("آخر 90 يوم") },
+                        modifier = Modifier.heightIn(min = 48.dp)
                     )
                 }
 
@@ -4789,13 +5010,30 @@ fun PdfOptionsDialog(
                 }
 
                 // Action Buttons
+                if (onPreview != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onPreview(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
+                        },
+                        border = BorderStroke(1.dp, EarnedBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pdf_preview_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Visibility, contentDescription = null, tint = EarnedBlue)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("معاينة الكشف قبل الطباعة", color = EarnedBlue, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("إلغاء", color = LocalAppColors.current.text)
@@ -4806,12 +5044,12 @@ fun PdfOptionsDialog(
                             onPrint(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                        modifier = Modifier.weight(1.5f),
+                        modifier = Modifier.weight(1.5f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(imageVector = Icons.Default.Print, contentDescription = null, tint = Color.White)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("طباعة الآن 📄", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("طباعة / PDF", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -4937,13 +5175,34 @@ fun UserSettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "👤 معلومات المستخدم والراتب",
+                    text = "👤 إعدادات الموظف والراتب",
                     style = MaterialTheme.typography.titleLarge,
                     color = LocalAppColors.current.text,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center
                 )
+                if (currentSettings.employeeNumber >= com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                    Surface(
+                        color = EmeraldGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "الرقم الوظيفي (ثابت): #${currentSettings.employeeNumber}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGreen
+                            )
+                        }
+                    }
+                }
 
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
 
@@ -4999,7 +5258,7 @@ fun UserSettingsDialog(
 
                 // Employee Name
                 Text(
-                    text = "اسم المستخدم:",
+                    text = "اسم الموظف:",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LocalAppColors.current.textSub
                 )
@@ -6707,7 +6966,10 @@ fun WorkerAccountsDialog(
     onRequireSubscription: () -> Unit = {},
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
-    onUpgradeEnterprise: () -> Unit = {}
+    onUpgradeEnterprise: () -> Unit = {},
+    nextEmployeeNumber: Int = com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER,
+    employeeNumbers: Map<String, Int> = emptyMap(),
+    onRegisterWithDetails: ((String, Double, Long, String, Double, Boolean, Int, Int, Double, String, List<Pair<String, Double>>, Int?, String, String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val activeWorkersList = registeredUsers.filterNot { w -> archivedWorkers.any { it.equals(w, ignoreCase = true) } }
@@ -6717,6 +6979,10 @@ fun WorkerAccountsDialog(
     var userToDelete by remember { mutableStateOf<String?>(null) }
 
     var nameInput by remember { mutableStateOf("") }
+    var employeeNumberInput by remember(nextEmployeeNumber) { mutableStateOf(nextEmployeeNumber.toString()) }
+    var contactPhoneInput by remember { mutableStateOf("") }
+    var contactEmailInput by remember { mutableStateOf("") }
+    var employeeNotesInput by remember { mutableStateOf("") }
     var workMode by remember { mutableStateOf("MONTHLY") }
     var salaryInput by remember { mutableStateOf("") }
     var pieceNameInput by remember { mutableStateOf("") }
@@ -6793,7 +7059,6 @@ fun WorkerAccountsDialog(
                             onRequireSubscription()
                         } else {
                             onDeleteUser(name)
-                            Toast.makeText(context, "تم حذف حساب $name", Toast.LENGTH_SHORT).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed)
@@ -7399,6 +7664,44 @@ fun WorkerAccountsDialog(
                                 )
                             )
 
+                            // Phase 3: Auto-generated employee number (editable before save ONLY)
+                            Text("رقم الموظف (يبدأ من 101 - قابل للتعديل قبل الحفظ فقط):", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                            OutlinedTextField(
+                                value = employeeNumberInput,
+                                onValueChange = { employeeNumberInput = it.filter { ch -> ch.isDigit() } },
+                                placeholder = { Text(nextEmployeeNumber.toString(), color = LocalAppColors.current.textMuted) },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("new_employee_number_input"),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = EarnedBlue,
+                                    unfocusedBorderColor = LocalAppColors.current.border
+                                )
+                            )
+                            OutlinedTextField(
+                                value = contactPhoneInput,
+                                onValueChange = { contactPhoneInput = it },
+                                placeholder = { Text("رقم التواصل (اختياري)", color = LocalAppColors.current.textMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = contactEmailInput,
+                                onValueChange = { contactEmailInput = it },
+                                placeholder = { Text("البريد الإلكتروني (اختياري)", color = LocalAppColors.current.textMuted) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = employeeNotesInput,
+                                onValueChange = { employeeNotesInput = it },
+                                placeholder = { Text("ملاحظات عن الموظف (اختياري)", color = LocalAppColors.current.textMuted) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
                             Text("نظام العمل:", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -7635,20 +7938,40 @@ fun WorkerAccountsDialog(
                                     val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                                     val opBal = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
-                                    onRegister(
-                                        nameInput.trim(),
-                                        sal,
-                                        selectedDateInMillis,
-                                        currencyInput.trim().ifBlank { "ريال يمني" },
-                                        stdSpend,
-                                        dailyReminderEnabled,
-                                        dailyReminderHour,
-                                        dailyReminderMinute,
-                                        opBal,
-                                        workMode,
-                                        initialPieces.toList()
-                                    )
-                                    Toast.makeText(context, "✅ تم إنشاء حساب العامل (${nameInput.trim()}) والتبديل إليه بنجاح!", Toast.LENGTH_LONG).show()
+                                    val parsedEmpNum = employeeNumberInput.trim().toIntOrNull()
+                                    if (onRegisterWithDetails != null) {
+                                        onRegisterWithDetails(
+                                            nameInput.trim(),
+                                            sal,
+                                            selectedDateInMillis,
+                                            currencyInput.trim().ifBlank { "ريال يمني" },
+                                            stdSpend,
+                                            dailyReminderEnabled,
+                                            dailyReminderHour,
+                                            dailyReminderMinute,
+                                            opBal,
+                                            workMode,
+                                            initialPieces.toList(),
+                                            parsedEmpNum,
+                                            contactPhoneInput.trim(),
+                                            contactEmailInput.trim(),
+                                            employeeNotesInput.trim()
+                                        )
+                                    } else {
+                                        onRegister(
+                                            nameInput.trim(),
+                                            sal,
+                                            selectedDateInMillis,
+                                            currencyInput.trim().ifBlank { "ريال يمني" },
+                                            stdSpend,
+                                            dailyReminderEnabled,
+                                            dailyReminderHour,
+                                            dailyReminderMinute,
+                                            opBal,
+                                            workMode,
+                                            initialPieces.toList()
+                                        )
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                                 shape = RoundedCornerShape(12.dp),
@@ -9194,8 +9517,8 @@ fun MainMenuDialog(
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "إعدادات المستخدم",
-                                subtitle = "بيانات العامل، الراتب الشهري، وساعات العمل",
+                                title = "إعدادات الموظف",
+                                subtitle = "بيانات الموظف، الراتب الشهري، وساعات العمل",
                                 icon = Icons.Default.Person,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenUserSettings() }
@@ -9493,7 +9816,7 @@ fun AppGuideDialog(
                         )
 
                         val steps = listOf(
-                            "1️⃣ ضبط الحساب والعمال" to "من (إعدادات المستخدم) اختر نظام العمل (راتب شهري أو بالقطعة)، العملة، وتاريخ بدء العمل. كما تدعم باقات المؤسسات إدارة عدة عمال والتبديل بينهم بسهولة.",
+                            "1️⃣ ضبط الحساب والموظفين" to "من (إعدادات الموظف) اختر نظام العمل (راتب شهري أو بالقطعة)، العملة، وتاريخ بدء العمل. كما تدعم باقات المؤسسات إدارة عدة موظفين برقم وظيفي مستقل والتبديل بينهم بسهولة.",
                             "2️⃣ نظام الشغل بالقطعة" to "أضف أنواع القطع وأسعارها، وعند الإنتاج أدخل العدد ليُحتسب الأجر المستحق فورًا دون غيابات.",
                             "3️⃣ التسجيل اليدوي والصوتي" to "استخدم زر (+) لإضافة صرفية أو سحبية أو غياب أو إيداع أو إنتاج، أو استخدم الميكروفون للتسجيل الصوتي السريع.",
                             "4️⃣ الإجازات وتصفية الحساب" to "سجّل الإجازات المفتوحة أو المحددة مع إيقاف احتساب الأجر تلقائيًا خلال فترة الإجازة، ونفّذ تصفية الحساب وتدوير الرصيد الافتتاحي عند الحاجة.",

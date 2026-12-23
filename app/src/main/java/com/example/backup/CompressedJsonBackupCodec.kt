@@ -56,7 +56,10 @@ data class GzipJsonBackupPayload(
     val archivedWorkers: List<String> = emptyList(),
     val workers: List<GzipJsonWorkerPayload>,
     val ownerUserId: String? = null,
-    val ownerEmail: String? = null
+    val ownerEmail: String? = null,
+    val usedEmployeeNumbers: List<Int> = emptyList(),
+    val nextEmployeeNumber: Int = 101,
+    val companySettingsJson: String? = null
 )
 
 object CompressedJsonBackupCodec {
@@ -107,6 +110,11 @@ object CompressedJsonBackupCodec {
             put("archivedWorkers", JSONArray(payload.archivedWorkers))
             payload.ownerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { put("ownerUserId", it) }
             payload.ownerEmail?.trim()?.takeIf { it.isNotBlank() }?.let { put("ownerEmail", it) }
+            if (payload.usedEmployeeNumbers.isNotEmpty()) {
+                put("usedEmployeeNumbers", JSONArray(payload.usedEmployeeNumbers.distinct().sorted()))
+            }
+            put("nextEmployeeNumber", payload.nextEmployeeNumber.coerceAtLeast(101))
+            payload.companySettingsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("companySettingsJson", it) }
 
             val workersArr = JSONArray()
             payload.workers.forEach { w ->
@@ -132,6 +140,10 @@ object CompressedJsonBackupCodec {
                     put("themeMode", s.themeMode)
                     put("appLanguage", s.appLanguage)
                     put("workMode", s.workMode)
+                    put("employeeNumber", s.employeeNumber)
+                    put("contactPhone", s.contactPhone)
+                    put("contactEmail", s.contactEmail)
+                    put("employeeNotes", s.employeeNotes)
                     put("updatedAt", s.updatedAt)
                 }
 
@@ -311,6 +323,10 @@ object CompressedJsonBackupCodec {
                 themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
                 appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
                 workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" },
+                employeeNumber = sObj.optInt("employeeNumber", 0),
+                contactPhone = sObj.optString("contactPhone", ""),
+                contactEmail = sObj.optString("contactEmail", ""),
+                employeeNotes = sObj.optString("employeeNotes", ""),
                 updatedAt = sObj.optLong("updatedAt", root.optLong("createdAtMs", System.currentTimeMillis())),
                 syncState = "PENDING"
             )
@@ -469,6 +485,13 @@ object CompressedJsonBackupCodec {
             throw IllegalArgumentException("لم يتم العثور على أي حساب عامل صالح داخل النسخة المضغوطة.")
         }
 
+        val usedNumbers = mutableListOf<Int>()
+        root.optJSONArray("usedEmployeeNumbers")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val n = arr.optInt(i, 0)
+                if (n >= 101) usedNumbers.add(n)
+            }
+        }
         val resolvedRegUsers = if (regUsers.isNotEmpty()) regUsers else workers.map { it.workerName }
         return GzipJsonBackupPayload(
             format = format,
@@ -482,7 +505,10 @@ object CompressedJsonBackupCodec {
             archivedWorkers = archivedWorkers,
             workers = workers,
             ownerUserId = root.optString("ownerUserId", "").trim().takeIf { it.isNotBlank() },
-            ownerEmail = root.optString("ownerEmail", "").trim().takeIf { it.isNotBlank() }
+            ownerEmail = root.optString("ownerEmail", "").trim().takeIf { it.isNotBlank() },
+            usedEmployeeNumbers = usedNumbers.distinct().sorted(),
+            nextEmployeeNumber = root.optInt("nextEmployeeNumber", 101).coerceAtLeast(101),
+            companySettingsJson = root.optString("companySettingsJson", "").trim().takeIf { it.isNotBlank() }
         )
     }
 

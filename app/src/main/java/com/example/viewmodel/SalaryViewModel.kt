@@ -187,6 +187,152 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     )
     val appSecurityState: StateFlow<AppSecurityState> = _appSecurityState.asStateFlow()
 
+    // --- Phase 3: Employee registry (monotonic 101+ numbering & locked assignment) ---
+    private val _employeeNumbers = MutableStateFlow(
+        com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs).toMap()
+    )
+    val employeeNumbers: StateFlow<Map<String, Int>> = _employeeNumbers.asStateFlow()
+
+    private fun refreshEmployeeNumbersMap() {
+        _employeeNumbers.value = com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs).toMap()
+    }
+
+    fun peekNextEmployeeNumber(): Int {
+        return com.example.util.EmployeeRegistryManager.nextAvailableNumber(sharedPrefs)
+    }
+
+    fun getEmployeeNumberForWorker(workerName: String): Int? {
+        return com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, workerName)
+    }
+
+    // --- Phase 5: Account type selection, configurable free trial & separate company settings ---
+    private val _companySettings = MutableStateFlow(com.example.util.CompanySettingsStore.load(sharedPrefs))
+    val companySettings: StateFlow<com.example.util.CompanySettings> = _companySettings.asStateFlow()
+
+    private val _trialPolicy = MutableStateFlow(com.example.util.GuestTrialManager.loadPolicy(sharedPrefs))
+    val trialPolicy: StateFlow<com.example.util.ConfigurableTrialPolicy> = _trialPolicy.asStateFlow()
+
+    private val _guestTrialState = MutableStateFlow(com.example.util.GuestTrialManager.loadState(sharedPrefs))
+    val guestTrialState: StateFlow<com.example.util.GuestTrialState> = _guestTrialState.asStateFlow()
+
+    fun saveCompanySettings(updated: com.example.util.CompanySettings) {
+        com.example.util.CompanySettingsStore.save(sharedPrefs, updated)
+        _companySettings.value = com.example.util.CompanySettingsStore.load(sharedPrefs)
+        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة بنجاح")
+    }
+
+    fun updateConfigurableTrialPolicy(policy: com.example.util.ConfigurableTrialPolicy) {
+        com.example.util.GuestTrialManager.savePolicy(sharedPrefs, policy)
+        _trialPolicy.value = policy
+    }
+
+    fun selectOnboardingAccountType(accountTier: String) {
+        com.example.util.GuestTrialManager.selectAccountType(sharedPrefs, accountTier)
+        _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+    }
+
+    fun startFreeGuestTrial(accountTier: String): Boolean {
+        val installHash = com.example.util.GuestTrialManager.computeInstallIdHash(getApplication(), sharedPrefs)
+        val res = com.example.util.GuestTrialManager.startGuestTrial(
+            prefs = sharedPrefs,
+            accountTier = accountTier,
+            installIdHash = installHash,
+            nowMs = System.currentTimeMillis()
+        )
+        return res.fold(
+            onSuccess = { state ->
+                _guestTrialState.value = state
+                val label = if (state.selectedAccountTier == com.example.sync.AccountTier.ENTERPRISE) "المؤسسة" else "الفردي"
+                _userNotice.tryEmit("✅ بدأت التجربة المجانية ($label) بدون تسجيل دخول")
+                true
+            },
+            onFailure = { err ->
+                _userNotice.tryEmit("⚠️ ${err.message ?: "تعذر بدء التجربة المجانية على هذا الجهاز."}")
+                _requireSubscriptionPaywall.value = true
+                false
+            }
+        )
+    }
+
+    fun effectiveAccountTier(): String {
+        val cloudAcc = localAccountState.value
+        if (cloudAcc?.isAuthenticatedUser == true) {
+            return cloudAcc.accountTier.ifBlank { com.example.sync.AccountTier.INDIVIDUAL }
+        }
+        return _guestTrialState.value.selectedAccountTier.ifBlank { com.example.sync.AccountTier.INDIVIDUAL }
+    }
+
+    fun isEnterpriseMode(): Boolean {
+        return effectiveAccountTier().equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+    }
+
+    fun effectiveMaxAllowedWorkers(): Int {
+        val cloudAcc = localAccountState.value
+        if (cloudAcc?.isAuthenticatedUser == true) {
+            return SyncManager.getMaxAllowedWorkers(cloudAcc)
+        }
+        val state = _guestTrialState.value
+        val policy = _trialPolicy.value
+        return if (state.isGuestTrialActive) {
+            policy.maxWorkersForTier(state.selectedAccountTier)
+        } else {
+            maxOf(SyncManager.getMaxAllowedWorkers(cloudAcc), policy.maxWorkersForTier(state.selectedAccountTier))
+        }
+    }
+
+    fun isGuestTrialExpiredNow(): Boolean {
+        val cloudAcc = localAccountState.value
+        if (cloudAcc?.isAuthenticatedUser == true) return false
+        return _guestTrialState.value.isExpired(System.currentTimeMillis(), _trialPolicy.value)
+    }
+
+    fun recordGuestOperationIfNeeded() {
+        val cloudAcc = localAccountState.value
+        if (cloudAcc?.isAuthenticatedUser == true) return
+        if (_guestTrialState.value.isGuestTrialActive) {
+            _guestTrialState.value = com.example.util.GuestTrialManager.recordGuestOperation(sharedPrefs)
+        }
+    }
+
+    fun migrateGuestTrialDataToAuthenticatedUser(authenticatedUserId: String) {
+        val changed = com.example.util.GuestTrialManager.markMigratedToUser(sharedPrefs, authenticatedUserId)
+        _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+        if (changed) {
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val users = registeredUsers.value
+                    for (worker in users) {
+                        val db = AppDatabase.getDatabaseForUser(getApplication(), worker)
+                        val s = db.salaryDao().getSalarySettingsDirect()
+                        if (s != null) {
+                            SyncManager.enqueueWorkerSettings(getApplication(), worker, s)
+                        }
+                        db.transactionDao().getAllTransactionsDirect().forEach { tx ->
+                            SyncManager.enqueueTransaction(getApplication(), worker, tx)
+                        }
+                        db.salaryHistoryDao().getAllSalaryHistoriesDirect().forEach { sh ->
+                            SyncManager.enqueueSalaryHistory(getApplication(), worker, sh)
+                        }
+                        db.spendingHistoryDao().getAllSpendingHistoriesDirect().forEach { sph ->
+                            SyncManager.enqueueSpendingHistory(getApplication(), worker, sph)
+                        }
+                        db.leaveDao().getAllLeavesDirect().forEach { lv ->
+                            SyncManager.enqueueLeave(getApplication(), worker, lv)
+                        }
+                        db.pieceTypeDao().getAllPieceTypesDirect().forEach { pt ->
+                            SyncManager.enqueuePieceType(getApplication(), worker, pt)
+                        }
+                    }
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("✅ تم حفظ ونقل بيانات التجربة إلى حسابك بنجاح بدون تكرار")
+                    }
+                } catch (e: Exception) {
+                    Log.e("SalaryViewModel", "Guest trial migration enqueue failed", e)
+                }
+            }
+        }
+    }
+
     fun verifyAppPin(enteredPin: String): Boolean {
         val storedHash = securityPrefs.getString("security_pin_hash", null)
         return SecurePrefsHelper.verifyPin(enteredPin, storedHash)
@@ -1174,6 +1320,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private suspend fun enforceWriteAccess(): Boolean {
+        val cloudAcc = localAccountState.value
+        val guestState = _guestTrialState.value
+        if (cloudAcc?.isAuthenticatedUser != true && guestState.isGuestTrialActive) {
+            if (guestState.isExpired(System.currentTimeMillis(), _trialPolicy.value)) {
+                _userNotice.tryEmit(
+                    AppErrorFormatter.withCode(
+                        "⏳ انتهت الفترة أو الحد المسموح للتجربة المجانية. يرجى تسجيل الدخول أو الاشتراك للمتابعة.",
+                        "GUEST-TRIAL-EXPIRED"
+                    )
+                )
+                _requireSubscriptionPaywall.value = true
+                return false
+            }
+            return true
+        }
         val acc = SyncManager.ensureInitializedOffline(getApplication())
         val allowed = SyncManager.canPerformWriteOperation(getApplication(), acc)
         if (!allowed) {
@@ -2653,7 +2814,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         dailyReminderMinute: Int,
         openingBalance: Double,
         workMode: String = "MONTHLY",
-        initialPieces: List<Pair<String, Double>> = emptyList()
+        initialPieces: List<Pair<String, Double>> = emptyList(),
+        requestedEmployeeNumber: Int? = null,
+        contactPhone: String = "",
+        contactEmail: String = "",
+        employeeNotes: String = ""
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) return
@@ -2671,11 +2836,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 if (isBrandNew) {
                     val acc = SyncManager.getAccountDirect(getApplication())
                     val activeCount = usersSet.count { !isWorkerArchived(it) }
-                    if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
+                    val maxWorkersAllowed = if (acc?.isAuthenticatedUser == true) {
+                        SyncManager.getMaxAllowedWorkers(acc)
+                    } else {
+                        effectiveMaxAllowedWorkers()
+                    }
+                    if (activeCount >= maxWorkersAllowed) {
                         withContext(Dispatchers.Main) {
                             _userNotice.tryEmit(
                                 AppErrorFormatter.withCode(
-                                    "⚠️ تم الوصول للحد الأقصى للعمال في باقتك الحالية. قم بالترقية إلى باقة المؤسسة لإضافة عمال جدد.",
+                                    "⚠️ تم الوصول للحد الأقصى للموظفين ($maxWorkersAllowed) في باقتك الحالية. قم بالترقية لإضافة موظفين جدد.",
                                     "WORKER-LIMIT-REACHED"
                                 )
                             )
@@ -2685,6 +2855,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
+                // Collect existing saved numbers across workers to guarantee global uniqueness
+                val existingNumbers = mutableSetOf<Int>()
+                usersSet.forEach { w ->
+                    com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, w)?.let { existingNumbers.add(it) }
+                }
+
+                val existingDbSettings = if (!isBrandNew) {
+                    try { AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect() } catch (_: Exception) { null }
+                } else null
+
+                val assignedNumberResult = com.example.util.EmployeeRegistryManager.allocateOrGetLockedNumber(
+                    prefs = sharedPrefs,
+                    workerName = trimmedName,
+                    requestedNumber = if (isBrandNew) requestedEmployeeNumber else null,
+                    existingSavedNumber = existingDbSettings?.employeeNumber ?: 0,
+                    additionalExistingNumbers = existingNumbers
+                )
+                val assignedEmployeeNumber = assignedNumberResult.getOrElse { err ->
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ ${err.message ?: "رقم الموظف غير صالح أو مكرر."}")
+                    }
+                    return@launch
+                }
+
                 usersSet.add(trimmedName)
                 sharedPrefs.edit()
                     .putStringSet("registered_users", usersSet)
@@ -2692,6 +2886,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     .apply()
 
                 withContext(Dispatchers.Main) {
+                    refreshEmployeeNumbersMap()
                     registeredUsers.value = usersSet.toList().sorted()
                     activeUser.value = trimmedName
                 }
@@ -2708,6 +2903,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 newRepo.seedDefaultCurrenciesIfEmpty()
                 val current = newRepo.getSalarySettingsDirect() ?: SalarySettings(id = 1)
+                val lockedNumber = if (current.employeeNumber >= com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                    current.employeeNumber
+                } else {
+                    assignedEmployeeNumber
+                }
                 val effectiveSalary = if (workMode == "PIECE") 0.0 else salary
                 val newSettings = current.copy(
                     id = 1,
@@ -2725,6 +2925,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     voiceEnabled = true,
                     openingBalance = openingBalance,
                     workMode = workMode,
+                    employeeNumber = lockedNumber,
+                    contactPhone = contactPhone.trim().ifBlank { current.contactPhone },
+                    contactEmail = contactEmail.trim().ifBlank { current.contactEmail },
+                    employeeNotes = employeeNotes.trim().ifBlank { current.employeeNotes },
                     updatedAt = System.currentTimeMillis(),
                     syncState = "PENDING"
                 )
@@ -2742,6 +2946,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
+                recordGuestOperationIfNeeded()
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
             }
@@ -2803,10 +3008,129 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         currentRepoFlow.value = defaultRepo
     }
 
+    /**
+     * Renames an employee without changing their locked employeeNumber or breaking linked records.
+     */
+    fun renameWorker(oldName: String, newName: String) {
+        val oldTrim = oldName.trim()
+        val newTrim = newName.trim()
+        if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim == newTrim) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!enforceWriteAccess()) return@launch
+            try {
+                val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (usersSet.any { it.equals(newTrim, ignoreCase = true) && !it.equals(oldTrim, ignoreCase = true) }) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ يوجد موظف آخر بنفس الاسم ($newTrim).")
+                    }
+                    return@launch
+                }
+
+                val oldDb = AppDatabase.getDatabaseForUser(getApplication(), oldTrim)
+                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(id = 1, employeeName = oldTrim)
+                val lockedNumber = oldSettings.employeeNumber
+                val updatedSettings = oldSettings.copy(
+                    employeeName = newTrim,
+                    employeeNumber = lockedNumber,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                )
+                oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+                SyncManager.enqueueWorkerSettings(getApplication(), oldTrim, updatedSettings)
+
+                com.example.util.EmployeeRegistryManager.transferNumberOnRename(
+                    prefs = sharedPrefs,
+                    oldName = oldTrim,
+                    newName = newTrim,
+                    fallbackNumber = lockedNumber
+                )
+
+                // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves stay intact
+                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
+                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
+                if (oldDbName != newDbName) {
+                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
+                    AppDatabase.closeDatabaseForUser(newTrim)
+                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
+                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
+                    if (oldFile.exists()) {
+                        AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = false)
+                        oldFile.delete()
+                        File(oldFile.path + "-wal").delete()
+                        File(oldFile.path + "-shm").delete()
+                        File(oldFile.path + "-journal").delete()
+                    }
+                }
+
+                usersSet.removeAll { it.equals(oldTrim, ignoreCase = true) }
+                usersSet.add(newTrim)
+                val archived = _archivedWorkers.value.map {
+                    if (it.equals(oldTrim, ignoreCase = true)) newTrim else it
+                }.toSet()
+                val editor = sharedPrefs.edit()
+                    .putStringSet("registered_users", usersSet)
+                    .putStringSet("archived_workers", archived)
+                if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
+                    editor.putString("active_user", newTrim)
+                }
+                if (sharedPrefs.getString("default_account_name", null).equals(oldTrim, ignoreCase = true)) {
+                    editor.putString("default_account_name", newTrim)
+                }
+                editor.apply()
+
+                val newRepo = getRepoForUser(newTrim)
+                withContext(Dispatchers.Main) {
+                    _archivedWorkers.value = archived
+                    refreshEmployeeNumbersMap()
+                    registeredUsers.value = usersSet.toList().sorted()
+                    if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
+                        activeUser.value = newTrim
+                        currentRepoFlow.value = newRepo
+                    }
+                    _userNotice.tryEmit("✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ الكامل على الرقم الوظيفي وكافة السجلات")
+                }
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
+            }
+        }
+    }
+
     fun deleteUser(name: String) {
         val trimmedName = name.trim()
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            // Phase 3 rule: block deletion when ANY financial or operational record exists
+            val (checkResult, existingEmpNumber) = withContext(Dispatchers.IO) {
+                val uDb = AppDatabase.getDatabaseForUser(getApplication(), trimmedName)
+                val settings = uDb.salaryDao().getSalarySettingsDirect()
+                val txCount = uDb.transactionDao().getAllTransactionsDirect().size
+                val shCount = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect().size
+                val sphCount = uDb.spendingHistoryDao().getAllSpendingHistoriesDirect().size
+                val lvCount = uDb.leaveDao().getAllLeavesDirect().size
+                val ptCount = uDb.pieceTypeDao().getAllPieceTypesDirect().size
+                val res = com.example.util.EmployeeRegistryManager.checkCanDeleteWorker(
+                    transactionCount = txCount,
+                    salaryHistoryCount = shCount,
+                    spendingHistoryCount = sphCount,
+                    leaveCount = lvCount,
+                    pieceTypeCount = ptCount
+                )
+                Pair(res, settings?.employeeNumber ?: 0)
+            }
+
+            if (!checkResult.canDelete) {
+                _userNotice.tryEmit("⚠️ ${checkResult.reasonAr}")
+                return@launch
+            }
+
+            // Permanently reserve employee number so it is NEVER reused after deletion
+            com.example.util.EmployeeRegistryManager.releaseLiveMappingKeepReserved(
+                prefs = sharedPrefs,
+                workerName = trimmedName,
+                employeeNumber = existingEmpNumber
+            )
+            refreshEmployeeNumbersMap()
+
             val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
             usersSet.remove(trimmedName)
             val updatedArchived = _archivedWorkers.value.filterNot { it.equals(trimmedName, ignoreCase = true) }.toSet()
@@ -2847,6 +3171,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) {
                 SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
             }
+            _userNotice.tryEmit("✅ تم حذف الموظف ($trimmedName) مع الاحتفاظ برقمه الوظيفي محجوزاً لمنع إعادة استخدامه")
         }
     }
 
@@ -3306,7 +3631,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         themeMode: String = "SYSTEM",
         appLanguage: String = "ar",
         workMode: String? = null,
-        confirmCurrencyChangeWithSettlement: Boolean = false
+        confirmCurrencyChangeWithSettlement: Boolean = false,
+        contactPhone: String? = null,
+        contactEmail: String? = null,
+        employeeNotes: String? = null
     ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
@@ -3411,11 +3739,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 themeMode = themeMode,
                 appLanguage = appLanguage,
                 workMode = resolvedWorkMode,
+                // Employee number is strictly immutable once saved (>= 101)
+                employeeNumber = current.employeeNumber,
+                contactPhone = contactPhone?.trim() ?: current.contactPhone,
+                contactEmail = contactEmail?.trim() ?: current.contactEmail,
+                employeeNotes = employeeNotes?.trim() ?: current.employeeNotes,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
             repository.insertOrUpdateSalarySettings(updated)
             SyncManager.enqueueWorkerSettings(getApplication(), targetWorkerForSync, updated)
+            // Keep registry number synced if worker name was edited
+            val oldName = current.employeeName.trim()
+            val newName = employeeName.trim()
+            if (oldName.isNotBlank() && newName.isNotBlank() && oldName != newName) {
+                com.example.util.EmployeeRegistryManager.transferNumberOnRename(
+                    prefs = sharedPrefs,
+                    oldName = oldName,
+                    newName = newName,
+                    fallbackNumber = current.employeeNumber
+                )
+                refreshEmployeeNumbersMap()
+            }
 
             if (resolvedWorkMode != "PIECE" && resolvedSalary > 0.0) {
                 val calMidnight = SalaryCalculationEngine.startOfDayMs(finalStartDate)
@@ -3616,6 +3961,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
+            recordGuestOperationIfNeeded()
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {

@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LeaveRecord::class,
         PieceType::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -108,6 +108,16 @@ abstract class AppDatabase : RoomDatabase() {
                     "SELECT MIN(rowid) FROM `$table` GROUP BY clientUuid" +
                     ")"
             )
+        }
+
+        val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.d(TAG_ROOM_DB, "Running MIGRATION_18_19")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN employeeNumber INTEGER NOT NULL DEFAULT 0")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN contactPhone TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN contactEmail TEXT NOT NULL DEFAULT ''")
+                safeExecSQL(db, "ALTER TABLE salary_settings ADD COLUMN employeeNotes TEXT NOT NULL DEFAULT ''")
+            }
         }
 
         val MIGRATION_17_18 = object : Migration(17, 18) {
@@ -330,7 +340,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_14_15,
             MIGRATION_15_16,
             MIGRATION_16_17,
-            MIGRATION_17_18
+            MIGRATION_17_18,
+            MIGRATION_18_19
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()
