@@ -1,6 +1,7 @@
 package com.example.sync
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -10,7 +11,12 @@ import android.util.Log
 import com.example.BuildConfig
 import com.example.data.*
 import com.example.util.AppErrorFormatter
+import com.example.util.CompanySettings
+import com.example.util.CompanySettingsStore
+import com.example.util.EmployeeRegistryManager
 import com.example.util.GoogleSignInHelper
+import com.example.util.GuestTrialManager
+import com.example.util.GuestTrialState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -3408,6 +3414,23 @@ object SyncManager {
                     existingSettings.employeeName.isBlank() ||
                     serverUpdatedMs > existingSettings.updatedAt ||
                     (serverUpdatedMs == existingSettings.updatedAt && existingSettings.syncState != "PENDING")
+                val incomingEmpNumber = w.optInt("employee_number", 0)
+                    .takeIf { it >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER } ?: 0
+                val existingEmpNumber = existingSettings?.employeeNumber
+                    ?.takeIf { it >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER } ?: 0
+                val lockedEmpNumber = when {
+                    existingEmpNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER -> existingEmpNumber
+                    incomingEmpNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER -> incomingEmpNumber
+                    else -> 0
+                }
+                if (lockedEmpNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                    EmployeeRegistryManager.mergeExternalRegistryState(
+                        prefs = prefs,
+                        externalUsedNumbers = listOf(lockedEmpNumber),
+                        externalNextCounter = lockedEmpNumber + 1,
+                        externalWorkerNumbers = mapOf(key to lockedEmpNumber)
+                    )
+                }
                 if (shouldApplyWorker) {
                     workerDb.salaryDao().insertOrUpdateSalarySettings(
                         SalarySettings(
@@ -3422,6 +3445,10 @@ object SyncManager {
                             stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
                             isWorkPaused = w.optBoolean("is_work_paused", existingSettings?.isWorkPaused ?: false),
                             isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", existingSettings?.isSpendingDeductedFromSalary ?: true),
+                            employeeNumber = lockedEmpNumber,
+                            contactPhone = w.optString("contact_phone", existingSettings?.contactPhone ?: ""),
+                            contactEmail = w.optString("contact_email", existingSettings?.contactEmail ?: ""),
+                            employeeNotes = w.optString("employee_notes", existingSettings?.employeeNotes ?: ""),
                             updatedAt = serverUpdatedMs,
                             syncState = "SYNCED"
                         )
@@ -3430,6 +3457,29 @@ object SyncManager {
                 ensureCurrenciesSeeded(workerDb, workerCurrency)
                 addRegisteredCanonical(key)
                 recoveredKeys.add(key)
+            }
+
+            // Merge server-side employee registry (monotonic counter + reserved deleted/archived numbers)
+            cloud.employeeRegistry?.let { reg ->
+                val extNext = reg.optInt("next_employee_number", EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER)
+                val extUsed = mutableListOf<Int>()
+                reg.optJSONArray("used_employee_numbers")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optInt(i, 0)
+                        if (n >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) extUsed.add(n)
+                    }
+                }
+                EmployeeRegistryManager.mergeExternalRegistryState(
+                    prefs = prefs,
+                    externalUsedNumbers = extUsed,
+                    externalNextCounter = extNext
+                )
+            }
+
+            // Merge organization/company settings via LWW (never overwrites newer local PENDING edits)
+            cloud.companySettings?.let { csJson ->
+                val incoming = CompanySettings.fromJson(csJson)
+                CompanySettingsStore.mergeFromCloud(prefs, incoming)
             }
 
             fun resolveCanonicalChildKey(rawKey: String): String {
@@ -4427,9 +4477,19 @@ object SyncManager {
         SyncScheduler.scheduleOneTimeSync(context)
     }
 
-    suspend fun recordLocalOperationUsage(context: Context) {
+    suspend fun recordLocalOperationUsage(context: Context, operationUniqueKey: String? = null) {
         val account = ensureInitializedOffline(context)
         if (account.accountStatus != AccountStatus.TRIAL) return
+        val key = operationUniqueKey?.trim().orEmpty()
+        if (key.isNotBlank()) {
+            val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+            val counted = prefs.getStringSet("sync_counted_op_keys", emptySet()).orEmpty().toMutableSet()
+            if (counted.contains(key)) {
+                return // Idempotent: never double-count edits, retries, or migrations of the same operation
+            }
+            counted.add(key)
+            prefs.edit().putStringSet("sync_counted_op_keys", counted).apply()
+        }
         val dao = db(context).syncDao()
         val newUsed = account.trialOperationsUsed + 1
         val limitExceeded = account.trialOperationsLimit > 0 && newUsed >= account.trialOperationsLimit
@@ -4451,14 +4511,32 @@ object SyncManager {
         )
     }
 
+    suspend fun getPendingSyncCountDirect(context: Context): Int {
+        return try {
+            db(context).syncDao().getPendingCountDirect()
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    suspend fun enqueueCompanySettings(context: Context, settings: CompanySettings) {
+        enqueue(context, "COMPANY_SETTINGS", "company", "UPSERT", settings.toSyncPayloadJson().toString())
+    }
+
     suspend fun enqueueWorkerSettings(context: Context, user: String?, value: SalarySettings) {
         enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value))
     }
 
-    suspend fun enqueueTransaction(context: Context, user: String?, value: Transaction, operation: String = "UPSERT") {
+    suspend fun enqueueTransaction(
+        context: Context,
+        user: String?,
+        value: Transaction,
+        operation: String = "UPSERT",
+        countUsage: Boolean = true
+    ) {
         enqueue(context, "TRANSACTION", user, operation, txPayload(user, value, isDeleted = operation == "DELETE"))
-        if (operation == "UPSERT") {
-            recordLocalOperationUsage(context)
+        if (operation == "UPSERT" && countUsage) {
+            recordLocalOperationUsage(context, operationUniqueKey = "tx:${value.clientUuid}")
         }
     }
 
@@ -4480,6 +4558,184 @@ object SyncManager {
 
     suspend fun enqueueCurrency(context: Context, user: String?, value: CurrencyItem, operation: String = "UPSERT") {
         enqueue(context, "CURRENCY", user, operation, currencyPayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
+    /**
+     * Allocates an employee number using the authoritative server RPC when authenticated & online,
+     * with conflict handling across devices:
+     * - If the user explicitly requested a number and the server rejects it as duplicate/reserved, returns failure.
+     * - If auto-allocating and a race conflict occurs, retries once with requestedNumber = null.
+     * - If offline or unconfigured, falls back cleanly to local monotonic EmployeeRegistryManager.
+     */
+    suspend fun allocateEmployeeNumberOnlineOrLocal(
+        context: Context,
+        prefs: SharedPreferences,
+        workerName: String,
+        requestedNumber: Int? = null,
+        existingSavedNumber: Int = 0,
+        additionalExistingNumbers: Collection<Int> = emptySet()
+    ): Result<Int> {
+        if (existingSavedNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+            return EmployeeRegistryManager.allocateOrGetLockedNumber(
+                prefs = prefs,
+                workerName = workerName,
+                existingSavedNumber = existingSavedNumber,
+                additionalExistingNumbers = additionalExistingNumbers
+            )
+        }
+        val alreadyLocal = EmployeeRegistryManager.getAssignedNumber(prefs, workerName)
+        if (alreadyLocal != null && alreadyLocal >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+            return Result.success(alreadyLocal)
+        }
+
+        val session = if (transport.isConfigured()) transport.getSavedSession(context) else null
+        val account = getAccountDirect(context)
+        val profileId = account?.supabaseUserId?.trim().orEmpty()
+        val canCallServer = session != null && !session.isAnonymous &&
+            account?.isAuthenticatedUser == true && profileId.isNotBlank()
+
+        if (canCallServer) {
+            val firstRes = transport.allocateEmployeeNumber(
+                context = context,
+                session = session!!,
+                profileId = profileId,
+                requestedNumber = requestedNumber
+            )
+            when (firstRes) {
+                is TransportCallResult.Success -> {
+                    val serverNum = firstRes.data
+                    EmployeeRegistryManager.mergeExternalRegistryState(
+                        prefs = prefs,
+                        externalUsedNumbers = listOf(serverNum),
+                        externalNextCounter = serverNum + 1,
+                        externalWorkerNumbers = mapOf(workerName.trim() to serverNum)
+                    )
+                    return Result.success(serverNum)
+                }
+                is TransportCallResult.HttpError -> {
+                    val lower = firstRes.message.lowercase()
+                    val isConflict = firstRes.code == 409 ||
+                        lower.contains("already used") ||
+                        lower.contains("reserved") ||
+                        lower.contains("duplicate") ||
+                        lower.contains("unique")
+                    if (isConflict) {
+                        if (requestedNumber != null && requestedNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                            return Result.failure(
+                                IllegalStateException(
+                                    "رقم الموظف ($requestedNumber) مستخدم بالفعل أو محجوز على جهاز آخر ولا يمكن إعادة استخدامه."
+                                )
+                            )
+                        }
+                        // Auto-allocation race across devices: retry once asking server for next free number
+                        val retry = transport.allocateEmployeeNumber(
+                            context = context,
+                            session = session,
+                            profileId = profileId,
+                            requestedNumber = null
+                        )
+                        if (retry is TransportCallResult.Success) {
+                            val serverNum = retry.data
+                            EmployeeRegistryManager.mergeExternalRegistryState(
+                                prefs = prefs,
+                                externalUsedNumbers = listOf(serverNum),
+                                externalNextCounter = serverNum + 1,
+                                externalWorkerNumbers = mapOf(workerName.trim() to serverNum)
+                            )
+                            return Result.success(serverNum)
+                        }
+                    }
+                    // Fall back to local monotonic allocation only if not a user-requested conflict
+                }
+                is TransportCallResult.NetworkError,
+                TransportCallResult.NotConfigured -> {
+                    // Offline fallback below
+                }
+            }
+        }
+
+        return EmployeeRegistryManager.allocateOrGetLockedNumber(
+            prefs = prefs,
+            workerName = workerName,
+            requestedNumber = requestedNumber,
+            existingSavedNumber = existingSavedNumber,
+            additionalExistingNumbers = additionalExistingNumbers
+        )
+    }
+
+    /**
+     * Checks/claims the hashed install ID against public.claim_or_check_guest_trial on Supabase
+     * to block reinstall bypasses server-side.
+     */
+    suspend fun verifyGuestTrialWithServer(
+        context: Context,
+        prefs: SharedPreferences,
+        accountTier: String
+    ): Result<GuestTrialState> {
+        if (!transport.isConfigured()) {
+            return Result.success(GuestTrialManager.loadState(prefs))
+        }
+        val installHash = GuestTrialManager.computeInstallIdHash(context, prefs)
+        if (!GuestTrialManager.isValidSha256Hex(installHash)) {
+            return Result.failure(IllegalArgumentException("Invalid install hash"))
+        }
+        return when (val res = transport.claimOrCheckGuestTrial(context, installHash, accountTier)) {
+            is TransportCallResult.Success -> {
+                val d = res.data
+                val updated = GuestTrialManager.applyServerTrialVerification(
+                    prefs = prefs,
+                    allowed = d.allowed,
+                    lockedTier = d.lockedTier,
+                    startedAtMs = d.startedAtMs,
+                    endsAtMs = d.endsAtMs,
+                    operationsUsed = d.operationsUsed,
+                    operationsLimit = d.operationsLimit,
+                    maxWorkers = d.maxWorkers,
+                    rejectedReason = d.reason.takeIf { it.isNotBlank() }
+                )
+                Result.success(updated)
+            }
+            is TransportCallResult.HttpError -> Result.failure(IllegalStateException(res.message))
+            is TransportCallResult.NetworkError -> Result.failure(IllegalStateException(res.message))
+            TransportCallResult.NotConfigured -> Result.success(GuestTrialManager.loadState(prefs))
+        }
+    }
+
+    suspend fun linkGuestTrialInstallToProfile(
+        context: Context,
+        prefs: SharedPreferences
+    ): Result<GuestTrialState> {
+        if (!transport.isConfigured()) {
+            return Result.success(GuestTrialManager.loadState(prefs))
+        }
+        val session = transport.getSavedSession(context) ?: return Result.success(GuestTrialManager.loadState(prefs))
+        if (session.isAnonymous) return Result.success(GuestTrialManager.loadState(prefs))
+        val installHash = GuestTrialManager.computeInstallIdHash(context, prefs)
+        if (!GuestTrialManager.isValidSha256Hex(installHash)) {
+            return Result.success(GuestTrialManager.loadState(prefs))
+        }
+        val state = GuestTrialManager.loadState(prefs)
+        return when (val res = transport.linkGuestTrialInstallToProfile(context, session, installHash, state.selectedAccountTier)) {
+            is TransportCallResult.Success -> {
+                val d = res.data
+                Result.success(
+                    GuestTrialManager.applyServerTrialVerification(
+                        prefs = prefs,
+                        allowed = d.allowed,
+                        lockedTier = d.lockedTier,
+                        startedAtMs = d.startedAtMs,
+                        endsAtMs = d.endsAtMs,
+                        operationsUsed = d.operationsUsed,
+                        operationsLimit = d.operationsLimit,
+                        maxWorkers = d.maxWorkers,
+                        rejectedReason = d.reason.takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            is TransportCallResult.HttpError -> Result.failure(IllegalStateException(res.message))
+            is TransportCallResult.NetworkError -> Result.failure(IllegalStateException(res.message))
+            TransportCallResult.NotConfigured -> Result.success(GuestTrialManager.loadState(prefs))
+        }
     }
 
     suspend fun enqueueWorkerDeleted(context: Context, user: String?) {

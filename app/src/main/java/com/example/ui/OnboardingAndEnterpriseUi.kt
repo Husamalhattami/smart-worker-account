@@ -39,6 +39,7 @@ import com.example.util.GuestTrialState
 fun AccountTypeOnboardingScreen(
     selectedTier: String,
     trialPolicy: ConfigurableTrialPolicy,
+    isTierLocked: Boolean = false,
     onSelectTier: (String) -> Unit,
     onStartFreeTrial: (String) -> Unit,
     onOpenAuth: (String) -> Unit,
@@ -102,8 +103,9 @@ fun AccountTypeOnboardingScreen(
                 icon = Icons.Default.Person,
                 accentColor = EmeraldGreen,
                 selected = !isEnterpriseSelected,
+                enabled = !isTierLocked || !isEnterpriseSelected,
                 testTag = "onboarding_tier_individual",
-                onClick = { onSelectTier(AccountTier.INDIVIDUAL) }
+                onClick = { if (!isTierLocked || !isEnterpriseSelected) onSelectTier(AccountTier.INDIVIDUAL) }
             )
 
             AccountTypeOptionCard(
@@ -113,9 +115,18 @@ fun AccountTypeOnboardingScreen(
                 icon = Icons.Default.Business,
                 accentColor = EarnedBlue,
                 selected = isEnterpriseSelected,
+                enabled = !isTierLocked || isEnterpriseSelected,
                 testTag = "onboarding_tier_enterprise",
-                onClick = { onSelectTier(AccountTier.ENTERPRISE) }
+                onClick = { if (!isTierLocked || isEnterpriseSelected) onSelectTier(AccountTier.ENTERPRISE) }
             )
+            if (isTierLocked) {
+                Text(
+                    text = "🔒 تم تثبيت نوع الحساب بعد بدء التجربة المجانية لمنع تجاوز الحدود.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AmberOrange,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             // Trial Policy Summary Chip
             Surface(
@@ -221,6 +232,7 @@ private fun AccountTypeOptionCard(
     icon: ImageVector,
     accentColor: Color,
     selected: Boolean,
+    enabled: Boolean = true,
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -232,7 +244,7 @@ private fun AccountTypeOptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Row(
             modifier = Modifier
@@ -287,15 +299,18 @@ private fun AccountTypeOptionCard(
 fun GuestTrialStatusBanner(
     guestState: GuestTrialState,
     trialPolicy: ConfigurableTrialPolicy,
-    onUpgradeClick: () -> Unit
+    onUpgradeClick: () -> Unit,
+    onRetryMigration: (() -> Unit)? = null
 ) {
-    if (!guestState.isGuestTrialActive) return
+    if (!guestState.isGuestTrialActive && guestState.migrationStatus != com.example.util.GuestMigrationStatus.FAILED_RETRYABLE) return
     val colors = LocalAppColors.current
     val nowMs = System.currentTimeMillis()
+    val isMigrationFailed = guestState.migrationStatus == com.example.util.GuestMigrationStatus.FAILED_RETRYABLE
+    val isMigrationPending = guestState.migrationStatus == com.example.util.GuestMigrationStatus.PENDING_SYNC
     val isExpired = guestState.isExpired(nowMs, trialPolicy)
     val remDays = guestState.remainingDays(nowMs, trialPolicy)
     val remOps = guestState.remainingOperations(trialPolicy)
-    val accent = if (isExpired) CrimsonRed else EarnedBlue
+    val accent = if (isExpired || isMigrationFailed) CrimsonRed else EarnedBlue
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -313,34 +328,46 @@ fun GuestTrialStatusBanner(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
-                imageVector = if (isExpired) Icons.Default.Lock else Icons.Default.Timer,
+                imageVector = if (isExpired) Icons.Default.Lock else if (isMigrationFailed) Icons.Default.SyncProblem else Icons.Default.Timer,
                 contentDescription = null,
                 tint = accent,
                 modifier = Modifier.size(20.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isExpired) "انتهت التجربة المجانية" else "تجربة مجانية نشطة (بدون تسجيل)",
+                    text = when {
+                        isMigrationFailed -> "تعذر نقل بيانات التجربة مؤقتاً"
+                        isMigrationPending -> "جارٍ نقل بيانات التجربة ومزامنتها..."
+                        isExpired -> "انتهت التجربة المجانية"
+                        else -> "تجربة مجانية نشطة (بدون تسجيل)"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = accent
                 )
                 Text(
-                    text = if (isExpired) {
-                        "سجّل الدخول أو اشترك للمتابعة مع حفظ جميع بياناتك."
-                    } else {
-                        "المتبقي: $remDays يوم • $remOps عملية"
+                    text = when {
+                        isMigrationFailed -> guestState.lastMigrationError ?: "بياناتك محفوظة محلياً؛ أعد المحاولة عند توفر الاتصال."
+                        isMigrationPending -> "لن تُغلق التجربة حتى يتأكد رفع جميع البيانات للخادم."
+                        isExpired -> "سجّل الدخول أو اشترك للمتابعة مع حفظ جميع بياناتك."
+                        else -> "المتبقي: $remDays يوم • $remOps عملية"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSub
                 )
             }
             TextButton(
-                onClick = onUpgradeClick,
+                onClick = {
+                    if (isMigrationFailed && onRetryMigration != null) onRetryMigration() else onUpgradeClick()
+                },
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(
-                    text = if (isExpired) "ترقية" else "حفظ الحساب",
+                    text = when {
+                        isMigrationFailed -> "إعادة المحاولة"
+                        isExpired -> "ترقية"
+                        else -> "حفظ الحساب"
+                    },
                     color = accent,
                     fontWeight = FontWeight.Bold
                 )

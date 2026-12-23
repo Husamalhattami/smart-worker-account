@@ -216,9 +216,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     val guestTrialState: StateFlow<com.example.util.GuestTrialState> = _guestTrialState.asStateFlow()
 
     fun saveCompanySettings(updated: com.example.util.CompanySettings) {
-        com.example.util.CompanySettingsStore.save(sharedPrefs, updated)
-        _companySettings.value = com.example.util.CompanySettingsStore.load(sharedPrefs)
-        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة بنجاح")
+        val pending = updated.copy(
+            updatedAt = System.currentTimeMillis(),
+            syncState = "PENDING"
+        )
+        com.example.util.CompanySettingsStore.save(sharedPrefs, pending)
+        val saved = com.example.util.CompanySettingsStore.load(sharedPrefs)
+        _companySettings.value = saved
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                SyncManager.enqueueCompanySettings(getApplication(), saved)
+            } catch (e: Exception) {
+                Log.w("SalaryViewModel", "Failed to enqueue company settings sync: ${e.message}")
+            }
+        }
+        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة ومزامنتها")
     }
 
     fun updateConfigurableTrialPolicy(policy: com.example.util.ConfigurableTrialPolicy) {
@@ -227,8 +239,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectOnboardingAccountType(accountTier: String) {
-        com.example.util.GuestTrialManager.selectAccountType(sharedPrefs, accountTier)
+        val allowed = com.example.util.GuestTrialManager.selectAccountType(sharedPrefs, accountTier)
         _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+        if (!allowed) {
+            _userNotice.tryEmit("⚠️ لا يمكن تغيير نوع الحساب أثناء التجربة المجانية النشطة. يمكنك الترقية عند الاشتراك.")
+        }
+    }
+
+    fun confirmOnboardingForAuth(accountTier: String) {
+        val state = com.example.util.GuestTrialManager.confirmOnboardingForAuth(sharedPrefs, accountTier)
+        _guestTrialState.value = state
     }
 
     fun startFreeGuestTrial(accountTier: String): Boolean {
@@ -244,6 +264,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _guestTrialState.value = state
                 val label = if (state.selectedAccountTier == com.example.sync.AccountTier.ENTERPRISE) "المؤسسة" else "الفردي"
                 _userNotice.tryEmit("✅ بدأت التجربة المجانية ($label) بدون تسجيل دخول")
+                // Server-side anti-reinstall verification (non-blocking; revokes immediately if already consumed on server)
+                viewModelScope.launch(Dispatchers.IO) {
+                    val verifyRes = SyncManager.verifyGuestTrialWithServer(getApplication(), sharedPrefs, state.selectedAccountTier)
+                    verifyRes.onSuccess { verified ->
+                        withContext(Dispatchers.Main) {
+                            _guestTrialState.value = verified
+                            _trialPolicy.value = com.example.util.GuestTrialManager.loadPolicy(sharedPrefs)
+                            if (verified.isExpired(System.currentTimeMillis(), _trialPolicy.value) &&
+                                !verified.serverTrialRejectedReason.isNullOrBlank()
+                            ) {
+                                _userNotice.tryEmit("⚠️ ${verified.serverTrialRejectedReason}")
+                                _requireSubscriptionPaywall.value = true
+                            }
+                        }
+                    }
+                }
                 true
             },
             onFailure = { err ->
@@ -286,48 +322,94 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return _guestTrialState.value.isExpired(System.currentTimeMillis(), _trialPolicy.value)
     }
 
-    fun recordGuestOperationIfNeeded() {
+    fun recordGuestOperationIfNeeded(operationUniqueKey: String? = null) {
         val cloudAcc = localAccountState.value
         if (cloudAcc?.isAuthenticatedUser == true) return
         if (_guestTrialState.value.isGuestTrialActive) {
-            _guestTrialState.value = com.example.util.GuestTrialManager.recordGuestOperation(sharedPrefs)
+            val updated = if (!operationUniqueKey.isNullOrBlank()) {
+                com.example.util.GuestTrialManager.recordGuestOperationOnce(sharedPrefs, operationUniqueKey)
+            } else {
+                com.example.util.GuestTrialManager.recordGuestOperation(sharedPrefs)
+            }
+            _guestTrialState.value = updated
+            if (updated.isExpired(System.currentTimeMillis(), _trialPolicy.value)) {
+                _userNotice.tryEmit("⏳ تم الوصول إلى حد عمليات التجربة المجانية. جميع بياناتك محفوظة؛ يمكنك الاشتراك أو تسجيل الدخول للمتابعة.")
+                _requireSubscriptionPaywall.value = true
+            }
         }
     }
 
     fun migrateGuestTrialDataToAuthenticatedUser(authenticatedUserId: String) {
-        val changed = com.example.util.GuestTrialManager.markMigratedToUser(sharedPrefs, authenticatedUserId)
+        val started = com.example.util.GuestTrialManager.beginGuestMigration(sharedPrefs, authenticatedUserId)
         _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
-        if (changed) {
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val users = registeredUsers.value
-                    for (worker in users) {
-                        val db = AppDatabase.getDatabaseForUser(getApplication(), worker)
-                        val s = db.salaryDao().getSalarySettingsDirect()
-                        if (s != null) {
-                            SyncManager.enqueueWorkerSettings(getApplication(), worker, s)
-                        }
-                        db.transactionDao().getAllTransactionsDirect().forEach { tx ->
-                            SyncManager.enqueueTransaction(getApplication(), worker, tx)
-                        }
-                        db.salaryHistoryDao().getAllSalaryHistoriesDirect().forEach { sh ->
-                            SyncManager.enqueueSalaryHistory(getApplication(), worker, sh)
-                        }
-                        db.spendingHistoryDao().getAllSpendingHistoriesDirect().forEach { sph ->
-                            SyncManager.enqueueSpendingHistory(getApplication(), worker, sph)
-                        }
-                        db.leaveDao().getAllLeavesDirect().forEach { lv ->
-                            SyncManager.enqueueLeave(getApplication(), worker, lv)
-                        }
-                        db.pieceTypeDao().getAllPieceTypesDirect().forEach { pt ->
-                            SyncManager.enqueuePieceType(getApplication(), worker, pt)
-                        }
+        if (!started) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // 1) Enqueue organization/company settings separately from employees
+                val cs = com.example.util.CompanySettingsStore.load(sharedPrefs)
+                if (cs.companyName.isNotBlank() || cs.phone.isNotBlank() || cs.address.isNotBlank() || cs.email.isNotBlank() || cs.notes.isNotBlank()) {
+                    SyncManager.enqueueCompanySettings(getApplication(), cs)
+                }
+
+                // 2) Enqueue ALL workers and their child entities without double-counting guest operations
+                val users = registeredUsers.value
+                for (worker in users) {
+                    val db = AppDatabase.getDatabaseForUser(getApplication(), worker)
+                    val s = db.salaryDao().getSalarySettingsDirect()
+                    if (s != null) {
+                        SyncManager.enqueueWorkerSettings(getApplication(), worker, s)
                     }
+                    db.transactionDao().getAllTransactionsDirect().forEach { tx ->
+                        SyncManager.enqueueTransaction(getApplication(), worker, tx, countUsage = false)
+                    }
+                    db.salaryHistoryDao().getAllSalaryHistoriesDirect().forEach { sh ->
+                        SyncManager.enqueueSalaryHistory(getApplication(), worker, sh)
+                    }
+                    db.spendingHistoryDao().getAllSpendingHistoriesDirect().forEach { sph ->
+                        SyncManager.enqueueSpendingHistory(getApplication(), worker, sph)
+                    }
+                    db.leaveDao().getAllLeavesDirect().forEach { lv ->
+                        SyncManager.enqueueLeave(getApplication(), worker, lv)
+                    }
+                    db.pieceTypeDao().getAllPieceTypesDirect().forEach { pt ->
+                        SyncManager.enqueuePieceType(getApplication(), worker, pt)
+                    }
+                }
+
+                // 3) Wait for actual server sync confirmation before disabling guest trial mode
+                val syncRes = SyncManager.syncNow(getApplication())
+                val pendingRemaining = SyncManager.getPendingSyncCountDirect(getApplication())
+
+                if (syncRes is SyncRunResult.Success && pendingRemaining == 0) {
+                    // Bind the install hash to the authenticated profile server-side
+                    SyncManager.linkGuestTrialInstallToProfile(getApplication(), sharedPrefs)
+                    com.example.util.GuestTrialManager.markMigratedToUser(sharedPrefs, authenticatedUserId)
                     withContext(Dispatchers.Main) {
-                        _userNotice.tryEmit("✅ تم حفظ ونقل بيانات التجربة إلى حسابك بنجاح بدون تكرار")
+                        _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+                        _userNotice.tryEmit("✅ تم تأكيد مزامنة ونقل جميع بيانات التجربة إلى حسابك بنجاح بدون تكرار")
                     }
-                } catch (e: Exception) {
-                    Log.e("SalaryViewModel", "Guest trial migration enqueue failed", e)
+                } else {
+                    val errReason = when (syncRes) {
+                        is SyncRunResult.RetryLater -> syncRes.message
+                        is SyncRunResult.DeferredConfigMissing -> syncRes.message
+                        is SyncRunResult.Success -> "تبقى ($pendingRemaining) عملية قيد الانتظار للمزامنة"
+                    }
+                    com.example.util.GuestTrialManager.markGuestMigrationFailed(sharedPrefs, errReason)
+                    withContext(Dispatchers.Main) {
+                        _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+                        _userNotice.tryEmit("⚠️ تعذر تأكيد نقل بيانات التجربة الآن. بياناتك محفوظة بأمان، ويمكنك إعادة المحاولة.")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Guest trial migration failed", e)
+                com.example.util.GuestTrialManager.markGuestMigrationFailed(
+                    sharedPrefs,
+                    e.message ?: "تعذرت المزامنة مؤقتاً"
+                )
+                withContext(Dispatchers.Main) {
+                    _guestTrialState.value = com.example.util.GuestTrialManager.loadState(sharedPrefs)
+                    _userNotice.tryEmit("⚠️ حدث خطأ أثناء نقل بيانات التجربة. بياناتك محفوظة بأمان ويمكنك إعادة المحاولة.")
                 }
             }
         }
@@ -2865,7 +2947,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     try { AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect() } catch (_: Exception) { null }
                 } else null
 
-                val assignedNumberResult = com.example.util.EmployeeRegistryManager.allocateOrGetLockedNumber(
+                val assignedNumberResult = SyncManager.allocateEmployeeNumberOnlineOrLocal(
+                    context = getApplication(),
                     prefs = sharedPrefs,
                     workerName = trimmedName,
                     requestedNumber = if (isBrandNew) requestedEmployeeNumber else null,
@@ -2946,7 +3029,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                recordGuestOperationIfNeeded()
+                if (isBrandNew) {
+                    recordGuestOperationIfNeeded("worker:$trimmedName")
+                }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
             }
@@ -3505,6 +3590,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertLeave(leave)
             SyncManager.enqueueLeave(getApplication(), activeUser.value, leave)
+            recordGuestOperationIfNeeded("leave:${leave.clientUuid}")
             repairSettlementBalancesIfNeeded(repository)
             _userNotice.tryEmit("🏖️ تم حفظ فترة الإجازة بنجاح")
             speakOutText("تم تسجيل الإجازة بنجاح")
@@ -3860,6 +3946,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
             repository.insertPieceType(pieceType)
             SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
+            recordGuestOperationIfNeeded("piece:${pieceType.clientUuid}")
             _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
             speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
         }
@@ -3916,6 +4003,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
+            recordGuestOperationIfNeeded("tx:${tx.clientUuid}")
 
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
@@ -3961,7 +4049,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
-            recordGuestOperationIfNeeded()
+            recordGuestOperationIfNeeded("tx:${tx.clientUuid}")
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {

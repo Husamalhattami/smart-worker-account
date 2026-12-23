@@ -398,7 +398,20 @@ data class RecoveredCloudData(
     val spendingHistories: List<JSONObject> = emptyList(),
     val leaves: List<JSONObject> = emptyList(),
     val pieceTypes: List<JSONObject> = emptyList(),
-    val currencies: List<JSONObject> = emptyList()
+    val currencies: List<JSONObject> = emptyList(),
+    val companySettings: JSONObject? = null,
+    val employeeRegistry: JSONObject? = null
+)
+
+data class GuestTrialServerDecision(
+    val allowed: Boolean,
+    val lockedTier: String,
+    val startedAtMs: Long,
+    val endsAtMs: Long,
+    val operationsUsed: Int,
+    val operationsLimit: Int,
+    val maxWorkers: Int,
+    val reason: String = ""
 )
 
 sealed class TransportCallResult<out T> {
@@ -553,6 +566,26 @@ interface SupabaseTransport {
         context: Context,
         session: SupabaseSession
     ): TransportCallResult<RecoveredCloudData>
+
+    suspend fun allocateEmployeeNumber(
+        context: Context,
+        session: SupabaseSession,
+        profileId: String,
+        requestedNumber: Int? = null
+    ): TransportCallResult<Int> = TransportCallResult.NotConfigured
+
+    suspend fun claimOrCheckGuestTrial(
+        context: Context,
+        installIdHash: String,
+        accountTier: String
+    ): TransportCallResult<GuestTrialServerDecision> = TransportCallResult.NotConfigured
+
+    suspend fun linkGuestTrialInstallToProfile(
+        context: Context,
+        session: SupabaseSession,
+        installIdHash: String,
+        accountTier: String
+    ): TransportCallResult<GuestTrialServerDecision> = TransportCallResult.NotConfigured
 
     suspend fun createCheckoutPayment(
         context: Context,
@@ -1975,6 +2008,67 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    private fun callAnonRpcRaw(fnName: String, params: JSONObject): TransportCallResult<String> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val apiKey = publishableKey()
+        return try {
+            val body = params.toString().toRequestBody(jsonMediaType)
+            val builder = Request.Builder()
+                .url("${baseUrl()}/rest/v1/rpc/$fnName")
+                .addHeader("apikey", apiKey)
+                .addHeader("Content-Type", "application/json")
+                .post(body)
+            if (apiKey.startsWith("eyJ")) {
+                builder.addHeader("Authorization", "Bearer $apiKey")
+            }
+            httpClient.newCall(builder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.e("SupabaseClient", "Anon RPC $fnName HTTP error: status=${resp.code}, body=$text")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                TransportCallResult.Success(text)
+            }
+        } catch (e: Exception) {
+            Log.e("SupabaseClient", "Anon RPC $fnName network failure: ${e.message}", e)
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    private fun callAnonRpc(fnName: String, params: JSONObject): TransportCallResult<JSONObject> {
+        return when (val raw = callAnonRpcRaw(fnName, params)) {
+            is TransportCallResult.Success -> {
+                try {
+                    val text = raw.data.trim()
+                    val obj = if (text.isBlank()) JSONObject() else JSONObject(text)
+                    TransportCallResult.Success(obj)
+                } catch (e: Exception) {
+                    TransportCallResult.HttpError(500, "Invalid JSON payload from $fnName: ${e.message}", false)
+                }
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    private fun parseGuestTrialDecision(obj: JSONObject, fallbackTier: String): GuestTrialServerDecision {
+        val allowed = obj.optBoolean("allowed", false)
+        val tier = obj.optString("account_tier", fallbackTier).ifBlank { fallbackTier }
+        val startedMs = parseIsoOrEpochMs(obj.opt("started_at")) ?: obj.optLong("started_at_ms", 0L)
+        val endsMs = parseIsoOrEpochMs(obj.opt("expires_at")) ?: obj.optLong("ends_at_ms", 0L)
+        return GuestTrialServerDecision(
+            allowed = allowed,
+            lockedTier = tier,
+            startedAtMs = startedMs,
+            endsAtMs = endsMs,
+            operationsUsed = obj.optInt("operations_used", 0).coerceAtLeast(0),
+            operationsLimit = obj.optInt("operations_limit", 150).coerceAtLeast(1),
+            maxWorkers = obj.optInt("max_workers", if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) 3 else 1).coerceAtLeast(1),
+            reason = obj.optString("reason", "").trim()
+        )
+    }
+
     private fun isoUtc(ms: Long): String {
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
         sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -2478,9 +2572,11 @@ object SupabaseClient : SupabaseTransport {
                 val leaves = jsonList("leaves")
                 val pieces = jsonList("piece_types")
                 val currencies = jsonList("currencies")
+                val companySettings = obj.optJSONObject("company_settings")
+                val employeeRegistry = obj.optJSONObject("employee_registry")
                 Log.d(
                     TAG_CLOUD_RECOVERY,
-                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, rpcErr=$rpcErr"
+                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, hasCompany=${companySettings != null}, hasEmpReg=${employeeRegistry != null}, rpcErr=$rpcErr"
                 )
                 TransportCallResult.Success(
                     RecoveredCloudData(
@@ -2492,7 +2588,9 @@ object SupabaseClient : SupabaseTransport {
                         spendingHistories = spendingHistories,
                         leaves = leaves,
                         pieceTypes = pieces,
-                        currencies = currencies
+                        currencies = currencies,
+                        companySettings = companySettings,
+                        employeeRegistry = employeeRegistry
                     )
                 )
             }
@@ -2508,6 +2606,82 @@ object SupabaseClient : SupabaseTransport {
                 Log.e(TAG_CLOUD_RECOVERY, "pullUserCloudData NotConfigured")
                 TransportCallResult.NotConfigured
             }
+        }
+    }
+
+    override suspend fun allocateEmployeeNumber(
+        context: Context,
+        session: SupabaseSession,
+        profileId: String,
+        requestedNumber: Int?
+    ): TransportCallResult<Int> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanProfileId = profileId.trim()
+        if (cleanProfileId.isBlank()) {
+            return TransportCallResult.HttpError(400, "Profile id is required for employee number allocation", false)
+        }
+        val params = JSONObject()
+            .put("p_profile_id", cleanProfileId)
+            .put("p_requested_number", if (requestedNumber != null && requestedNumber >= 101) requestedNumber else JSONObject.NULL)
+        return when (val raw = callRpcRaw(session, "allocate_employee_number", params)) {
+            is TransportCallResult.Success -> {
+                val parsed = raw.data.trim().removeSurrounding("\"").toIntOrNull()
+                if (parsed != null && parsed >= 101) {
+                    TransportCallResult.Success(parsed)
+                } else {
+                    TransportCallResult.HttpError(502, "Invalid allocated employee number: ${raw.data}", false)
+                }
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun claimOrCheckGuestTrial(
+        context: Context,
+        installIdHash: String,
+        accountTier: String
+    ): TransportCallResult<GuestTrialServerDecision> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanHash = installIdHash.trim().lowercase()
+        val normalizedTier = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            AccountTier.ENTERPRISE
+        } else {
+            AccountTier.INDIVIDUAL
+        }
+        val params = JSONObject()
+            .put("p_install_id_hash", cleanHash)
+            .put("p_account_tier", normalizedTier)
+        return when (val res = callAnonRpc("claim_or_check_guest_trial", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(parseGuestTrialDecision(res.data, normalizedTier))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun linkGuestTrialInstallToProfile(
+        context: Context,
+        session: SupabaseSession,
+        installIdHash: String,
+        accountTier: String
+    ): TransportCallResult<GuestTrialServerDecision> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanHash = installIdHash.trim().lowercase()
+        val normalizedTier = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            AccountTier.ENTERPRISE
+        } else {
+            AccountTier.INDIVIDUAL
+        }
+        val params = JSONObject()
+            .put("p_install_id_hash", cleanHash)
+            .put("p_account_tier", normalizedTier)
+        return when (val res = callRpc(session, "link_guest_trial_install_to_profile", params)) {
+            is TransportCallResult.Success -> TransportCallResult.Success(parseGuestTrialDecision(res.data, normalizedTier))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
         }
     }
 

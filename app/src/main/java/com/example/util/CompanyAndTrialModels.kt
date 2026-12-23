@@ -21,7 +21,8 @@ data class CompanySettings(
     val phone: String = "",
     val email: String = "",
     val notes: String = "",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING"
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("companyName", companyName.trim())
@@ -34,21 +35,35 @@ data class CompanySettings(
         .put("email", email.trim())
         .put("notes", notes.trim())
         .put("updatedAt", updatedAt)
+        .put("syncState", syncState)
+
+    fun toSyncPayloadJson(): JSONObject = JSONObject()
+        .put("company_name", companyName.trim())
+        .put("work_start_time", workStartTime.trim().ifBlank { "08:00" })
+        .put("work_end_time", workEndTime.trim().ifBlank { "17:00" })
+        .put("work_days_per_week", workDaysPerWeek.coerceIn(1, 7))
+        .put("daily_shift_hours", dailyShiftHours.coerceIn(1, 24))
+        .put("address", address.trim())
+        .put("phone", phone.trim())
+        .put("email", email.trim())
+        .put("notes", notes.trim())
+        .put("updated_at_ms", updatedAt)
 
     companion object {
         fun fromJson(obj: JSONObject?): CompanySettings {
             if (obj == null) return CompanySettings()
             return CompanySettings(
-                companyName = obj.optString("companyName", "").trim(),
-                workStartTime = obj.optString("workStartTime", "08:00").trim().ifBlank { "08:00" },
-                workEndTime = obj.optString("workEndTime", "17:00").trim().ifBlank { "17:00" },
-                workDaysPerWeek = obj.optInt("workDaysPerWeek", 6).coerceIn(1, 7),
-                dailyShiftHours = obj.optInt("dailyShiftHours", 8).coerceIn(1, 24),
+                companyName = obj.optString("companyName", obj.optString("company_name", "")).trim(),
+                workStartTime = obj.optString("workStartTime", obj.optString("work_start_time", "08:00")).trim().ifBlank { "08:00" },
+                workEndTime = obj.optString("workEndTime", obj.optString("work_end_time", "17:00")).trim().ifBlank { "17:00" },
+                workDaysPerWeek = obj.optInt("workDaysPerWeek", obj.optInt("work_days_per_week", 6)).coerceIn(1, 7),
+                dailyShiftHours = obj.optInt("dailyShiftHours", obj.optInt("daily_shift_hours", 8)).coerceIn(1, 24),
                 address = obj.optString("address", "").trim(),
                 phone = obj.optString("phone", "").trim(),
                 email = obj.optString("email", "").trim(),
                 notes = obj.optString("notes", "").trim(),
-                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                updatedAt = obj.optLong("updatedAt", obj.optLong("updated_at_ms", System.currentTimeMillis())),
+                syncState = obj.optString("syncState", "PENDING").ifBlank { "PENDING" }
             )
         }
     }
@@ -90,18 +105,34 @@ data class ConfigurableTrialPolicy(
     }
 }
 
+object GuestMigrationStatus {
+    const val NONE = "NONE"
+    const val PENDING_SYNC = "PENDING_SYNC"
+    const val MIGRATED = "MIGRATED"
+    const val FAILED_RETRYABLE = "FAILED_RETRYABLE"
+}
+
 data class GuestTrialState(
-    val hasSelectedAccountType: Boolean = false,
+    /** True ONLY after the user taps "ابدأ التجربة المجانية" or "تسجيل الدخول / إنشاء حساب". */
+    val hasConfirmedOnboarding: Boolean = false,
+    /** Backward-compatible alias for onboarding completion. */
+    val hasSelectedAccountType: Boolean = hasConfirmedOnboarding,
     val selectedAccountTier: String = AccountTier.INDIVIDUAL,
     val isGuestTrialActive: Boolean = false,
+    val isTrialTierLocked: Boolean = false,
     val installIdHash: String = "",
     val startedAtMs: Long = 0L,
     val endsAtMs: Long = 0L,
     val operationsUsed: Int = 0,
+    val serverVerifiedTrial: Boolean = false,
+    val serverTrialRejectedReason: String? = null,
+    val migrationStatus: String = GuestMigrationStatus.NONE,
+    val lastMigrationError: String? = null,
     val migratedToUserId: String? = null
 ) {
     fun isExpired(nowMs: Long, policy: ConfigurableTrialPolicy): Boolean {
         if (!isGuestTrialActive) return false
+        if (!serverTrialRejectedReason.isNullOrBlank()) return true
         val effectiveEnd = if (endsAtMs > 0L) endsAtMs else startedAtMs + policy.trialDurationDays * ONE_DAY_MS
         val timeExpired = startedAtMs > 0L && nowMs > effectiveEnd
         val opsExpired = policy.trialOperationsLimit > 0 && operationsUsed >= policy.trialOperationsLimit
@@ -138,25 +169,61 @@ object CompanySettingsStore {
     }
 
     fun save(prefs: SharedPreferences, settings: CompanySettings) {
-        prefs.edit().putString(KEY_COMPANY_SETTINGS_JSON, settings.copy(updatedAt = System.currentTimeMillis()).toJson().toString()).apply()
+        val saved = settings.copy(
+            updatedAt = if (settings.updatedAt > 0L) settings.updatedAt else System.currentTimeMillis()
+        )
+        prefs.edit().putString(KEY_COMPANY_SETTINGS_JSON, saved.toJson().toString()).apply()
+    }
+
+    /**
+     * Last-Write-Wins merge when pulling company_settings from cloud.
+     * Never overwrites newer local PENDING edits.
+     */
+    fun mergeFromCloud(prefs: SharedPreferences, incoming: CompanySettings): Boolean {
+        val current = load(prefs)
+        val shouldApply = current.companyName.isBlank() && current.phone.isBlank() && current.address.isBlank() ||
+            incoming.updatedAt > current.updatedAt ||
+            (incoming.updatedAt == current.updatedAt && current.syncState != "PENDING")
+        if (shouldApply) {
+            save(prefs, incoming.copy(syncState = "SYNCED"))
+        }
+        return shouldApply
     }
 }
 
 object GuestTrialManager {
-    private const val KEY_ACCOUNT_TYPE_SELECTED = "phase5_account_type_selected"
+    private const val KEY_ONBOARDING_CONFIRMED = "phase5_onboarding_confirmed"
     private const val KEY_SELECTED_ACCOUNT_TIER = "phase5_selected_account_tier"
     private const val KEY_GUEST_TRIAL_ACTIVE = "phase5_guest_trial_active"
+    private const val KEY_TRIAL_TIER_LOCKED = "phase5_trial_tier_locked"
     private const val KEY_GUEST_INSTALL_HASH = "phase5_guest_install_hash"
     private const val KEY_GUEST_TRIAL_STARTED_AT = "phase5_guest_trial_started_at"
     private const val KEY_GUEST_TRIAL_ENDS_AT = "phase5_guest_trial_ends_at"
     private const val KEY_GUEST_TRIAL_OPS_USED = "phase5_guest_trial_ops_used"
+    private const val KEY_COUNTED_GUEST_OP_KEYS = "phase5_counted_guest_op_keys"
+    private const val KEY_SERVER_VERIFIED_TRIAL = "phase5_server_verified_trial"
+    private const val KEY_SERVER_TRIAL_REJECTED_REASON = "phase5_server_trial_rejected_reason"
+    private const val KEY_MIGRATION_STATUS = "phase5_migration_status"
+    private const val KEY_LAST_MIGRATION_ERROR = "phase5_last_migration_error"
     private const val KEY_GUEST_MIGRATED_UID = "phase5_guest_migrated_uid"
     private const val KEY_TRIAL_POLICY_JSON = "phase5_trial_policy_json"
     private const val KEY_CONSUMED_INSTALL_HASHES = "phase5_consumed_install_hashes"
 
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+    fun isValidSha256Hex(hash: String): Boolean = SHA256_HEX_REGEX.matches(hash.trim().lowercase())
+
+    fun normalizeTier(accountTier: String): String {
+        return if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
+            AccountTier.ENTERPRISE
+        } else {
+            AccountTier.INDIVIDUAL
+        }
+    }
+
     fun computeInstallIdHash(context: Context, prefs: SharedPreferences): String {
-        val existing = prefs.getString(KEY_GUEST_INSTALL_HASH, null).orEmpty().trim()
-        if (existing.isNotBlank()) return existing
+        val existing = prefs.getString(KEY_GUEST_INSTALL_HASH, null).orEmpty().trim().lowercase()
+        if (isValidSha256Hex(existing)) return existing
         val rawSeed = try {
             val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
             if (androidId.isNotBlank()) "aid:$androidId" else "uuid:${UUID.randomUUID()}"
@@ -183,30 +250,58 @@ object GuestTrialManager {
     }
 
     fun loadState(prefs: SharedPreferences): GuestTrialState {
+        val confirmed = prefs.getBoolean(KEY_ONBOARDING_CONFIRMED, false)
+        val startedAt = prefs.getLong(KEY_GUEST_TRIAL_STARTED_AT, 0L)
+        val isActive = prefs.getBoolean(KEY_GUEST_TRIAL_ACTIVE, false)
+        val isLocked = prefs.getBoolean(KEY_TRIAL_TIER_LOCKED, isActive || startedAt > 0L)
         return GuestTrialState(
-            hasSelectedAccountType = prefs.getBoolean(KEY_ACCOUNT_TYPE_SELECTED, false),
+            hasConfirmedOnboarding = confirmed,
+            hasSelectedAccountType = confirmed,
             selectedAccountTier = prefs.getString(KEY_SELECTED_ACCOUNT_TIER, AccountTier.INDIVIDUAL)
                 ?.takeIf { it == AccountTier.ENTERPRISE || it == AccountTier.INDIVIDUAL }
                 ?: AccountTier.INDIVIDUAL,
-            isGuestTrialActive = prefs.getBoolean(KEY_GUEST_TRIAL_ACTIVE, false),
+            isGuestTrialActive = isActive,
+            isTrialTierLocked = isLocked,
             installIdHash = prefs.getString(KEY_GUEST_INSTALL_HASH, "").orEmpty(),
-            startedAtMs = prefs.getLong(KEY_GUEST_TRIAL_STARTED_AT, 0L),
+            startedAtMs = startedAt,
             endsAtMs = prefs.getLong(KEY_GUEST_TRIAL_ENDS_AT, 0L),
             operationsUsed = prefs.getInt(KEY_GUEST_TRIAL_OPS_USED, 0).coerceAtLeast(0),
+            serverVerifiedTrial = prefs.getBoolean(KEY_SERVER_VERIFIED_TRIAL, false),
+            serverTrialRejectedReason = prefs.getString(KEY_SERVER_TRIAL_REJECTED_REASON, null)?.takeIf { it.isNotBlank() },
+            migrationStatus = prefs.getString(KEY_MIGRATION_STATUS, GuestMigrationStatus.NONE)
+                .orEmpty().ifBlank { GuestMigrationStatus.NONE },
+            lastMigrationError = prefs.getString(KEY_LAST_MIGRATION_ERROR, null)?.takeIf { it.isNotBlank() },
             migratedToUserId = prefs.getString(KEY_GUEST_MIGRATED_UID, null)?.takeIf { it.isNotBlank() }
         )
     }
 
-    fun selectAccountType(prefs: SharedPreferences, accountTier: String) {
-        val normalized = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
-            AccountTier.ENTERPRISE
-        } else {
-            AccountTier.INDIVIDUAL
+    /**
+     * Updates the draft selected account type on the onboarding screen WITHOUT closing onboarding.
+     * STRICTLY blocked once a guest trial has been started (prevents tier switching to bypass limits).
+     */
+    fun selectAccountType(prefs: SharedPreferences, accountTier: String): Boolean {
+        val current = loadState(prefs)
+        val normalized = normalizeTier(accountTier)
+        if (current.isTrialTierLocked && normalized != current.selectedAccountTier) {
+            return false
         }
         prefs.edit()
-            .putBoolean(KEY_ACCOUNT_TYPE_SELECTED, true)
             .putString(KEY_SELECTED_ACCOUNT_TIER, normalized)
             .apply()
+        return true
+    }
+
+    /**
+     * Confirms onboarding specifically when user taps "تسجيل الدخول / إنشاء حساب".
+     */
+    fun confirmOnboardingForAuth(prefs: SharedPreferences, accountTier: String): GuestTrialState {
+        val current = loadState(prefs)
+        val normalized = if (current.isTrialTierLocked) current.selectedAccountTier else normalizeTier(accountTier)
+        prefs.edit()
+            .putString(KEY_SELECTED_ACCOUNT_TIER, normalized)
+            .putBoolean(KEY_ONBOARDING_CONFIRMED, true)
+            .apply()
+        return loadState(prefs)
     }
 
     fun startGuestTrial(
@@ -215,18 +310,19 @@ object GuestTrialManager {
         installIdHash: String,
         nowMs: Long = System.currentTimeMillis()
     ): Result<GuestTrialState> {
-        val normalized = if (accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
-            AccountTier.ENTERPRISE
-        } else {
-            AccountTier.INDIVIDUAL
-        }
+        val normalized = normalizeTier(accountTier)
         val policy = loadPolicy(prefs)
         val existingState = loadState(prefs)
         val consumedHashes = prefs.getStringSet(KEY_CONSUMED_INSTALL_HASHES, emptySet()).orEmpty().toMutableSet()
 
-        // If already active on this install, resume existing trial (never reset clock/ops!).
+        // If a trial has already started on this device, NEVER allow switching its tier or resetting clock/ops!
         if (existingState.isGuestTrialActive && existingState.startedAtMs > 0L) {
-            selectAccountType(prefs, normalized)
+            if (existingState.isTrialTierLocked && normalized != existingState.selectedAccountTier) {
+                return Result.failure(
+                    IllegalStateException("لا يمكن تغيير نوع الحساب أثناء التجربة المجانية النشطة. يمكنك الترقية عند الاشتراك.")
+                )
+            }
+            prefs.edit().putBoolean(KEY_ONBOARDING_CONFIRMED, true).apply()
             return Result.success(loadState(prefs))
         }
 
@@ -242,34 +338,134 @@ object GuestTrialManager {
             consumedHashes.add(installIdHash)
         }
         prefs.edit()
-            .putBoolean(KEY_ACCOUNT_TYPE_SELECTED, true)
+            .putBoolean(KEY_ONBOARDING_CONFIRMED, true)
             .putString(KEY_SELECTED_ACCOUNT_TIER, normalized)
             .putBoolean(KEY_GUEST_TRIAL_ACTIVE, true)
+            .putBoolean(KEY_TRIAL_TIER_LOCKED, true)
             .putString(KEY_GUEST_INSTALL_HASH, installIdHash)
             .putLong(KEY_GUEST_TRIAL_STARTED_AT, nowMs)
             .putLong(KEY_GUEST_TRIAL_ENDS_AT, endsAt)
             .putInt(KEY_GUEST_TRIAL_OPS_USED, 0)
+            .remove(KEY_COUNTED_GUEST_OP_KEYS)
+            .remove(KEY_SERVER_TRIAL_REJECTED_REASON)
             .putStringSet(KEY_CONSUMED_INSTALL_HASHES, consumedHashes)
             .apply()
         return Result.success(loadState(prefs))
     }
 
-    fun recordGuestOperation(prefs: SharedPreferences): GuestTrialState {
+    /**
+     * Applies authoritative server-side trial verification result (from trial_install_registry RPC).
+     * Blocks reinstall bypasses even if SharedPreferences were wiped on the device.
+     */
+    fun applyServerTrialVerification(
+        prefs: SharedPreferences,
+        allowed: Boolean,
+        lockedTier: String,
+        startedAtMs: Long,
+        endsAtMs: Long,
+        operationsUsed: Int,
+        operationsLimit: Int,
+        maxWorkers: Int,
+        rejectedReason: String? = null
+    ): GuestTrialState {
+        val normalizedTier = normalizeTier(lockedTier)
+        val policy = loadPolicy(prefs)
+        val updatedPolicy = if (normalizedTier == AccountTier.ENTERPRISE) {
+            policy.copy(enterpriseMaxWorkers = maxWorkers.coerceAtLeast(1), trialOperationsLimit = operationsLimit.coerceAtLeast(1))
+        } else {
+            policy.copy(individualMaxWorkers = maxWorkers.coerceAtLeast(1), trialOperationsLimit = operationsLimit.coerceAtLeast(1))
+        }
+        savePolicy(prefs, updatedPolicy)
+
+        val editor = prefs.edit()
+            .putBoolean(KEY_SERVER_VERIFIED_TRIAL, true)
+            .putString(KEY_SELECTED_ACCOUNT_TIER, normalizedTier)
+            .putBoolean(KEY_TRIAL_TIER_LOCKED, true)
+        if (startedAtMs > 0L) editor.putLong(KEY_GUEST_TRIAL_STARTED_AT, startedAtMs)
+        if (endsAtMs > 0L) editor.putLong(KEY_GUEST_TRIAL_ENDS_AT, endsAtMs)
+        editor.putInt(KEY_GUEST_TRIAL_OPS_USED, maxOf(prefs.getInt(KEY_GUEST_TRIAL_OPS_USED, 0), operationsUsed.coerceAtLeast(0)))
+        if (allowed) {
+            editor.remove(KEY_SERVER_TRIAL_REJECTED_REASON)
+        } else {
+            editor.putString(
+                KEY_SERVER_TRIAL_REJECTED_REASON,
+                rejectedReason?.takeIf { it.isNotBlank() }
+                    ?: "تم استهلاك الفترة التجريبية لهذا الجهاز على الخادم. يرجى تسجيل الدخول أو الاشتراك للمتابعة."
+            )
+        }
+        editor.apply()
+        return loadState(prefs)
+    }
+
+    /**
+     * Counts each distinct guest operation EXACTLY ONCE by unique key (e.g., "tx:<clientUuid>").
+     * Re-saving, retrying, or syncing the same key never increments operationsUsed twice.
+     */
+    fun recordGuestOperationOnce(prefs: SharedPreferences, operationUniqueKey: String): GuestTrialState {
         val state = loadState(prefs)
         if (!state.isGuestTrialActive) return state
+        val key = operationUniqueKey.trim()
+        if (key.isBlank()) return state
+        val counted = prefs.getStringSet(KEY_COUNTED_GUEST_OP_KEYS, emptySet()).orEmpty().toMutableSet()
+        if (counted.contains(key)) {
+            return state // Already counted!
+        }
+        counted.add(key)
         val updatedOps = state.operationsUsed + 1
-        prefs.edit().putInt(KEY_GUEST_TRIAL_OPS_USED, updatedOps).apply()
+        prefs.edit()
+            .putStringSet(KEY_COUNTED_GUEST_OP_KEYS, counted)
+            .putInt(KEY_GUEST_TRIAL_OPS_USED, updatedOps)
+            .apply()
         return state.copy(operationsUsed = updatedOps)
     }
 
+    fun recordGuestOperation(prefs: SharedPreferences): GuestTrialState {
+        return recordGuestOperationOnce(prefs, "op:${UUID.randomUUID()}")
+    }
+
+    /**
+     * Step 1 of safe migration: mark PENDING_SYNC while keeping guest trial active & data untouched.
+     */
+    fun beginGuestMigration(prefs: SharedPreferences, authenticatedUserId: String): Boolean {
+        val uid = authenticatedUserId.trim()
+        if (uid.isBlank()) return false
+        val state = loadState(prefs)
+        if (state.migrationStatus == GuestMigrationStatus.MIGRATED && state.migratedToUserId == uid) {
+            return false
+        }
+        prefs.edit()
+            .putString(KEY_MIGRATION_STATUS, GuestMigrationStatus.PENDING_SYNC)
+            .putString(KEY_GUEST_MIGRATED_UID, uid)
+            .remove(KEY_LAST_MIGRATION_ERROR)
+            .apply()
+        return true
+    }
+
+    /**
+     * Step 2a (failure/offline): keep guest trial active so no data or progress is lost; allow retry.
+     */
+    fun markGuestMigrationFailed(prefs: SharedPreferences, errorMessage: String) {
+        prefs.edit()
+            .putString(KEY_MIGRATION_STATUS, GuestMigrationStatus.FAILED_RETRYABLE)
+            .putString(KEY_LAST_MIGRATION_ERROR, errorMessage.trim().ifBlank { "تعذرت المزامنة مؤقتاً" })
+            .apply()
+    }
+
+    /**
+     * Step 2b (confirmed sync success ONLY): safely mark migration complete & disable guest mode.
+     */
     fun markMigratedToUser(prefs: SharedPreferences, authenticatedUserId: String): Boolean {
         val uid = authenticatedUserId.trim()
         if (uid.isBlank()) return false
         val state = loadState(prefs)
-        if (state.migratedToUserId == uid) return false // Already migrated (idempotent)
+        if (state.migrationStatus == GuestMigrationStatus.MIGRATED && state.migratedToUserId == uid) {
+            return false
+        }
         prefs.edit()
             .putBoolean(KEY_GUEST_TRIAL_ACTIVE, false)
+            .putString(KEY_MIGRATION_STATUS, GuestMigrationStatus.MIGRATED)
             .putString(KEY_GUEST_MIGRATED_UID, uid)
+            .remove(KEY_LAST_MIGRATION_ERROR)
             .apply()
         return true
     }

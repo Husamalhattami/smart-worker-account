@@ -473,16 +473,17 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         ) {
             CircularProgressIndicator(color = EmeraldGreen)
         }
-    } else if (!guestTrialState.hasSelectedAccountType && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
+    } else if (!guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
         AccountTypeOnboardingScreen(
             selectedTier = guestTrialState.selectedAccountTier,
             trialPolicy = trialPolicyState,
+            isTierLocked = guestTrialState.isTrialTierLocked,
             onSelectTier = { tier -> viewModel.selectOnboardingAccountType(tier) },
             onStartFreeTrial = { tier ->
                 viewModel.startFreeGuestTrial(tier)
             },
             onOpenAuth = { tier ->
-                viewModel.selectOnboardingAccountType(tier)
+                viewModel.confirmOnboardingForAuth(tier)
                 viewModel.clearCloudAuthError()
                 showCloudAuthDialog = true
             },
@@ -780,13 +781,19 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             }
 
             // --- PHASE 5: Guest Trial Status Banner ---
-            if (localAccountState?.isAuthenticatedUser != true && guestTrialState.isGuestTrialActive) {
+            if (guestTrialState.isGuestTrialActive || guestTrialState.migrationStatus == com.example.util.GuestMigrationStatus.FAILED_RETRYABLE) {
                 GuestTrialStatusBanner(
                     guestState = guestTrialState,
                     trialPolicy = trialPolicyState,
                     onUpgradeClick = {
                         viewModel.clearCloudAuthError()
                         showCloudAuthDialog = true
+                    },
+                    onRetryMigration = {
+                        val uid = localAccountState?.supabaseUserId?.trim().orEmpty()
+                        if (uid.isNotBlank()) {
+                            viewModel.migrateGuestTrialDataToAuthenticatedUser(uid)
+                        }
                     }
                 )
             }
