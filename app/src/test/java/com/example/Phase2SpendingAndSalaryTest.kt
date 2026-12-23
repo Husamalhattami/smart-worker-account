@@ -461,6 +461,41 @@ class Phase2SpendingAndSalaryTest {
         assertTrue(verifySql.contains("ROLLBACK;"))
         assertTrue(verifySql.contains("SPENDING_HISTORY"))
         assertTrue(verifySql.contains("with_spending"))
+        assertTrue(verifySql.contains("submit_manual_payment_request"))
+    }
+
+    @Test
+    fun paymentRequestInPhase2Migration_delegatesToSubmitManualPaymentRequest() {
+        val sql = locate("supabase/migrations/20261224_phase2_spending_histories.sql").readText()
+
+        val paymentBranchStart = sql.indexOf("WHEN 'PAYMENT_REQUEST' THEN")
+        assertTrue("PAYMENT_REQUEST branch must exist in process_sync_batch", paymentBranchStart > 0)
+        val paymentBranchEnd = sql.indexOf("END CASE;", paymentBranchStart)
+        assertTrue("PAYMENT_REQUEST branch must end with END CASE;", paymentBranchEnd > paymentBranchStart)
+        val paymentBranch = sql.substring(paymentBranchStart, paymentBranchEnd)
+
+        assertTrue(
+            "PAYMENT_REQUEST must delegate to public.submit_manual_payment_request",
+            paymentBranch.contains("PERFORM public.submit_manual_payment_request(")
+        )
+        listOf(
+            "p_client_uuid =>",
+            "p_plan_id =>",
+            "p_plan_code =>",
+            "p_billing_period =>",
+            "p_transfer_reference =>",
+            "p_user_note =>"
+        ).forEach { param ->
+            assertTrue("PAYMENT_REQUEST must pass $param to submit_manual_payment_request", paymentBranch.contains(param))
+        }
+        assertTrue(
+            "PAYMENT_REQUEST must only submit when operation is UPSERT",
+            paymentBranch.contains("IF v_operation = 'UPSERT' THEN")
+        )
+        assertFalse(
+            "process_sync_batch must NOT insert directly into public.payments",
+            sql.contains("INSERT INTO public.payments", ignoreCase = true)
+        )
     }
 
     @Test

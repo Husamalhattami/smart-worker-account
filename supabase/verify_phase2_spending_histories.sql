@@ -229,6 +229,12 @@ BEGIN
     END;
     ASSERT v_err_caught, 'TEST 7d FAILED: p_local_user_id mismatch was allowed';
 
+    -- TEST 8: process_sync_batch must delegate PAYMENT_REQUEST to submit_manual_payment_request
+    ASSERT position('submit_manual_payment_request' IN pg_get_functiondef('public.process_sync_batch(uuid,text,text,jsonb)'::regprocedure)) > 0,
+        'TEST 8a FAILED: process_sync_batch does not call submit_manual_payment_request';
+    ASSERT position('INSERT INTO public.payments' IN pg_get_functiondef('public.process_sync_batch(uuid,text,text,jsonb)'::regprocedure)) = 0,
+        'TEST 8b FAILED: process_sync_batch bypasses submit_manual_payment_request with direct INSERT';
+
     RAISE NOTICE 'ALL PHASE 2 SUPABASE VERIFICATION CHECKS PASSED (rolling back test rows).';
 END;
 $$;

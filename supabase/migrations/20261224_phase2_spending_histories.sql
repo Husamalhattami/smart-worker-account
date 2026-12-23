@@ -163,8 +163,8 @@ DECLARE
     v_deferred jsonb := '[]'::jsonb;
     v_client_uuid uuid;
     v_new_ops integer := 0;
-    v_pay_plan public.subscription_plans%ROWTYPE;
-    v_pay_amount numeric(12, 2);
+    v_plan_id_text text;
+    v_plan_uuid uuid;
     v_worker_key text;
     v_worker_archived boolean;
     v_existing_worker public.worker_accounts%ROWTYPE;
@@ -594,46 +594,25 @@ BEGIN
                         WHERE (EXTRACT(EPOCH FROM public.worker_currencies.updated_at) * 1000)::bigint <= v_incoming_updated_ms;
 
                     WHEN 'PAYMENT_REQUEST' THEN
-                        v_client_uuid := COALESCE(NULLIF(v_payload->>'client_uuid', '')::uuid, v_event_id);
-                        SELECT * INTO v_pay_plan
-                        FROM public.subscription_plans
-                        WHERE is_active = true
-                          AND (
-                              id::text = NULLIF(v_payload->>'plan_id', '')
-                              OR code = NULLIF(v_payload->>'plan_code', '')
-                              OR upper(billing_period) = upper(COALESCE(v_payload->>'billing_period', 'MONTHLY'))
-                          )
-                        ORDER BY (id::text = NULLIF(v_payload->>'plan_id', '')) DESC,
-                                 (code = NULLIF(v_payload->>'plan_code', '')) DESC,
-                                 sort_order ASC
-                        LIMIT 1;
-                        IF v_pay_plan.id IS NULL THEN
-                            RAISE EXCEPTION 'Active subscription plan not found for payment request';
+                        IF v_operation = 'UPSERT' THEN
+                            v_client_uuid := COALESCE(NULLIF(trim(COALESCE(v_payload->>'client_uuid', '')), '')::uuid, v_event_id);
+                            v_plan_id_text := NULLIF(trim(COALESCE(v_payload->>'plan_id', '')), '');
+                            IF v_plan_id_text IS NOT NULL
+                               AND v_plan_id_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+                                v_plan_uuid := v_plan_id_text::uuid;
+                            ELSE
+                                v_plan_uuid := NULL;
+                            END IF;
+
+                            PERFORM public.submit_manual_payment_request(
+                                p_client_uuid => v_client_uuid,
+                                p_plan_id => v_plan_uuid,
+                                p_plan_code => COALESCE(v_payload->>'plan_code', ''),
+                                p_billing_period => COALESCE(NULLIF(trim(v_payload->>'billing_period'), ''), 'MONTHLY'),
+                                p_transfer_reference => COALESCE(v_payload->>'transfer_reference', ''),
+                                p_user_note => COALESCE(v_payload->>'user_note', '')
+                            );
                         END IF;
-                        v_pay_amount := ROUND(v_pay_plan.price * (1.0 - (v_pay_plan.discount_percent / 100.0)), 2);
-                        INSERT INTO public.payments (
-                            client_uuid, user_id, plan_id, plan_name, billing_period, amount, currency,
-                            currency_name, currency_symbol, status, provider, provider_payment_id,
-                            transfer_reference, user_note, created_at
-                        )
-                        VALUES (
-                            v_client_uuid,
-                            v_profile.id,
-                            v_pay_plan.id,
-                            v_pay_plan.name,
-                            v_pay_plan.billing_period,
-                            v_pay_amount,
-                            COALESCE(NULLIF(upper(trim(v_pay_plan.currency)), ''), 'YER'),
-                            COALESCE(NULLIF(trim(v_pay_plan.currency_name), ''), (SELECT currency_name FROM public.resolve_currency_metadata(v_pay_plan.currency, NULL, NULL))),
-                            COALESCE(NULLIF(trim(v_pay_plan.currency_symbol), ''), (SELECT currency_symbol FROM public.resolve_currency_metadata(v_pay_plan.currency, NULL, NULL))),
-                            'PENDING_REVIEW',
-                            'MANUAL_TRANSFER',
-                            'manual_' || v_client_uuid::text,
-                            COALESCE(v_payload->>'transfer_reference', ''),
-                            COALESCE(v_payload->>'user_note', ''),
-                            to_timestamp(v_client_created_ms / 1000.0)
-                        )
-                        ON CONFLICT (client_uuid) DO NOTHING;
                 END CASE;
             END IF;
 
