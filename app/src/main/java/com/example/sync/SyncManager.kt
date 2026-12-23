@@ -3515,7 +3515,8 @@ object SyncManager {
                         clientUuid = cuuid,
                         updatedAt = serverUpdatedMs,
                         syncState = "SYNCED",
-                        isDeleted = serverDeleted
+                        isDeleted = serverDeleted,
+                        withSpending = t.optBoolean("with_spending", true)
                     )
                     val natKey = com.example.backup.CompressedJsonBackupCodec.transactionNaturalKey(candidate)
                     val existing = byUuid[cuuid] ?: byNatural[natKey]
@@ -4614,6 +4615,7 @@ object SyncManager {
             .put("piece_name", t.pieceName ?: JSONObject.NULL)
             .put("piece_quantity", t.pieceQuantity)
             .put("piece_unit_price", t.pieceUnitPrice)
+            .put("with_spending", t.withSpending)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()

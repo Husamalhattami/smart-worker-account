@@ -187,7 +187,7 @@ object PdfPrintHelper {
         val currency = if (settings.currency.isBlank()) "ريال" else settings.currency
         val currencyHtml = escapeHtml(currency)
 
-        val activeAllTransactions = transactions.filter { !it.isDeleted }
+        val activeAllTransactions = transactions.filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
 

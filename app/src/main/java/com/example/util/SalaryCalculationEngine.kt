@@ -118,7 +118,8 @@ object SalaryCalculationEngine {
                 it.timestamp >= activePeriodStart &&
                 it.timestamp <= effectiveEndMs &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE"
+                it.type != "OPENING_BALANCE" &&
+                !(it.type == "ABSENCE" && !it.withSpending)
         }
 
         val pieceWorkTxs = activeTxList.filter { it.type == "PIECE_WORK" }
@@ -307,7 +308,8 @@ object SalaryCalculationEngine {
             it.timestamp >= baseStartMs &&
                 it.timestamp <= effectiveCutoffEnd &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE"
+                it.type != "OPENING_BALANCE" &&
+                !(it.type == "ABSENCE" && !it.withSpending)
         }
 
         val todayMidnightMs = startOfDayMs(nowMs)
@@ -417,7 +419,8 @@ object SalaryCalculationEngine {
             it.timestamp >= startMidnightMs &&
                 it.timestamp <= effectiveCutoffMs &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE"
+                it.type != "OPENING_BALANCE" &&
+                !(it.type == "ABSENCE" && !it.withSpending)
         }
 
         var totalEarnedSalary = 0.0
@@ -527,7 +530,8 @@ object SalaryCalculationEngine {
                     it.timestamp <= sCutoffMs &&
                     it.type != "SETTLEMENT" &&
                     it.type != "OPENING_BALANCE" &&
-                    it.clientUuid != sTx.clientUuid
+                    it.clientUuid != sTx.clientUuid &&
+                    !(it.type == "ABSENCE" && !it.withSpending)
             }
 
             var periodEarned = 0.0

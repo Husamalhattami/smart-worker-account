@@ -158,6 +158,7 @@ object CompressedJsonBackupCodec {
                             put("pieceName", tx.pieceName ?: "")
                             put("pieceQuantity", tx.pieceQuantity)
                             put("pieceUnitPrice", tx.pieceUnitPrice)
+                            put("withSpending", tx.withSpending)
                             put("updatedAt", tx.updatedAt)
                             put("isDeleted", tx.isDeleted)
                         }
@@ -337,7 +338,8 @@ object CompressedJsonBackupCodec {
                             clientUuid = uuid,
                             updatedAt = t.optLong("updatedAt", settings.updatedAt),
                             syncState = "PENDING",
-                            isDeleted = t.optBoolean("isDeleted", false)
+                            isDeleted = t.optBoolean("isDeleted", false),
+                            withSpending = t.optBoolean("withSpending", true)
                         )
                     )
                 }
@@ -450,7 +452,8 @@ object CompressedJsonBackupCodec {
         val amt = MoneyUtils.roundMoney2(tx.amount)
         val piece = tx.pieceName.orEmpty().trim().lowercase(Locale.US)
         val note = tx.voiceText.orEmpty().trim().lowercase(Locale.US)
-        return "${tx.type.trim().uppercase(Locale.US)}|$sec|$amt|$piece|$note"
+        val spendingSuffix = if (tx.type == "ABSENCE" && !tx.withSpending) "|no_spending" else ""
+        return "${tx.type.trim().uppercase(Locale.US)}|$sec|$amt|$piece|$note$spendingSuffix"
     }
 
     fun salaryHistoryNaturalKey(sh: SalaryHistory): String {

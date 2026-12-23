@@ -1971,7 +1971,8 @@ object BackupManager {
                                             pieceName = tObj.optString("pieceName", "").takeIf { it.isNotBlank() },
                                             pieceQuantity = tObj.optDouble("pieceQuantity", 0.0),
                                             pieceUnitPrice = tObj.optDouble("pieceUnitPrice", 0.0),
-                                            clientUuid = txUuid
+                                            clientUuid = txUuid,
+                                            withSpending = tObj.optBoolean("withSpending", true)
                                         )
                                     )
                                     totalOps++
@@ -2212,7 +2213,8 @@ object BackupManager {
                             clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
                             updatedAt = c.longOr("updatedAt", now),
                             syncState = "PENDING",
-                            isDeleted = false
+                            isDeleted = false,
+                            withSpending = c.boolOr("withSpending", true)
                         )
                         val resolvedUuid = draft.clientUuid.ifBlank {
                             deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))
@@ -2390,7 +2392,8 @@ object BackupManager {
                     clientUuid = t.optString("clientUuid", "").trim(),
                     updatedAt = t.optLong("updatedAt", now),
                     syncState = "PENDING",
-                    isDeleted = false
+                    isDeleted = false,
+                    withSpending = t.optBoolean("withSpending", true)
                 )
                 val resolvedUuid = draft.clientUuid.ifBlank {
                     deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))

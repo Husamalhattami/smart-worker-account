@@ -3001,7 +3001,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "DEPOSIT", "PIECE_WORK" -> +tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
-                "ABSENCE" -> if (currentSettings.workMode == "PIECE") 0.0 else {
+                "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
                     val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
                     -(hrs * hourlyRate)
                 }
@@ -3187,6 +3187,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val leaves = repository.getAllLeavesDirect()
             val target = leaves.find { it.id == leaveId }
             if (target != null) {
+                val startMidnight = SalaryCalculationEngine.startOfDayMs(target.startDate)
                 val endMidnight = Calendar.getInstance().apply {
                     timeInMillis = endDate
                     set(Calendar.HOUR_OF_DAY, 23)
@@ -3194,6 +3195,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     set(Calendar.SECOND, 59)
                     set(Calendar.MILLISECOND, 999)
                 }.timeInMillis
+                if (endMidnight < startMidnight) {
+                    _userNotice.tryEmit("⚠️ تاريخ انتهاء الإجازة يجب أن يكون في نفس يوم البدء أو بعده")
+                    return@launch
+                }
 
                 val updated = target.copy(
                     endDate = endMidnight,
@@ -3203,8 +3208,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 repository.updateLeave(updated)
                 SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
                 repairSettlementBalancesIfNeeded(repository)
-                _userNotice.tryEmit("▶️ تم إنهاء الإجازة واعتماد تاريخ العودة")
-                speakOutText("تم إنهاء الإجازة واستئناف احتساب العمل")
+                _userNotice.tryEmit("▶️ تم تحديد تاريخ انتهاء الإجازة بنجاح")
+                speakOutText("تم تحديث تاريخ انتهاء الإجازة")
             }
         }
     }
@@ -3551,7 +3556,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Add Direct Transaction
-    fun addTransaction(type: String, amount: Double, audioPath: String? = null, text: String? = null, customTimestamp: Long? = null) {
+    fun addTransaction(
+        type: String,
+        amount: Double,
+        audioPath: String? = null,
+        text: String? = null,
+        customTimestamp: Long? = null,
+        withSpending: Boolean = true
+    ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)
@@ -3560,7 +3572,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 amount = normalizedAmount,
                 timestamp = customTimestamp ?: System.currentTimeMillis(),
                 voiceNotePath = audioPath,
-                voiceText = text
+                voiceText = text,
+                withSpending = if (type == "ABSENCE") withSpending else true
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
@@ -3587,11 +3600,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
                 "DEPOSIT" -> "تم تسجيل إيداع للحساب بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
+                    val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
                     if (amount >= 12.0 || amount <= 0.0) {
-                        "تم تسجيل غياب يوم كامل"
+                        "تم تسجيل غياب يوم كامل$spendingNote"
                     } else {
                         val hrsDesc = AbsenceUtils.formatAbsenceHoursDescription(amount)
-                        "تم تسجيل غياب لمدة $hrsDesc"
+                        "تم تسجيل غياب لمدة $hrsDesc$spendingNote"
                     }
                 }
                 else -> "تم تسجيل عملية جديدة"
@@ -4217,6 +4231,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 put("pieceName", tx.pieceName ?: "")
                 put("pieceQuantity", tx.pieceQuantity)
                 put("pieceUnitPrice", tx.pieceUnitPrice)
+                put("withSpending", tx.withSpending)
             }
             txArray.put(obj)
         }
@@ -4322,7 +4337,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                             voiceText = if (vText.isBlank()) null else vText,
                             pieceName = if (pName.isBlank()) null else pName,
                             pieceQuantity = obj.optDouble("pieceQuantity", 0.0),
-                            pieceUnitPrice = obj.optDouble("pieceUnitPrice", 0.0)
+                            pieceUnitPrice = obj.optDouble("pieceUnitPrice", 0.0),
+                            withSpending = obj.optBoolean("withSpending", true)
                         )
                         targetRepo.insertTransaction(tx)
                     }

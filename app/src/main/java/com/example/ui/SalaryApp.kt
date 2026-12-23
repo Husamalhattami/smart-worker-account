@@ -1015,9 +1015,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     if (!canWriteOperations) {
                         viewModel.openSubscriptionPaywall()
                     } else {
-                        AdMobManager.showInterstitial(activity) {
-                            viewModel.addTransaction("ABSENCE", 12.0, null, "غياب يوم كامل")
-                        }
+                        addTxInitialType = "ABSENCE"
+                        showAddTxDialog = true
                     }
                 },
                 onPieceWorkClick = {
@@ -1699,9 +1698,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             pieceTypes = pieceTypesState,
             initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
-            onSave = { type, amount, note, timestamp ->
+            onSave = { type, amount, note, timestamp, withSpending ->
                 AdMobManager.showInterstitial(activity) {
-                    viewModel.addTransaction(type, amount, null, note, timestamp)
+                    viewModel.addTransaction(type, amount, null, note, timestamp, withSpending)
                 }
                 showAddTxDialog = false
             },
@@ -3031,7 +3030,7 @@ fun TransactionItem(
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
         "DRAW" -> "سحبية"
-        "ABSENCE" -> "تسجيل غياب"
+        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
         "DEPOSIT" -> "إيداع للحساب"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
@@ -3046,7 +3045,8 @@ fun TransactionItem(
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
             val hrs = transaction.amount
-            if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
+            val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
+            if (transaction.withSpending) base else "$base • لا يُخصم"
         }
         "SPENDING" -> "-${transaction.amount.toInt()} $currency"
         "DRAW" -> "-${transaction.amount.toInt()} $currency"
@@ -3223,7 +3223,7 @@ fun AddTransactionDialog(
     pieceTypes: List<PieceType> = emptyList(),
     initialType: String? = null,
     onDismiss: () -> Unit,
-    onSave: (type: String, amount: Double, note: String, timestamp: Long) -> Unit,
+    onSave: (type: String, amount: Double, note: String, timestamp: Long, withSpending: Boolean) -> Unit,
     onSavePieceWork: (pieceType: PieceType, quantity: Double, note: String, timestamp: Long) -> Unit = { _, _, _, _ -> },
     onOpenManagePieces: () -> Unit = {}
 ) {
@@ -3262,6 +3262,7 @@ fun AddTransactionDialog(
     // Absence variables
     var absenceIsFullDay by remember { mutableStateOf(true) }
     var absenceHoursInput by remember { mutableStateOf("2") } // Default 2 hours
+    var absenceWithSpending by remember { mutableStateOf(true) } // Default: مع صرفية
 
     // Speech recognition for Note input
     val context = LocalContext.current
@@ -3754,6 +3755,61 @@ fun AddTransactionDialog(
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "احتساب الصرفية للغياب:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.textSub
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val spendingOptions = listOf(
+                            Triple(true, "مع صرفية", "absence_with_spending_option"),
+                            Triple(false, "بدون صرفية", "absence_without_spending_option")
+                        )
+                        spendingOptions.forEach { (isWith, label, tag) ->
+                            val isSel = absenceWithSpending == isWith
+                            val activeColor = if (isWith) AmberOrange else EarnedBlue
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag(tag)
+                                    .background(
+                                        if (isSel) activeColor else LocalAppColors.current.text.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSel) activeColor else LocalAppColors.current.border,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { absenceWithSpending = isWith },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSel) Color.White else LocalAppColors.current.textSub
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (absenceWithSpending) {
+                            "يُحسب الغياب ضمن أيام الغياب ويؤثر على المستحقات والرصيد وكشف الحساب."
+                        } else {
+                            "يُحفظ في سجل الغياب فقط، ولا يؤثر على المستحقات أو الرصيد أو الخصومات أو كشف الحساب."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (absenceWithSpending) AmberOrange else EarnedBlue,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+
                     // Absence Note Field
                     Text(
                         text = "ملاحظة أو سبب الغياب (اختياري):",
@@ -3873,7 +3929,7 @@ fun AddTransactionDialog(
                                     if (absenceIsFullDay) "غياب يوم كامل" else "غياب جزئي ($descText)"
                                 } else noteInput
                                 if (hrs > 0.0) {
-                                    onSave("ABSENCE", hrs, note, transactionDate)
+                                    onSave("ABSENCE", hrs, note, transactionDate, absenceWithSpending)
                                 }
                             } else {
                                 val amt = amountInput.toDoubleOrNull() ?: if (selectedType == "SPENDING") settings.standardSpendingAmount else 0.0
@@ -3885,7 +3941,7 @@ fun AddTransactionDialog(
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
                                 if (amt > 0.0) {
-                                    onSave(selectedType, amt, note, transactionDate)
+                                    onSave(selectedType, amt, note, transactionDate, true)
                                 }
                             }
                         },
@@ -5816,11 +5872,18 @@ fun EditTransactionDialog(
     var amountInput by remember {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
-                AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
+                if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
+                else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
                 transaction.amount.toInt().toString()
             }
         )
+    }
+    var editAbsenceIsFullDay by remember(transaction.id) {
+        mutableStateOf(transaction.type == "ABSENCE" && (transaction.amount >= 12.0 || transaction.amount <= 0.0))
+    }
+    var editAbsenceWithSpending by remember(transaction.id) {
+        mutableStateOf(transaction.withSpending)
     }
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
     var pieceQtyInput by remember {
@@ -5982,51 +6045,149 @@ fun EditTransactionDialog(
                         fontWeight = FontWeight.Bold
                     )
                 } else {
-                    // Input label
-                    val inputLabel = when (transaction.type) {
-                        "ABSENCE" -> "مدة الغياب بالساعات والدقائق (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):"
-                        "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
-                        else -> "المبلغ ($currency):"
-                    }
-
-                    Text(
-                        text = inputLabel,
-                        color = LocalAppColors.current.textSub,
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Right,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = amountInput,
-                        onValueChange = { amountInput = it },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        placeholder = {
-                            if (transaction.type == "ABSENCE") {
-                                Text("مثال: 1.50 أو 1.25 أو 1.45", color = LocalAppColors.current.textMuted)
+                    if (transaction.type == "ABSENCE") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(Pair(true, "يوم كامل (١٢ ساعة)"), Pair(false, "ساعات محددة")).forEach { (isFull, label) ->
+                                val isSel = editAbsenceIsFullDay == isFull
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .background(
+                                            if (isSel) Color.Gray else LocalAppColors.current.text.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSel) LocalAppColors.current.text else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            editAbsenceIsFullDay = isFull
+                                            if (isFull) amountInput = "12"
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.textSub
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = typeColor,
-                            unfocusedBorderColor = LocalAppColors.current.border,
-                            focusedTextColor = LocalAppColors.current.text,
-                            unfocusedTextColor = LocalAppColors.current.text
-                        )
-                    )
-
-                    if (transaction.type == "ABSENCE" && amountInput.isNotBlank()) {
-                        val calcHrs = AbsenceUtils.parseAbsenceHours(amountInput)
-                        if (calcHrs > 0) {
-                            Text(
-                                text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = EmeraldGreen,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
                         }
+                        if (!editAbsenceIsFullDay) {
+                            Text(
+                                text = "مدة الغياب بالساعات والدقائق (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):",
+                                color = LocalAppColors.current.textSub,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Right,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = amountInput,
+                                onValueChange = { amountInput = it },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                                placeholder = {
+                                    Text("مثال: 1.50 أو 1.25 أو 1.45", color = LocalAppColors.current.textMuted)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = typeColor,
+                                    unfocusedBorderColor = LocalAppColors.current.border,
+                                    focusedTextColor = LocalAppColors.current.text,
+                                    unfocusedTextColor = LocalAppColors.current.text
+                                )
+                            )
+                            if (amountInput.isNotBlank()) {
+                                val calcHrs = AbsenceUtils.parseAbsenceHours(amountInput)
+                                if (calcHrs > 0) {
+                                    Text(
+                                        text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmeraldGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(Pair(true, "مع صرفية"), Pair(false, "بدون صرفية")).forEach { (isWith, label) ->
+                                val isSel = editAbsenceWithSpending == isWith
+                                val activeColor = if (isWith) AmberOrange else EarnedBlue
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .background(
+                                            if (isSel) activeColor else LocalAppColors.current.text.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSel) activeColor else LocalAppColors.current.border,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { editAbsenceWithSpending = isWith },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.textSub
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (editAbsenceWithSpending) {
+                                "يؤثر على المستحقات والرصيد وكشف الحساب."
+                            } else {
+                                "يُحفظ في سجل الغياب فقط ولا يؤثر على الحساب أو الكشف."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (editAbsenceWithSpending) AmberOrange else EarnedBlue,
+                            textAlign = TextAlign.Right,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        // Input label
+                        val inputLabel = when (transaction.type) {
+                            "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                            else -> "المبلغ ($currency):"
+                        }
+
+                        Text(
+                            text = inputLabel,
+                            color = LocalAppColors.current.textSub,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Right,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = amountInput,
+                            onValueChange = { amountInput = it },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = typeColor,
+                                unfocusedBorderColor = LocalAppColors.current.border,
+                                focusedTextColor = LocalAppColors.current.text,
+                                unfocusedTextColor = LocalAppColors.current.text
+                            )
+                        )
                     }
                 }
 
@@ -6073,13 +6234,14 @@ fun EditTransactionDialog(
                             )
                         } else {
                             val parsedVal = if (transaction.type == "ABSENCE") {
-                                AbsenceUtils.parseAbsenceHours(amountInput)
+                                if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
                             } else {
                                 amountInput.toDoubleOrNull() ?: transaction.amount
                             }
                             transaction.copy(
-                                amount = parsedVal,
-                                voiceText = voiceTextInput.ifBlank { null }
+                                amount = if (transaction.type == "ABSENCE" && parsedVal <= 0.0) transaction.amount else parsedVal,
+                                voiceText = voiceTextInput.ifBlank { null },
+                                withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
                             )
                         }
                         onSave(updatedTx)
@@ -9809,6 +9971,7 @@ fun LeaveManagementDialog(
 
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
+    var leaveToPickEndDate by remember { mutableStateOf<LeaveRecord?>(null) }
     var leaveToDeleteId by remember { mutableStateOf<Int?>(null) }
     var activeTab by remember { mutableStateOf(if (canWriteOperations) 0 else 1) } // 0 = Add new leave, 1 = History
 
@@ -10232,22 +10395,49 @@ fun LeaveManagementDialog(
                                                     if (!canWriteOperations) {
                                                         onRequireSubscription()
                                                     } else {
-                                                        onEndOngoingLeave(leave.id, System.currentTimeMillis())
-                                                        Toast.makeText(context, "تم إنهاء الإجازة واعتماد تاريخ اليوم كآخر يوم", Toast.LENGTH_SHORT).show()
+                                                        leaveToPickEndDate = leave
                                                     }
                                                 },
                                                 colors = ButtonDefaults.buttonColors(
                                                     containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
                                                 ),
                                                 shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth(),
-                                                contentPadding = PaddingValues(vertical = 6.dp)
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("pick_leave_end_date_button_${leave.id}"),
+                                                contentPadding = PaddingValues(vertical = 8.dp)
                                             ) {
-                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Default.EventAvailable, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (canWriteOperations) "إنهاء الإجازة والعودة للعمل اليوم ◀️" else "اشترك لتعديل الإجازة 🔒",
+                                                    text = if (canWriteOperations) "تحديد تاريخ انتهاء الإجازة يدوياً" else "اشترك لتعديل الإجازة 🔒",
                                                     color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (!canWriteOperations) {
+                                                        onRequireSubscription()
+                                                    } else {
+                                                        leaveToPickEndDate = leave
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("edit_leave_end_date_button_${leave.id}"),
+                                                contentPadding = PaddingValues(vertical = 8.dp)
+                                            ) {
+                                                Icon(Icons.Default.EventAvailable, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (canWriteOperations) "تعديل تاريخ انتهاء الإجازة" else "اشترك لتعديل الإجازة 🔒",
+                                                    color = if (canWriteOperations) EarnedBlue else CrimsonRed,
                                                     fontWeight = FontWeight.Bold,
                                                     style = MaterialTheme.typography.bodySmall
                                                 )
@@ -10284,6 +10474,12 @@ fun LeaveManagementDialog(
                     set(Calendar.MILLISECOND, 0)
                 }
                 startDateMs = newCal.timeInMillis
+                if (endDateMs < startDateMs) {
+                    endDateMs = Calendar.getInstance().apply {
+                        set(year, month, dayOfMonth, 23, 59, 59)
+                        set(Calendar.MILLISECOND, 999)
+                    }.timeInMillis
+                }
                 showStartDatePicker = false
             },
             cal.get(Calendar.YEAR),
@@ -10297,7 +10493,7 @@ fun LeaveManagementDialog(
 
     // End Date Picker Dialog
     if (showEndDatePicker) {
-        val cal = Calendar.getInstance().apply { timeInMillis = endDateMs }
+        val cal = Calendar.getInstance().apply { timeInMillis = maxOf(endDateMs, startDateMs) }
         android.app.DatePickerDialog(
             context,
             { _, year, month, dayOfMonth ->
@@ -10312,7 +10508,38 @@ fun LeaveManagementDialog(
             cal.get(Calendar.MONTH),
             cal.get(Calendar.DAY_OF_MONTH)
         ).apply {
+            datePicker.minDate = startDateMs
             setOnCancelListener { showEndDatePicker = false }
+            show()
+        }
+    }
+
+    // Manual End Date Picker Dialog for an existing leave in history (ongoing or finished)
+    leaveToPickEndDate?.let { targetLeave ->
+        val startMinMs = com.example.util.SalaryCalculationEngine.startOfDayMs(targetLeave.startDate)
+        val initialMs = maxOf(targetLeave.endDate ?: System.currentTimeMillis(), startMinMs)
+        val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
+        android.app.DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val newCal = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 23, 59, 59)
+                    set(Calendar.MILLISECOND, 999)
+                }
+                onEndOngoingLeave(targetLeave.id, newCal.timeInMillis)
+                Toast.makeText(
+                    context,
+                    "تم اعتماد تاريخ انتهاء الإجازة: ${sdf.format(Date(newCal.timeInMillis))}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                leaveToPickEndDate = null
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).apply {
+            datePicker.minDate = startMinMs
+            setOnCancelListener { leaveToPickEndDate = null }
             show()
         }
     }

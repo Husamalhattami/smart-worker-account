@@ -52,7 +52,8 @@ data class Transaction(
     val clientUuid: String = UUID.randomUUID().toString(),
     val updatedAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING",
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val withSpending: Boolean = true
 )
 
 @Entity(tableName = "currencies")

@@ -212,7 +212,8 @@ data class AdminWorkerTransactionDto(
     val voiceText: String = "",
     val pieceName: String = "",
     val pieceQuantity: Double = 0.0,
-    val pieceUnitPrice: Double = 0.0
+    val pieceUnitPrice: Double = 0.0,
+    val withSpending: Boolean = true
 )
 
 data class AdminWorkerSalaryHistoryDto(
@@ -3054,7 +3055,8 @@ object SupabaseClient : SupabaseTransport {
                                 voiceText = if (t.isNull("voice_text")) "" else t.optString("voice_text", ""),
                                 pieceName = if (t.isNull("piece_name")) "" else t.optString("piece_name", ""),
                                 pieceQuantity = t.optDouble("piece_quantity", 0.0),
-                                pieceUnitPrice = t.optDouble("piece_unit_price", 0.0)
+                                pieceUnitPrice = t.optDouble("piece_unit_price", 0.0),
+                                withSpending = t.optBoolean("with_spending", true)
                             )
                         )
                     }
