@@ -76,6 +76,8 @@ import com.example.data.CurrencyItem
 import com.example.data.SalarySettings
 import com.example.data.Transaction
 import com.example.data.SalaryHistory
+import com.example.data.SpendingHistory
+import com.example.util.SalaryCalculationEngine
 import android.content.ContextWrapper
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -177,6 +179,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val speechInputText by viewModel.speechInputText.collectAsState()
     val updateInfoState by viewModel.updateInfo.collectAsState()
     val salaryHistoriesState by viewModel.salaryHistoriesState.collectAsState()
+    val spendingHistoriesState by viewModel.spendingHistoriesState.collectAsState()
     val leavesState by viewModel.leavesState.collectAsState()
     val pieceTypesState by viewModel.pieceTypesState.collectAsState()
     val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
@@ -259,6 +262,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showUserSettingsDialog by remember { mutableStateOf(false) }
     var showSalaryHistoryDialog by remember { mutableStateOf(false) }
+    var showSpendingHistoryDialog by remember { mutableStateOf(false) }
     var showLeaveManagementDialog by remember { mutableStateOf(false) }
     var activeLeaveToPickEndDate by remember { mutableStateOf<LeaveRecord?>(null) }
     var showPieceTypesDialog by remember { mutableStateOf(false) }
@@ -1008,6 +1012,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             // --- ONE-TAP QUICK PRESET ACTIONS (No Typing, No talking) ---
             QuickActionsSection(
                 settings = settingsState ?: SalarySettings(),
+                spendingHistories = spendingHistoriesState,
                 onSpendingClick = { amount ->
                     if (!canWriteOperations) {
                         viewModel.openSubscriptionPaywall()
@@ -1628,6 +1633,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onOpenSalaryHistory = {
                 showSalaryHistoryDialog = true
             },
+            onOpenSpendingHistory = {
+                showSpendingHistoryDialog = true
+            },
             onOpenPieceTypes = {
                 showPieceTypesDialog = true
             },
@@ -1686,6 +1694,26 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         )
     }
 
+    // --- SPENDING HISTORY DIALOG ---
+    if (showSpendingHistoryDialog) {
+        SpendingHistoryDialog(
+            spendingHistories = spendingHistoriesState,
+            currency = settingsState?.currency ?: "ريال",
+            canWriteOperations = canWriteOperations,
+            onRequireSubscription = {
+                showSpendingHistoryDialog = false
+                viewModel.openSubscriptionPaywall()
+            },
+            onAddHistory = { dailyAmount, effectiveStartDate, note ->
+                viewModel.addSpendingHistory(dailyAmount, effectiveStartDate, note)
+            },
+            onDeleteHistory = { id ->
+                viewModel.deleteSpendingHistory(id)
+            },
+            onDismiss = { showSpendingHistoryDialog = false }
+        )
+    }
+
     // --- APP SETTINGS DIALOG ---
     if (showSettingsDialog) {
         SettingsDialog(
@@ -1716,6 +1744,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         AddTransactionDialog(
             settings = settingsState ?: SalarySettings(),
             pieceTypes = pieceTypesState,
+            spendingHistories = spendingHistoriesState,
             initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
             onSave = { type, amount, note, timestamp, withSpending ->
@@ -1733,6 +1762,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onOpenManagePieces = {
                 showAddTxDialog = false
                 showPieceTypesDialog = true
+            },
+            onOpenSpendingHistory = {
+                showAddTxDialog = false
+                showSpendingHistoryDialog = true
             }
         )
     }
@@ -2820,12 +2853,17 @@ fun VoiceInputSection(
 @Composable
 fun QuickActionsSection(
     settings: SalarySettings,
+    spendingHistories: List<SpendingHistory> = emptyList(),
     onSpendingClick: (Double) -> Unit,
     onAbsenceClick: () -> Unit,
     onPieceWorkClick: () -> Unit = {}
 ) {
     val cur = settings.currency
-    val standardSpending = settings.standardSpendingAmount
+    val standardSpending = SalaryCalculationEngine.resolveSpendingAmountForDay(
+        System.currentTimeMillis(),
+        settings,
+        spendingHistories
+    )
     val isPieceMode = settings.workMode == "PIECE"
 
     Column(
@@ -3241,13 +3279,27 @@ fun ReportActionSection(
 fun AddTransactionDialog(
     settings: SalarySettings,
     pieceTypes: List<PieceType> = emptyList(),
+    spendingHistories: List<SpendingHistory> = emptyList(),
     initialType: String? = null,
     onDismiss: () -> Unit,
     onSave: (type: String, amount: Double, note: String, timestamp: Long, withSpending: Boolean) -> Unit,
     onSavePieceWork: (pieceType: PieceType, quantity: Double, note: String, timestamp: Long) -> Unit = { _, _, _, _ -> },
-    onOpenManagePieces: () -> Unit = {}
+    onOpenManagePieces: () -> Unit = {},
+    onOpenSpendingHistory: (() -> Unit)? = null
 ) {
     val isPieceMode = settings.workMode == "PIECE"
+    val calendar = remember { Calendar.getInstance() }
+    var transactionDate by remember { mutableStateOf(calendar.timeInMillis) }
+    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+
+    val effectiveSpendingForDate = remember(transactionDate, settings, spendingHistories) {
+        SalaryCalculationEngine.resolveSpendingAmountForDay(transactionDate, settings, spendingHistories)
+    }
+    val formatSpendingAmount: (Double) -> String = { v ->
+        val r = com.example.sync.MoneyUtils.roundMoney2(v)
+        if (r % 1.0 == 0.0) r.toLong().toString() else r.toString()
+    }
+
     var selectedType by remember(isPieceMode, initialType) {
         mutableStateOf(
             when {
@@ -3257,9 +3309,10 @@ fun AddTransactionDialog(
             }
         )
     }
+    var userEditedSpendingAmount by remember { mutableStateOf(false) }
     var amountInput by remember(selectedType) {
         mutableStateOf(
-            if (selectedType == "SPENDING") settings.standardSpendingAmount.toInt().toString() else ""
+            if (selectedType == "SPENDING") formatSpendingAmount(effectiveSpendingForDate) else ""
         )
     }
     var noteInput by remember { mutableStateOf("") }
@@ -3270,12 +3323,19 @@ fun AddTransactionDialog(
 
     // Auto-fill note depending on type
     LaunchedEffect(selectedType) {
+        userEditedSpendingAmount = false
         if (selectedType == "SPENDING") {
             noteInput = "صرفة"
+            amountInput = formatSpendingAmount(effectiveSpendingForDate)
         } else if (selectedType == "DEPOSIT") {
             noteInput = "إيداع للحساب"
         } else {
             noteInput = ""
+        }
+    }
+    LaunchedEffect(transactionDate, effectiveSpendingForDate) {
+        if (selectedType == "SPENDING" && !userEditedSpendingAmount) {
+            amountInput = formatSpendingAmount(effectiveSpendingForDate)
         }
     }
 
@@ -3310,9 +3370,6 @@ fun AddTransactionDialog(
     }
 
     // Date picker state for backdating (e.g. adding tasks for past days)
-    val calendar = remember { Calendar.getInstance() }
-    var transactionDate by remember { mutableStateOf(calendar.timeInMillis) }
-    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
 
     val datePickerDialog = remember {
         android.app.DatePickerDialog(
@@ -3604,13 +3661,16 @@ fun AddTransactionDialog(
                     )
                     OutlinedTextField(
                         value = amountInput,
-                        onValueChange = { amountInput = it },
+                        onValueChange = {
+                            amountInput = it
+                            if (selectedType == "SPENDING") userEditedSpendingAmount = true
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
                         placeholder = {
                             Text(
                                 text = when (selectedType) {
-                                    "SPENDING" -> "${settings.standardSpendingAmount.toInt()}"
+                                    "SPENDING" -> formatSpendingAmount(effectiveSpendingForDate)
                                     "DEPOSIT" -> "أدخل المبلغ المودع للحساب..."
                                     else -> "أدخل المبلغ هنا..."
                                 },
@@ -3618,7 +3678,9 @@ fun AddTransactionDialog(
                                 color = LocalAppColors.current.textMuted
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_tx_amount_input"),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = when (selectedType) {
                                 "SPENDING" -> CrimsonRed
@@ -3631,6 +3693,65 @@ fun AddTransactionDialog(
                             unfocusedTextColor = LocalAppColors.current.text
                         )
                     )
+
+                    if (selectedType == "SPENDING") {
+                        Text(
+                            text = "الصرفة المعتمدة لهذا التاريخ: ${formatSpendingAmount(effectiveSpendingForDate)} ${settings.currency}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Right
+                        )
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("صرفة يومية", "غداء", "مواصلات", "إعاشة").forEach { preset ->
+                                val isSel = noteInput == preset
+                                Surface(
+                                    onClick = { noteInput = preset },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSel) CrimsonRed else LocalAppColors.current.bg,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) CrimsonRed else LocalAppColors.current.border
+                                    ),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = preset,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSel) Color.White else LocalAppColors.current.text
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (onOpenSpendingHistory != null) {
+                            OutlinedButton(
+                                onClick = onOpenSpendingHistory,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("add_tx_open_spending_history_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonRed)
+                            ) {
+                                Text(
+                                    text = "📅 تعديل مبلغ الصرفية / سجل التحديثات",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
+                    }
 
                     // Note Field
                     Text(
@@ -4752,6 +4873,7 @@ fun UserSettingsDialog(
     onAddCustomCurrency: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteCurrency: ((CurrencyItem) -> Unit)? = null,
     onOpenSalaryHistory: (() -> Unit)? = null,
+    onOpenSpendingHistory: (() -> Unit)? = null,
     onOpenPieceTypes: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
@@ -4955,13 +5077,16 @@ fun UserSettingsDialog(
                     if (onOpenSalaryHistory != null) {
                         OutlinedButton(
                             onClick = { onOpenSalaryHistory.invoke() },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_salary_history_button"),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, EmeraldGreen),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldGreen)
                         ) {
                             Text(
-                                text = "📅 سجل وتحديثات الراتب (حسب التاريخ والشهور)",
+                                text = "📅 سجل التحديثات للراتب الشهري",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -5183,7 +5308,9 @@ fun UserSettingsDialog(
                     onValueChange = { standardSpendingInput = it },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_standard_spending_input"),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = EmeraldGreen,
                         unfocusedBorderColor = LocalAppColors.current.border,
@@ -5191,6 +5318,30 @@ fun UserSettingsDialog(
                         unfocusedTextColor = LocalAppColors.current.text
                     )
                 )
+                Text(
+                    text = "أي تعديل يطبق على الفترة الجديدة فقط دون تغيير الأشهر السابقة.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.textMuted,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Right
+                )
+                if (onOpenSpendingHistory != null) {
+                    OutlinedButton(
+                        onClick = { onOpenSpendingHistory.invoke() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_spending_history_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.75f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonRed)
+                    ) {
+                        Text(
+                            text = "📅 سجل التحديثات للصرفيات",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
 
                 // Start Work Date Field
                 Text(
@@ -9699,6 +9850,52 @@ fun DeveloperInfoDialog(
     }
 }
 
+private fun startOfDayMillis(timeMs: Long): Long {
+    return Calendar.getInstance().apply {
+        timeInMillis = timeMs
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun formatHistoryMoney(amount: Double, currency: String): String {
+    val rounded = com.example.sync.MoneyUtils.roundMoney2(amount)
+    val numText = if (rounded % 1.0 == 0.0) rounded.toLong().toString() else rounded.toString()
+    return "$numText $currency"
+}
+
+private fun startOfCurrentMonthMs(): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun startOfNextMonthMs(): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1)
+        add(Calendar.MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
+private fun startOfTodayMs(): Long {
+    return Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+}
+
 @Composable
 fun SalaryHistoryDialog(
     salaryHistories: List<SalaryHistory>,
@@ -9712,9 +9909,32 @@ fun SalaryHistoryDialog(
     var monthlySalaryInput by remember { mutableStateOf("") }
     var noteInput by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
-    var selectedDateMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
 
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val todayStartMs = remember { startOfTodayMs() }
+
+    val activeHistories = remember(salaryHistories) {
+        salaryHistories.filter { !it.isDeleted }
+    }
+    val chronological = remember(activeHistories) {
+        activeHistories.sortedWith(
+            compareBy<SalaryHistory>({ it.effectiveStartDate }, { it.updatedAt }, { it.id })
+        )
+    }
+    val previousAmountById = remember(chronological) {
+        buildMap<Int, Double?> {
+            var prev: Double? = null
+            chronological.forEach { entry ->
+                put(entry.id, prev)
+                prev = entry.monthlySalary
+            }
+        }
+    }
+    val currentActiveId = remember(chronological, todayStartMs) {
+        chronological.lastOrNull { it.effectiveStartDate <= todayStartMs }?.id
+    }
+    val displayList = remember(chronological) { chronological.asReversed() }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -9730,10 +9950,10 @@ fun SalaryHistoryDialog(
                     .padding(18.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "📅 سجل تحديثات وفئات الراتب",
+                    text = "📅 سجل التحديثات - الراتب الشهري الأساسي",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = LocalAppColors.current.text,
@@ -9741,7 +9961,7 @@ fun SalaryHistoryDialog(
                 )
 
                 Text(
-                    text = "أضف تحديثات للراتب بحيث يتم حساب الأيام السابقة بالراتب القديم والأيام الجديدة بالراتب الجديد دون تغيير الماضي.",
+                    text = "كل مبلغ يُطبّق على فترته فقط. لن تتغير حسابات الأشهر السابقة عند تعديل الراتب.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LocalAppColors.current.textSub,
                     textAlign = TextAlign.Center
@@ -9757,7 +9977,7 @@ fun SalaryHistoryDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "🔒 وضع القراءة فقط: يمكنك استعراض سجل الرواتب، أما الإضافة والحذف فيتطلبان تفعيل الاشتراك.",
+                            text = "🔒 وضع القراءة فقط: يمكنك استعراض سجل التحديثات، أما الإضافة والحذف فيتطلبان تفعيل الاشتراك.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CrimsonRed,
                             fontWeight = FontWeight.Bold,
@@ -9776,7 +9996,7 @@ fun SalaryHistoryDialog(
                     horizontalAlignment = Alignment.End
                 ) {
                     Text(
-                        text = "إضافة راتب/فئة جديدة:",
+                        text = "إضافة تحديث راتب جديد:",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = EmeraldGreen
@@ -9786,9 +10006,11 @@ fun SalaryHistoryDialog(
                         value = monthlySalaryInput,
                         onValueChange = { monthlySalaryInput = it },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        placeholder = { Text("الراتب الشهري (مثلاً 120000 أو 150000)", color = Color.Gray) },
+                        placeholder = { Text("المبلغ الجديد (مثلاً 120000 أو 150000)", color = Color.Gray) },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_history_amount_input"),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = EmeraldGreen,
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -9797,27 +10019,73 @@ fun SalaryHistoryDialog(
                         )
                     )
 
-                    // Date selector button
-                    Row(
+                    // Quick effective start chips
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { showDatePicker = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, LocalAppColors.current.border)
-                        ) {
-                            Text("📅 بداية التطبيق: ${sdf.format(Date(selectedDateMs))}", color = LocalAppColors.current.text)
+                        val todayOpt = startOfTodayMs()
+                        val monthStartOpt = startOfCurrentMonthMs()
+                        val nextMonthOpt = startOfNextMonthMs()
+                        listOf(
+                            Triple("اليوم", todayOpt, "salary_history_today_chip"),
+                            Triple("بداية الشهر", monthStartOpt, "salary_history_month_start_chip"),
+                            Triple("الشهر القادم", nextMonthOpt, "salary_history_next_month_chip")
+                        ).forEach { (label, dateMs, tag) ->
+                            val isSel = startOfDayMillis(selectedDateMs) == startOfDayMillis(dateMs)
+                            Surface(
+                                onClick = { selectedDateMs = dateMs },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) EmeraldGreen else LocalAppColors.current.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSel) EmeraldGreen else LocalAppColors.current.border
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(tag)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.text
+                                    )
+                                }
+                            }
                         }
+                    }
+
+                    // Manual date selector button
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, LocalAppColors.current.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("salary_history_date_button")
+                    ) {
+                        Text(
+                            text = "📅 تاريخ سريان التغيير: ${sdf.format(Date(selectedDateMs))}",
+                            color = LocalAppColors.current.text
+                        )
                     }
 
                     OutlinedTextField(
                         value = noteInput,
                         onValueChange = { noteInput = it },
-                        placeholder = { Text("ملاحظة (مثلاً: راتب شهر 8)", color = Color.Gray) },
+                        placeholder = { Text("ملاحظة (اختياري، مثلاً: زيادة بداية السنة)", color = Color.Gray) },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("salary_history_note_input"),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = EmeraldGreen,
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -9839,14 +10107,17 @@ fun SalaryHistoryDialog(
                                 noteInput = ""
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("salary_history_save_button"),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
                         ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            text = if (canWriteOperations) "➕ حفظ وتطبيق الراتب" else "اشترك للإضافة 🔒",
+                            text = if (canWriteOperations) "➕ حفظ تحديث الراتب" else "اشترك للإضافة 🔒",
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -9857,7 +10128,7 @@ fun SalaryHistoryDialog(
 
                 // List of existing histories
                 Text(
-                    text = "السجلات المسجلة حالياً (${salaryHistories.size}):",
+                    text = "سجل التحديثات (${displayList.size}):",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = LocalAppColors.current.text,
@@ -9865,10 +10136,9 @@ fun SalaryHistoryDialog(
                     textAlign = TextAlign.Right
                 )
 
-                val sortedHistories = salaryHistories.sortedByDescending { it.effectiveStartDate }
-                if (sortedHistories.isEmpty()) {
+                if (displayList.isEmpty()) {
                     Text(
-                        text = "لا توجد سجلات راتب سابقة.",
+                        text = "لا توجد تحديثات مسجلة للراتب بعد.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalAppColors.current.textSub
                     )
@@ -9877,12 +10147,26 @@ fun SalaryHistoryDialog(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        sortedHistories.forEach { hist ->
+                        displayList.forEach { hist ->
+                            val previousAmount = previousAmountById[hist.id]
+                            val statusLabel = when {
+                                hist.id == currentActiveId -> "الحالي"
+                                hist.effectiveStartDate > todayStartMs -> "مجدول"
+                                else -> "سابق"
+                            }
+                            val statusColor = when (statusLabel) {
+                                "الحالي" -> EmeraldGreen
+                                "مجدول" -> EarnedBlue
+                                else -> LocalAppColors.current.textMuted
+                            }
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, LocalAppColors.current.border)
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (statusLabel == "الحالي") EmeraldGreen.copy(alpha = 0.6f) else LocalAppColors.current.border
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -9891,25 +10175,63 @@ fun SalaryHistoryDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (salaryHistories.size > 1) {
-                                        IconButton(onClick = {
-                                            if (!canWriteOperations) onRequireSubscription() else onDeleteHistory(hist.id)
-                                        }) {
-                                            Text("🗑️")
+                                    if (activeHistories.size > 1) {
+                                        IconButton(
+                                            onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else onDeleteHistory(hist.id)
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "حذف تحديث الراتب",
+                                                tint = CrimsonRed
+                                            )
                                         }
                                     }
-                                    Column(horizontalAlignment = Alignment.End) {
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = statusColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = statusLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (previousAmount != null) {
+                                                    "${formatHistoryMoney(previousAmount, currency)} ← ${formatHistoryMoney(hist.monthlySalary, currency)}"
+                                                } else {
+                                                    "المبلغ الابتدائي: ${formatHistoryMoney(hist.monthlySalary, currency)}"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = LocalAppColors.current.text
+                                            )
+                                        }
                                         Text(
-                                            text = "الراتب: ${hist.monthlySalary.toInt()} $currency (اليومي: ${hist.dailyRate.toInt()} $currency)",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = EmeraldGreen
-                                        )
-                                        Text(
-                                            text = "ابتداءً من: ${sdf.format(Date(hist.effectiveStartDate))}${if (hist.note.isNotBlank()) " - ${hist.note}" else ""}",
+                                            text = "اليومي: ${formatHistoryMoney(hist.dailyRate, currency)} • يسري من: ${sdf.format(Date(hist.effectiveStartDate))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = LocalAppColors.current.textSub
                                         )
+                                        if (hist.note.isNotBlank()) {
+                                            Text(
+                                                text = hist.note,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = LocalAppColors.current.textMuted
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -9921,7 +10243,9 @@ fun SalaryHistoryDialog(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("إغلاق", color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
                 }
@@ -9947,6 +10271,388 @@ fun SalaryHistoryDialog(
             cal.get(Calendar.DAY_OF_MONTH)
         ).apply {
             setOnCancelListener { showDatePicker = false }
+            setOnDismissListener { showDatePicker = false }
+            show()
+        }
+    }
+}
+
+@Composable
+fun SpendingHistoryDialog(
+    spendingHistories: List<SpendingHistory>,
+    currency: String,
+    canWriteOperations: Boolean = true,
+    onRequireSubscription: () -> Unit = {},
+    onAddHistory: (dailyAmount: Double, effectiveStartDate: Long, note: String) -> Unit,
+    onDeleteHistory: (id: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var amountInput by remember { mutableStateOf("") }
+    var noteInput by remember { mutableStateOf("") }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
+
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val todayStartMs = remember { startOfTodayMs() }
+
+    val activeHistories = remember(spendingHistories) {
+        spendingHistories.filter { !it.isDeleted }
+    }
+    val chronological = remember(activeHistories) {
+        activeHistories.sortedWith(
+            compareBy<SpendingHistory>({ it.effectiveStartDate }, { it.updatedAt }, { it.id })
+        )
+    }
+    val previousAmountById = remember(chronological) {
+        buildMap<Int, Double?> {
+            var prev: Double? = null
+            chronological.forEach { entry ->
+                put(entry.id, prev)
+                prev = entry.dailyAmount
+            }
+        }
+    }
+    val currentActiveId = remember(chronological, todayStartMs) {
+        chronological.lastOrNull { it.effectiveStartDate <= todayStartMs }?.id
+    }
+    val displayList = remember(chronological) { chronological.asReversed() }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
+            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+            shape = RoundedCornerShape(24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "📅 سجل التحديثات - الصرفيات",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = "كل مبلغ صرفية يُطبّق على فترته فقط. لن تتغير حسابات الأشهر السابقة عند التعديل.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalAppColors.current.textSub,
+                    textAlign = TextAlign.Center
+                )
+
+                HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                if (!canWriteOperations) {
+                    Surface(
+                        color = CrimsonRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "🔒 وضع القراءة فقط: يمكنك استعراض سجل التحديثات، أما الإضافة والحذف فيتطلبان تفعيل الاشتراك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                // Input section for new spending amount
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(LocalAppColors.current.bg, RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = "إضافة تحديث صرفية جديد:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = CrimsonRed
+                    )
+
+                    OutlinedTextField(
+                        value = amountInput,
+                        onValueChange = { amountInput = it },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        placeholder = { Text("مبلغ الصرفية الجديدة (مثلاً 10000 أو 15000)", color = Color.Gray) },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("spending_history_amount_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CrimsonRed,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
+                        )
+                    )
+
+                    // Quick effective start chips
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val todayOpt = startOfTodayMs()
+                        val monthStartOpt = startOfCurrentMonthMs()
+                        val nextMonthOpt = startOfNextMonthMs()
+                        listOf(
+                            Triple("اليوم", todayOpt, "spending_history_today_chip"),
+                            Triple("بداية الشهر", monthStartOpt, "spending_history_month_start_chip"),
+                            Triple("الشهر القادم", nextMonthOpt, "spending_history_next_month_chip")
+                        ).forEach { (label, dateMs, tag) ->
+                            val isSel = startOfDayMillis(selectedDateMs) == startOfDayMillis(dateMs)
+                            Surface(
+                                onClick = { selectedDateMs = dateMs },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) CrimsonRed else LocalAppColors.current.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSel) CrimsonRed else LocalAppColors.current.border
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag(tag)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.text
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Manual date selector button
+                    OutlinedButton(
+                        onClick = { showDatePicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, LocalAppColors.current.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("spending_history_date_button")
+                    ) {
+                        Text(
+                            text = "📅 تاريخ سريان التغيير: ${sdf.format(Date(selectedDateMs))}",
+                            color = LocalAppColors.current.text
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { noteInput = it },
+                        placeholder = { Text("ملاحظة (اختياري، مثلاً: تعديل صرفية بداية الشهر)", color = Color.Gray) },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("spending_history_note_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CrimsonRed,
+                            unfocusedBorderColor = LocalAppColors.current.border,
+                            focusedTextColor = LocalAppColors.current.text,
+                            unfocusedTextColor = LocalAppColors.current.text
+                        )
+                    )
+
+                    Button(
+                        onClick = {
+                            if (!canWriteOperations) {
+                                onRequireSubscription()
+                                return@Button
+                            }
+                            val amt = amountInput.toDoubleOrNull()
+                            if (amt != null && amt >= 0) {
+                                onAddHistory(amt, selectedDateMs, noteInput)
+                                amountInput = ""
+                                noteInput = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("spending_history_save_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (canWriteOperations) CrimsonRed else CrimsonRed.copy(alpha = 0.7f)
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (canWriteOperations) "➕ حفظ تحديث الصرفية" else "اشترك للإضافة 🔒",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+
+                // List of existing spending histories
+                Text(
+                    text = "سجل التحديثات (${displayList.size}):",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Right
+                )
+
+                if (displayList.isEmpty()) {
+                    Text(
+                        text = "لا توجد تحديثات مسجلة للصرفيات بعد.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.textSub
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        displayList.forEach { hist ->
+                            val previousAmount = previousAmountById[hist.id]
+                            val statusLabel = when {
+                                hist.id == currentActiveId -> "الحالي"
+                                hist.effectiveStartDate > todayStartMs -> "مجدول"
+                                else -> "سابق"
+                            }
+                            val statusColor = when (statusLabel) {
+                                "الحالي" -> EmeraldGreen
+                                "مجدول" -> EarnedBlue
+                                else -> LocalAppColors.current.textMuted
+                            }
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (statusLabel == "الحالي") CrimsonRed.copy(alpha = 0.6f) else LocalAppColors.current.border
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (activeHistories.size > 1) {
+                                        IconButton(
+                                            onClick = {
+                                                if (!canWriteOperations) onRequireSubscription() else onDeleteHistory(hist.id)
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = "حذف تحديث الصرفية",
+                                                tint = CrimsonRed
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = statusColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = statusLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (previousAmount != null) {
+                                                    "${formatHistoryMoney(previousAmount, currency)} ← ${formatHistoryMoney(hist.dailyAmount, currency)}"
+                                                } else {
+                                                    "المبلغ الابتدائي: ${formatHistoryMoney(hist.dailyAmount, currency)}"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = LocalAppColors.current.text
+                                            )
+                                        }
+                                        Text(
+                                            text = "تاريخ سريان التغيير: ${sdf.format(Date(hist.effectiveStartDate))}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textSub
+                                        )
+                                        if (hist.note.isNotBlank()) {
+                                            Text(
+                                                text = hist.note,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = LocalAppColors.current.textMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("إغلاق", color = LocalAppColors.current.text, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        val cal = Calendar.getInstance().apply { timeInMillis = selectedDateMs }
+        val context = LocalContext.current
+        android.app.DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val newCal = Calendar.getInstance().apply {
+                    set(year, month, dayOfMonth, 0, 0, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                selectedDateMs = newCal.timeInMillis
+                showDatePicker = false
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH)
+        ).apply {
+            setOnCancelListener { showDatePicker = false }
+            setOnDismissListener { showDatePicker = false }
             show()
         }
     }

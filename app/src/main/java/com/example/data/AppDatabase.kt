@@ -14,10 +14,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         Transaction::class,
         CurrencyItem::class,
         SalaryHistory::class,
+        SpendingHistory::class,
         LeaveRecord::class,
         PieceType::class
     ],
-    version = 17,
+    version = 18,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -25,6 +26,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun transactionDao(): TransactionDao
     abstract fun currencyDao(): CurrencyDao
     abstract fun salaryHistoryDao(): SalaryHistoryDao
+    abstract fun spendingHistoryDao(): SpendingHistoryDao
     abstract fun leaveDao(): LeaveDao
     abstract fun pieceTypeDao(): PieceTypeDao
 
@@ -106,6 +108,20 @@ abstract class AppDatabase : RoomDatabase() {
                     "SELECT MIN(rowid) FROM `$table` GROUP BY clientUuid" +
                     ")"
             )
+        }
+
+        val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.d(TAG_ROOM_DB, "Running MIGRATION_17_18")
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `spending_histories` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `dailyAmount` REAL NOT NULL, `effectiveStartDate` INTEGER NOT NULL, `note` TEXT NOT NULL, `clientUuid` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `syncState` TEXT NOT NULL, `isDeleted` INTEGER NOT NULL)"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_spending_histories_clientUuid` ON `spending_histories` (`clientUuid`)"
+                )
+            }
         }
 
         val MIGRATION_16_17 = object : Migration(16, 17) {
@@ -313,7 +329,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_13_14,
             MIGRATION_14_15,
             MIGRATION_15_16,
-            MIGRATION_16_17
+            MIGRATION_16_17,
+            MIGRATION_17_18
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()

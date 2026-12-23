@@ -45,7 +45,8 @@ data class CloudRecoverySummary(
     val pieceTypesCount: Int,
     val currenciesCount: Int,
     val recoveredWorkers: List<String>,
-    val activeWorker: String?
+    val activeWorker: String?,
+    val spendingHistoriesCount: Int = 0
 )
 
 sealed interface CloudRecoveryOutcome {
@@ -422,6 +423,16 @@ object SyncManager {
                         localKey = normalizedKey,
                         payload = salaryHistoryPayload(normalizedKey, h),
                         eventId = UUID.nameUUIDFromBytes("backfill_sh:${h.clientUuid}".toByteArray()).toString()
+                    )
+                }
+                workerDb.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect().forEach { sp ->
+                    enqueueInternal(
+                        dao = dao,
+                        entityType = "SPENDING_HISTORY",
+                        operation = if (sp.isDeleted) "DELETE" else "UPSERT",
+                        localKey = normalizedKey,
+                        payload = spendingHistoryPayload(normalizedKey, sp),
+                        eventId = UUID.nameUUIDFromBytes("backfill_sph:${sp.clientUuid}".toByteArray()).toString()
                     )
                 }
                 workerDb.leaveDao().getAllLeavesIncludingDeletedDirect().forEach { l ->
@@ -3259,6 +3270,7 @@ object SyncManager {
         val cloudHasAnyRecords = cloud.workers.isNotEmpty() ||
             cloud.transactions.isNotEmpty() ||
             cloud.salaryHistories.isNotEmpty() ||
+            cloud.spendingHistories.isNotEmpty() ||
             cloud.leaves.isNotEmpty() ||
             cloud.pieceTypes.isNotEmpty() ||
             cloud.currencies.isNotEmpty()
@@ -3305,6 +3317,7 @@ object SyncManager {
 
         var txCount = 0
         var shCount = 0
+        var sphCount = 0
         var lvCount = 0
         var ptCount = 0
         var curCount = 0
@@ -3650,6 +3663,44 @@ object SyncManager {
                     if (!serverDeleted) shCount++
                 }
             }
+
+            // LWW merge + tombstone propagation + natural-key zero-duplication for spending histories
+            cloud.spendingHistories.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val sphDao = db.spendingHistoryDao()
+                val existingList = sphDao.getAllSpendingHistoriesIncludingDeletedDirect()
+                val byUuid = existingList.associateByTo(linkedMapOf()) { it.clientUuid }
+                val byNatural = existingList.associateByTo(linkedMapOf()) { com.example.backup.CompressedJsonBackupCodec.spendingHistoryNaturalKey(it) }
+                list.forEach { sp ->
+                    val cuuid = sp.optString("client_uuid").trim()
+                    if (cuuid.isBlank()) return@forEach
+                    val serverUpdatedMs = resolveServerUpdatedMs(sp, sp.optLong("effective_start_date", System.currentTimeMillis()))
+                    val serverDeleted = sp.optBoolean("is_deleted", false)
+                    val candidate = SpendingHistory(
+                        id = 0,
+                        dailyAmount = sp.optDouble("daily_amount", 0.0),
+                        effectiveStartDate = sp.optLong("effective_start_date", 0L),
+                        note = sp.optString("note", ""),
+                        clientUuid = cuuid,
+                        updatedAt = serverUpdatedMs,
+                        syncState = "SYNCED",
+                        isDeleted = serverDeleted
+                    )
+                    val natKey = com.example.backup.CompressedJsonBackupCodec.spendingHistoryNaturalKey(candidate)
+                    val existing = byUuid[cuuid] ?: byNatural[natKey]
+                    if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
+                        val toSave = candidate.copy(
+                            id = existing?.id ?: 0,
+                            clientUuid = existing?.clientUuid ?: cuuid
+                        )
+                        val rowId = sphDao.insertSpendingHistory(toSave).toInt()
+                        val saved = toSave.copy(id = existing?.id ?: rowId)
+                        byUuid[saved.clientUuid] = saved
+                        byNatural[natKey] = saved
+                    }
+                    if (!serverDeleted) sphCount++
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG_ROOM_DB, "Room write failed during cloud recovery: ${e.message}", e)
             return@withSystemWriteAccess CloudRecoveryOutcome.Error(
@@ -3676,10 +3727,10 @@ object SyncManager {
             editor.commit()
         }
 
-        val opsCount = txCount + shCount + lvCount + ptCount
+        val opsCount = txCount + shCount + sphCount + lvCount + ptCount
         Log.d(
             TAG_CLOUD_RECOVERY,
-            "recoverCloudWorkersIntoLocalRoom completed: workers=${recoveredKeys.size}, active=$activeResolved, tx=$txCount, sh=$shCount, leaves=$lvCount, pieces=$ptCount, currencies=$curCount"
+            "recoverCloudWorkersIntoLocalRoom completed: workers=${recoveredKeys.size}, active=$activeResolved, tx=$txCount, sh=$shCount, sph=$sphCount, leaves=$lvCount, pieces=$ptCount, currencies=$curCount"
         )
         CloudRecoveryOutcome.Success(
             CloudRecoverySummary(
@@ -3691,7 +3742,8 @@ object SyncManager {
                 pieceTypesCount = ptCount,
                 currenciesCount = curCount,
                 recoveredWorkers = recoveredKeys.toList(),
-                activeWorker = activeResolved
+                activeWorker = activeResolved,
+                spendingHistoriesCount = sphCount
             )
         )
     }
@@ -4422,6 +4474,10 @@ object SyncManager {
         enqueue(context, "SALARY_HISTORY", user, operation, salaryHistoryPayload(user, value, isDeleted = operation == "DELETE"))
     }
 
+    suspend fun enqueueSpendingHistory(context: Context, user: String?, value: SpendingHistory, operation: String = "UPSERT") {
+        enqueue(context, "SPENDING_HISTORY", user, operation, spendingHistoryPayload(user, value, isDeleted = operation == "DELETE"))
+    }
+
     suspend fun enqueueCurrency(context: Context, user: String?, value: CurrencyItem, operation: String = "UPSERT") {
         enqueue(context, "CURRENCY", user, operation, currencyPayload(user, value, isDeleted = operation == "DELETE"))
     }
@@ -4632,6 +4688,19 @@ object SyncManager {
             .put("note", h.note)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", h.updatedAt.coerceAtLeast(wallClockProvider()))
+            .toString()
+    }
+
+    private fun spendingHistoryPayload(user: String?, s: SpendingHistory, isDeleted: Boolean = s.isDeleted): String {
+        val key = user?.trim().orEmpty().ifBlank { "default" }
+        return JSONObject()
+            .put("client_uuid", s.clientUuid)
+            .put("local_worker_key", key)
+            .put("daily_amount", s.dailyAmount)
+            .put("effective_start_date", s.effectiveStartDate)
+            .put("note", s.note)
+            .put("is_deleted", isDeleted)
+            .put("updated_at_ms", s.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
     }
 

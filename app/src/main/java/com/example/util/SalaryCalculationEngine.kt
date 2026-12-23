@@ -3,6 +3,7 @@ package com.example.util
 import com.example.data.LeaveRecord
 import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
+import com.example.data.SpendingHistory
 import com.example.data.Transaction
 import com.example.sync.MoneyUtils
 import com.example.viewmodel.PieceProductionSummary
@@ -71,8 +72,49 @@ object SalaryCalculationEngine {
     ): Double {
         val activeHist = salaryHistories.asSequence()
             .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
-            .maxByOrNull { it.effectiveStartDate }
+            .maxWithOrNull(
+                compareBy<SalaryHistory>(
+                    { startOfDayMs(it.effectiveStartDate) },
+                    { it.updatedAt },
+                    { it.id }
+                )
+            )
         return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
+    }
+
+    fun resolveMonthlySalaryForDay(
+        dayMidnightMs: Long,
+        settings: SalarySettings,
+        salaryHistories: List<SalaryHistory>
+    ): Double {
+        val activeHist = salaryHistories.asSequence()
+            .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
+            .maxWithOrNull(
+                compareBy<SalaryHistory>(
+                    { startOfDayMs(it.effectiveStartDate) },
+                    { it.updatedAt },
+                    { it.id }
+                )
+            )
+        return activeHist?.monthlySalary ?: settings.monthlySalary
+    }
+
+    fun resolveSpendingAmountForDay(
+        dayMidnightMs: Long,
+        settings: SalarySettings,
+        spendingHistories: List<SpendingHistory>
+    ): Double {
+        val targetDay = startOfDayMs(dayMidnightMs)
+        val activeHist = spendingHistories.asSequence()
+            .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= targetDay }
+            .maxWithOrNull(
+                compareBy<SpendingHistory>(
+                    { startOfDayMs(it.effectiveStartDate) },
+                    { it.updatedAt },
+                    { it.id }
+                )
+            )
+        return activeHist?.dailyAmount ?: settings.standardSpendingAmount
     }
 
     fun resolveDailyRateAtTimestamp(

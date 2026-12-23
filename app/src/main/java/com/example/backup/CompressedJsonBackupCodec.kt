@@ -8,6 +8,7 @@ import com.example.data.PieceType
 import com.example.data.SalaryHistory
 import com.example.data.SalaryRepository
 import com.example.data.SalarySettings
+import com.example.data.SpendingHistory
 import com.example.data.Transaction
 import com.example.sync.MoneyUtils
 import com.example.util.SalaryCalculationEngine
@@ -32,11 +33,13 @@ data class GzipJsonWorkerPayload(
     val salaryHistories: List<SalaryHistory>,
     val leaves: List<LeaveRecord>,
     val pieceTypes: List<PieceType>,
-    val currencies: List<CurrencyItem>
+    val currencies: List<CurrencyItem>,
+    val spendingHistories: List<SpendingHistory> = emptyList()
 ) {
     val activeOperationsCount: Int
         get() = transactions.count { !it.isDeleted } +
             salaryHistories.count { !it.isDeleted } +
+            spendingHistories.count { !it.isDeleted } +
             leaves.count { !it.isDeleted } +
             pieceTypes.count { !it.isDeleted }
 }
@@ -180,6 +183,20 @@ object CompressedJsonBackupCodec {
                     )
                 }
 
+                val sphArr = JSONArray()
+                w.spendingHistories.forEach { sp ->
+                    sphArr.put(
+                        JSONObject().apply {
+                            put("clientUuid", sp.clientUuid)
+                            put("dailyAmount", sp.dailyAmount)
+                            put("effectiveStartDate", sp.effectiveStartDate)
+                            put("note", sp.note)
+                            put("updatedAt", sp.updatedAt)
+                            put("isDeleted", sp.isDeleted)
+                        }
+                    )
+                }
+
                 val lvArr = JSONArray()
                 w.leaves.forEach { lv ->
                     lvArr.put(
@@ -219,6 +236,7 @@ object CompressedJsonBackupCodec {
                         put("currencies", curArr)
                         put("transactions", txArr)
                         put("salaryHistories", shArr)
+                        put("spendingHistories", sphArr)
                         put("leaves", lvArr)
                         put("pieceTypes", ptArr)
                     }
@@ -367,6 +385,26 @@ object CompressedJsonBackupCodec {
                 }
             }
 
+            val spendingHistories = mutableListOf<SpendingHistory>()
+            wObj.optJSONArray("spendingHistories")?.let { sphArr ->
+                for (j in 0 until sphArr.length()) {
+                    val sp = sphArr.optJSONObject(j) ?: continue
+                    val uuid = sp.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() }
+                    spendingHistories.add(
+                        SpendingHistory(
+                            id = 0,
+                            dailyAmount = sp.optDouble("dailyAmount", 0.0),
+                            effectiveStartDate = sp.optLong("effectiveStartDate", settings.startWorkDate),
+                            note = sp.optString("note", ""),
+                            clientUuid = uuid,
+                            updatedAt = sp.optLong("updatedAt", settings.updatedAt),
+                            syncState = "PENDING",
+                            isDeleted = sp.optBoolean("isDeleted", false)
+                        )
+                    )
+                }
+            }
+
             val leaves = mutableListOf<LeaveRecord>()
             wObj.optJSONArray("leaves")?.let { lvArr ->
                 for (j in 0 until lvArr.length()) {
@@ -421,7 +459,8 @@ object CompressedJsonBackupCodec {
                     salaryHistories = salaryHistories,
                     leaves = leaves,
                     pieceTypes = pieceTypes,
-                    currencies = currencies
+                    currencies = currencies,
+                    spendingHistories = spendingHistories
                 )
             )
         }
@@ -461,6 +500,11 @@ object CompressedJsonBackupCodec {
         return "$day|${MoneyUtils.roundMoney2(sh.monthlySalary)}"
     }
 
+    fun spendingHistoryNaturalKey(sp: SpendingHistory): String {
+        val day = SalaryCalculationEngine.startOfDayMs(sp.effectiveStartDate)
+        return "$day|${MoneyUtils.roundMoney2(sp.dailyAmount)}"
+    }
+
     fun leaveNaturalKey(lv: LeaveRecord): String {
         val start = SalaryCalculationEngine.startOfDayMs(lv.startDate)
         val end = lv.endDate?.let { SalaryCalculationEngine.startOfDayMs(it) } ?: -1L
@@ -493,7 +537,8 @@ object CompressedJsonBackupCodec {
         incomingHistories: List<SalaryHistory>,
         incomingLeaves: List<LeaveRecord>,
         incomingPieceTypes: List<PieceType>,
-        syncStateForRestored: String = "PENDING"
+        syncStateForRestored: String = "PENDING",
+        incomingSpendingHistories: List<SpendingHistory> = emptyList()
     ): Int {
         // 1) Settings LWW (always overwrite blank placeholder row from uninitialized default DB)
         val existingSettings = roomDb.salaryDao().getSalarySettingsDirect()
@@ -616,6 +661,46 @@ object CompressedJsonBackupCodec {
             }
         }
 
+        // 4b) Deduplicate & merge SpendingHistories
+        val sphDao = roomDb.spendingHistoryDao()
+        val existingSphList = sphDao.getAllSpendingHistoriesIncludingDeletedDirect()
+        val sphByUuid = linkedMapOf<String, SpendingHistory>()
+        val sphByNatural = linkedMapOf<String, SpendingHistory>()
+        existingSphList.forEach { row ->
+            val nat = spendingHistoryNaturalKey(row)
+            val prevNat = sphByNatural[nat]
+            if (prevNat != null && prevNat.id != row.id) {
+                val keepNew = shouldReplaceExisting(prevNat.updatedAt, prevNat.isDeleted, row.updatedAt, row.isDeleted)
+                if (keepNew) {
+                    sphDao.deleteSpendingHistoryById(prevNat.id)
+                    sphByUuid.remove(prevNat.clientUuid)
+                    sphByUuid[row.clientUuid] = row
+                    sphByNatural[nat] = row
+                } else {
+                    sphDao.deleteSpendingHistoryById(row.id)
+                }
+            } else {
+                sphByUuid[row.clientUuid] = row
+                sphByNatural[nat] = row
+            }
+        }
+        incomingSpendingHistories.forEach { inc ->
+            val incNorm = inc.copy(syncState = syncStateForRestored)
+            val nat = spendingHistoryNaturalKey(incNorm)
+            val match = sphByUuid[incNorm.clientUuid] ?: sphByNatural[nat]
+            if (match == null) {
+                val newId = sphDao.insertSpendingHistory(incNorm.copy(id = 0)).toInt()
+                val inserted = incNorm.copy(id = newId)
+                sphByUuid[inserted.clientUuid] = inserted
+                sphByNatural[nat] = inserted
+            } else if (shouldReplaceExisting(match.updatedAt, match.isDeleted, incNorm.updatedAt, incNorm.isDeleted)) {
+                val merged = incNorm.copy(id = match.id, clientUuid = match.clientUuid)
+                sphDao.insertSpendingHistory(merged)
+                sphByUuid[merged.clientUuid] = merged
+                sphByNatural[nat] = merged
+            }
+        }
+
         // 5) Deduplicate & merge Leaves
         val lvDao = roomDb.leaveDao()
         val existingLvList = lvDao.getAllLeavesIncludingDeletedDirect()
@@ -698,8 +783,9 @@ object CompressedJsonBackupCodec {
 
         val txCount = txDao.getAllTransactionsDirect().count { !it.isDeleted }
         val shCount = shDao.getAllSalaryHistoriesDirect().count { !it.isDeleted }
+        val sphCount = sphDao.getAllSpendingHistoriesDirect().count { !it.isDeleted }
         val lvCount = lvDao.getAllLeavesDirect().count { !it.isDeleted }
         val ptCount = ptDao.getAllPieceTypesDirect().count { !it.isDeleted }
-        return txCount + shCount + lvCount + ptCount
+        return txCount + shCount + sphCount + lvCount + ptCount
     }
 }

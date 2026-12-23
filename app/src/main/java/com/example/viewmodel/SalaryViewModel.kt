@@ -272,7 +272,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.currencyDao(),
             userDb.salaryHistoryDao(),
             userDb.leaveDao(),
-            userDb.pieceTypeDao()
+            userDb.pieceTypeDao(),
+            userDb.spendingHistoryDao()
         )
     }
 
@@ -308,6 +309,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     val salaryHistoriesState: StateFlow<List<SalaryHistory>> = currentRepoFlow
         .flatMapLatest { it.salaryHistories }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val spendingHistoriesState: StateFlow<List<SpendingHistory>> = currentRepoFlow
+        .flatMapLatest { it.spendingHistories }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val leavesState: StateFlow<List<LeaveRecord>> = currentRepoFlow
@@ -3433,6 +3438,40 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            // Preserve baseline SpendingHistory and log new rate when standardSpending changes
+            if (kotlin.math.abs(standardSpending - current.standardSpendingAmount) > 0.01 && standardSpending > 0.0) {
+                val spendingHistoriesList = repository.getAllSpendingHistoriesDirect()
+                val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
+                val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
+                if (current.standardSpendingAmount > 0.0 &&
+                    spendingHistoriesList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
+                ) {
+                    val prevSpendHist = SpendingHistory(
+                        dailyAmount = MoneyUtils.roundMoney2(current.standardSpendingAmount),
+                        effectiveStartDate = startMidnight,
+                        note = "الصرفية قبل التعديل"
+                    )
+                    repository.insertSpendingHistory(prevSpendHist)
+                    SyncManager.enqueueSpendingHistory(getApplication(), targetWorkerForSync, prevSpendHist)
+                }
+                val existingSameDaySpend = spendingHistoriesList.firstOrNull {
+                    !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == todayMidnight
+                }
+                if (existingSameDaySpend == null || kotlin.math.abs(existingSameDaySpend.dailyAmount - standardSpending) > 0.01) {
+                    val newSpendHist = SpendingHistory(
+                        id = existingSameDaySpend?.id ?: 0,
+                        dailyAmount = MoneyUtils.roundMoney2(standardSpending),
+                        effectiveStartDate = todayMidnight,
+                        note = "تحديث إعدادات الصرفية",
+                        clientUuid = existingSameDaySpend?.clientUuid ?: UUID.randomUUID().toString(),
+                        updatedAt = System.currentTimeMillis(),
+                        syncState = "PENDING"
+                    )
+                    repository.insertSpendingHistory(newSpendHist)
+                    SyncManager.enqueueSpendingHistory(getApplication(), targetWorkerForSync, newSpendHist)
+                }
+            }
+
             // Ensure initial OPENING_BALANCE transaction is recorded if non-zero and no prior settlement/opening exists
             val existingTx = repository.getAllTransactionsDirect()
             val hasOpeningOrSettlement = existingTx.any { !it.isDeleted && (it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT") }
@@ -3826,6 +3865,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingTxs = repository.getAllTransactionsDirect()
             val existingPieces = repository.getAllPieceTypesDirect()
             val existingHistories = repository.getAllSalaryHistoriesDirect()
+            val existingSpendingHistories = repository.getAllSpendingHistoriesDirect()
             val existingLeaves = repository.getAllLeavesDirect()
 
             existingTxs.forEach { tx ->
@@ -3837,6 +3877,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             existingHistories.forEach { sh ->
                 SyncManager.enqueueSalaryHistory(getApplication(), user, sh, "DELETE")
             }
+            existingSpendingHistories.forEach { sp ->
+                SyncManager.enqueueSpendingHistory(getApplication(), user, sp, "DELETE")
+            }
             existingLeaves.forEach { lv ->
                 SyncManager.enqueueLeave(getApplication(), user, lv, "DELETE")
             }
@@ -3845,6 +3888,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             repository.deleteAllTransactions()
             repository.deleteAllPieceTypes()
             repository.deleteAllSalaryHistories()
+            repository.deleteAllSpendingHistories()
             repository.deleteAllLeaves()
 
             val resetSettings = SalarySettings(
@@ -3962,6 +4006,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val allTxIncludingDeleted = uDb.transactionDao().getAllTransactionsIncludingDeletedDirect()
                 val txList = allTxIncludingDeleted.filter { !it.isDeleted }
                 val leaves = uDb.leaveDao().getAllLeavesDirect()
+                val spendingHistories = uDb.spendingHistoryDao().getAllSpendingHistoriesDirect()
                 val deletedDatesSet = getDeletedSpendingDates(workerName)
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
                 
@@ -4025,14 +4070,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     val dateStr = dateFormat.format(calStart.time)
                     val inLeave = LeaveUtils.isDayInLeave(dayMidnight, leaves)
                     if (!inLeave && !existingSpendingDays.contains(dayMidnight) && !deletedDatesSet.contains(dateStr)) {
-                        listToInsert.add(
-                            Transaction(
-                                type = "SPENDING",
-                                amount = settings.standardSpendingAmount,
-                                timestamp = dayMidnight + 12 * 60 * 60 * 1000, // ظهراً
-                                voiceText = "صرفة يومية تلقائية 🤖"
-                            )
+                        val daySpendingAmount = SalaryCalculationEngine.resolveSpendingAmountForDay(
+                            dayMidnightMs = dayMidnight,
+                            settings = settings,
+                            spendingHistories = spendingHistories
                         )
+                        if (daySpendingAmount > 0.0) {
+                            listToInsert.add(
+                                Transaction(
+                                    type = "SPENDING",
+                                    amount = MoneyUtils.roundMoney2(daySpendingAmount),
+                                    timestamp = dayMidnight + 12 * 60 * 60 * 1000, // ظهراً
+                                    voiceText = "صرفة يومية تلقائية 🤖"
+                                )
+                            )
+                        }
                     }
                     calStart.add(Calendar.DAY_OF_YEAR, 1)
                     daysAdded++
@@ -4247,6 +4299,33 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             pieceArray.put(pObj)
         }
 
+        val salaryHistoriesArray = JSONArray()
+        for (sh in repository.getAllSalaryHistoriesDirect()) {
+            salaryHistoriesArray.put(
+                JSONObject().apply {
+                    put("clientUuid", sh.clientUuid)
+                    put("monthlySalary", sh.monthlySalary)
+                    put("dailyRate", sh.dailyRate)
+                    put("effectiveStartDate", sh.effectiveStartDate)
+                    put("note", sh.note)
+                    put("updatedAt", sh.updatedAt)
+                }
+            )
+        }
+
+        val spendingHistoriesArray = JSONArray()
+        for (sp in repository.getAllSpendingHistoriesDirect()) {
+            spendingHistoriesArray.put(
+                JSONObject().apply {
+                    put("clientUuid", sp.clientUuid)
+                    put("dailyAmount", sp.dailyAmount)
+                    put("effectiveStartDate", sp.effectiveStartDate)
+                    put("note", sp.note)
+                    put("updatedAt", sp.updatedAt)
+                }
+            )
+        }
+
         val root = JSONObject().apply {
             put("version", 2)
             put("appName", "SmartWorkerAccount")
@@ -4254,6 +4333,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             put("settings", settingsObj)
             put("transactions", txArray)
             put("pieceTypes", pieceArray)
+            put("salaryHistories", salaryHistoriesArray)
+            put("spendingHistories", spendingHistoriesArray)
         }
 
         root.toString(2)
@@ -4363,6 +4444,51 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
+
+                if (root.has("salaryHistories")) {
+                    val shArr = root.getJSONArray("salaryHistories")
+                    targetRepo.deleteAllSalaryHistories()
+                    for (i in 0 until shArr.length()) {
+                        val obj = shArr.getJSONObject(i)
+                        val monthly = obj.optDouble("monthlySalary", 0.0)
+                        if (monthly > 0.0) {
+                            targetRepo.insertSalaryHistory(
+                                SalaryHistory(
+                                    id = 0,
+                                    monthlySalary = monthly,
+                                    dailyRate = obj.optDouble("dailyRate", monthly / 30.0),
+                                    effectiveStartDate = obj.optLong("effectiveStartDate", restoredSettings.startWorkDate),
+                                    note = obj.optString("note", ""),
+                                    clientUuid = obj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                                    syncState = "PENDING"
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (root.has("spendingHistories")) {
+                    val sphArr = root.getJSONArray("spendingHistories")
+                    targetRepo.deleteAllSpendingHistories()
+                    for (i in 0 until sphArr.length()) {
+                        val obj = sphArr.getJSONObject(i)
+                        val amount = obj.optDouble("dailyAmount", 0.0)
+                        if (amount > 0.0) {
+                            targetRepo.insertSpendingHistory(
+                                SpendingHistory(
+                                    id = 0,
+                                    dailyAmount = amount,
+                                    effectiveStartDate = obj.optLong("effectiveStartDate", restoredSettings.startWorkDate),
+                                    note = obj.optString("note", ""),
+                                    clientUuid = obj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() },
+                                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                                    syncState = "PENDING"
+                                )
+                            )
+                        }
+                    }
+                }
             }
 
             val restoredMsg = when (
@@ -4436,30 +4562,54 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val dailyRate = if (monthlySalary > 0) MoneyUtils.roundMoney2(monthlySalary / 30.0) else 0.0
-            val calMidnight = Calendar.getInstance().apply {
-                timeInMillis = effectiveStartDate
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
+            if (monthlySalary <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
+                return@launch
             }
+            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+            val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
+            val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+            val existingList = repository.getAllSalaryHistoriesDirect()
+
+            // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
+            if (currentSettings.monthlySalary > 0.0 &&
+                effectiveMidnight > startMidnight &&
+                existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
+            ) {
+                val baseline = SalaryHistory(
+                    monthlySalary = MoneyUtils.roundMoney2(currentSettings.monthlySalary),
+                    dailyRate = MoneyUtils.roundMoney2(currentSettings.monthlySalary / 30.0),
+                    effectiveStartDate = startMidnight,
+                    note = "الراتب الأساسي السابق"
+                )
+                repository.insertSalaryHistory(baseline)
+                SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, baseline)
+            }
+
+            val existingSameDay = existingList.firstOrNull {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
+            }
+            val roundedSalary = MoneyUtils.roundMoney2(monthlySalary)
             val history = SalaryHistory(
-                monthlySalary = MoneyUtils.roundMoney2(monthlySalary),
-                dailyRate = dailyRate,
-                effectiveStartDate = calMidnight.timeInMillis,
-                note = note.trim()
+                id = existingSameDay?.id ?: 0,
+                monthlySalary = roundedSalary,
+                dailyRate = MoneyUtils.roundMoney2(roundedSalary / 30.0),
+                effectiveStartDate = effectiveMidnight,
+                note = note.trim(),
+                clientUuid = existingSameDay?.clientUuid ?: UUID.randomUUID().toString(),
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
             )
             repository.insertSalaryHistory(history)
             SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, history)
-            
-            // Also update current salary settings if this is the newest rate
-            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+
+            // Sync settings.monthlySalary to the rate effective TODAY (do not prematurely apply future-dated changes)
             val histories = repository.getAllSalaryHistoriesDirect()
-            val latestHistory = histories.maxByOrNull { it.effectiveStartDate }
-            if (latestHistory != null && latestHistory.effectiveStartDate >= SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
+            val effectiveTodaySalary = SalaryCalculationEngine.resolveMonthlySalaryForDay(todayMidnight, currentSettings, histories)
+            if (effectiveTodaySalary > 0.0 && kotlin.math.abs(effectiveTodaySalary - currentSettings.monthlySalary) > 0.01) {
                 val updatedSettings = currentSettings.copy(
-                    monthlySalary = latestHistory.monthlySalary,
+                    monthlySalary = MoneyUtils.roundMoney2(effectiveTodaySalary),
                     updatedAt = System.currentTimeMillis(),
                     syncState = "PENDING"
                 )
@@ -4467,7 +4617,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
             }
             repairSettlementBalancesIfNeeded(repository)
-            _userNotice.tryEmit("✅ تم حفظ سجل الراتب للفترة المحددة")
+            _userNotice.tryEmit("✅ تم حفظ تحديث الراتب للفترة المحددة دون التأثير على الفترات السابقة")
         }
     }
 
@@ -4480,12 +4630,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
                 val currentSettings = repository.getSalarySettingsDirect()
                 val remainingHistories = repository.getAllSalaryHistoriesDirect()
-                val latestRemaining = remainingHistories.maxByOrNull { it.effectiveStartDate }
+                val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+                val effectiveTodaySalary = currentSettings?.let {
+                    SalaryCalculationEngine.resolveMonthlySalaryForDay(todayMidnight, it, remainingHistories)
+                }
                 if (currentSettings != null && currentSettings.workMode != "PIECE" &&
-                    latestRemaining != null && kotlin.math.abs(latestRemaining.monthlySalary - currentSettings.monthlySalary) > 0.01
+                    effectiveTodaySalary != null && effectiveTodaySalary > 0.0 &&
+                    kotlin.math.abs(effectiveTodaySalary - currentSettings.monthlySalary) > 0.01
                 ) {
                     val updatedSettings = currentSettings.copy(
-                        monthlySalary = latestRemaining.monthlySalary,
+                        monthlySalary = MoneyUtils.roundMoney2(effectiveTodaySalary),
                         updatedAt = System.currentTimeMillis(),
                         syncState = "PENDING"
                     )
@@ -4495,6 +4649,94 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
             repairSettlementBalancesIfNeeded(repository)
             _userNotice.tryEmit("🗑️ تم حذف سجل الراتب")
+        }
+    }
+
+    fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
+        viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
+            if (dailyAmount <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
+                return@launch
+            }
+            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+            val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
+            val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+            val existingList = repository.getAllSpendingHistoriesDirect()
+
+            // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
+            if (currentSettings.standardSpendingAmount > 0.0 &&
+                effectiveMidnight > startMidnight &&
+                existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
+            ) {
+                val baseline = SpendingHistory(
+                    dailyAmount = MoneyUtils.roundMoney2(currentSettings.standardSpendingAmount),
+                    effectiveStartDate = startMidnight,
+                    note = "الصرفية الأساسية السابقة"
+                )
+                repository.insertSpendingHistory(baseline)
+                SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, baseline)
+            }
+
+            val existingSameDay = existingList.firstOrNull {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
+            }
+            val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
+            val history = SpendingHistory(
+                id = existingSameDay?.id ?: 0,
+                dailyAmount = roundedAmount,
+                effectiveStartDate = effectiveMidnight,
+                note = note.trim(),
+                clientUuid = existingSameDay?.clientUuid ?: UUID.randomUUID().toString(),
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
+            )
+            repository.insertSpendingHistory(history)
+            SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, history)
+
+            // Sync settings.standardSpendingAmount ONLY to the rate effective TODAY (keep future changes scheduled)
+            val histories = repository.getAllSpendingHistoriesDirect()
+            val effectiveTodayAmount = SalaryCalculationEngine.resolveSpendingAmountForDay(todayMidnight, currentSettings, histories)
+            if (effectiveTodayAmount > 0.0 && kotlin.math.abs(effectiveTodayAmount - currentSettings.standardSpendingAmount) > 0.01) {
+                val updatedSettings = currentSettings.copy(
+                    standardSpendingAmount = MoneyUtils.roundMoney2(effectiveTodayAmount),
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                )
+                repository.insertOrUpdateSalarySettings(updatedSettings)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
+            }
+            _userNotice.tryEmit("✅ تم حفظ تحديث الصرفية للفترة المحددة دون التأثير على الفترات السابقة")
+        }
+    }
+
+    fun deleteSpendingHistory(id: Int) {
+        viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
+            val existing = repository.getSpendingHistoryByIdDirect(id)
+            repository.deleteSpendingHistoryById(id)
+            if (existing != null) {
+                SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, existing, "DELETE")
+                val currentSettings = repository.getSalarySettingsDirect()
+                val remaining = repository.getAllSpendingHistoriesDirect()
+                val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+                val effectiveTodayAmount = currentSettings?.let {
+                    SalaryCalculationEngine.resolveSpendingAmountForDay(todayMidnight, it, remaining)
+                }
+                if (currentSettings != null && effectiveTodayAmount != null && effectiveTodayAmount > 0.0 &&
+                    kotlin.math.abs(effectiveTodayAmount - currentSettings.standardSpendingAmount) > 0.01
+                ) {
+                    val updatedSettings = currentSettings.copy(
+                        standardSpendingAmount = MoneyUtils.roundMoney2(effectiveTodayAmount),
+                        updatedAt = System.currentTimeMillis(),
+                        syncState = "PENDING"
+                    )
+                    repository.insertOrUpdateSalarySettings(updatedSettings)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
+                }
+            }
+            _userNotice.tryEmit("🗑️ تم حذف سجل الصرفية")
         }
     }
 

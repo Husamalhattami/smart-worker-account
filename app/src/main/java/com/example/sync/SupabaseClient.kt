@@ -395,6 +395,7 @@ data class RecoveredCloudData(
     val workers: List<JSONObject> = emptyList(),
     val transactions: List<JSONObject> = emptyList(),
     val salaryHistories: List<JSONObject> = emptyList(),
+    val spendingHistories: List<JSONObject> = emptyList(),
     val leaves: List<JSONObject> = emptyList(),
     val pieceTypes: List<JSONObject> = emptyList(),
     val currencies: List<JSONObject> = emptyList()
@@ -2473,12 +2474,13 @@ object SupabaseClient : SupabaseTransport {
                 val workers = jsonList("workers")
                 val txs = jsonList("transactions")
                 val salaries = jsonList("salary_histories")
+                val spendingHistories = jsonList("spending_histories")
                 val leaves = jsonList("leaves")
                 val pieces = jsonList("piece_types")
                 val currencies = jsonList("currencies")
                 Log.d(
                     TAG_CLOUD_RECOVERY,
-                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, rpcErr=$rpcErr"
+                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, rpcErr=$rpcErr"
                 )
                 TransportCallResult.Success(
                     RecoveredCloudData(
@@ -2487,6 +2489,7 @@ object SupabaseClient : SupabaseTransport {
                         workers = workers,
                         transactions = txs,
                         salaryHistories = salaries,
+                        spendingHistories = spendingHistories,
                         leaves = leaves,
                         pieceTypes = pieces,
                         currencies = currencies

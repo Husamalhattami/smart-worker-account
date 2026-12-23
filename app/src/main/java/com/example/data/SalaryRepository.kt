@@ -22,7 +22,8 @@ class SalaryRepository(
     private val currencyDao: CurrencyDao,
     private val salaryHistoryDao: SalaryHistoryDao,
     private val leaveDao: LeaveDao,
-    private val pieceTypeDao: PieceTypeDao
+    private val pieceTypeDao: PieceTypeDao,
+    private val spendingHistoryDao: SpendingHistoryDao? = null
 ) {
     private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
         object Key : CoroutineContext.Key<SystemWriteElement>
@@ -105,6 +106,13 @@ class SalaryRepository(
             Log.e("SalaryRepository", "Error reading salary histories", e)
             emit(emptyList())
         }
+
+    val spendingHistories: Flow<List<SpendingHistory>> =
+        (spendingHistoryDao?.getAllSpendingHistories() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
+            .catch { e ->
+                Log.e("SalaryRepository", "Error reading spending histories", e)
+                emit(emptyList())
+            }
 
     val allLeaves: Flow<List<LeaveRecord>> = leaveDao.getAllLeaves()
         .catch { e ->
@@ -201,6 +209,27 @@ class SalaryRepository(
     suspend fun deleteAllSalaryHistories() {
         checkWriteAllowed()
         salaryHistoryDao.deleteAllSalaryHistories()
+    }
+
+    suspend fun getAllSpendingHistoriesDirect(): List<SpendingHistory> =
+        spendingHistoryDao?.getAllSpendingHistoriesDirect() ?: emptyList()
+
+    suspend fun insertSpendingHistory(history: SpendingHistory) {
+        checkWriteAllowed()
+        spendingHistoryDao?.insertSpendingHistory(history)
+    }
+
+    suspend fun getSpendingHistoryByIdDirect(id: Int): SpendingHistory? =
+        spendingHistoryDao?.getSpendingHistoryByIdDirect(id)
+
+    suspend fun deleteSpendingHistoryById(id: Int) {
+        checkWriteAllowed()
+        spendingHistoryDao?.softDeleteSpendingHistoryById(id)
+    }
+
+    suspend fun deleteAllSpendingHistories() {
+        checkWriteAllowed()
+        spendingHistoryDao?.deleteAllSpendingHistories()
     }
 
     suspend fun seedInitialSalaryHistoryIfEmpty() {

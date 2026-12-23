@@ -82,6 +82,21 @@ data class SalaryHistory(
 )
 
 @Entity(
+    tableName = "spending_histories",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
+data class SpendingHistory(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val dailyAmount: Double,
+    val effectiveStartDate: Long,
+    val note: String = "",
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
+)
+
+@Entity(
     tableName = "leave_records",
     indices = [Index(value = ["clientUuid"], unique = true)]
 )

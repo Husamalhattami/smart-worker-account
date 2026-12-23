@@ -17,6 +17,7 @@ import com.example.data.PieceType
 import com.example.data.SalaryHistory
 import com.example.data.SalaryRepository
 import com.example.data.SalarySettings
+import com.example.data.SpendingHistory
 import com.example.data.Transaction
 import com.example.util.AppErrorFormatter
 import kotlinx.coroutines.sync.Mutex
@@ -508,6 +509,7 @@ object BackupManager {
                 val currencies = db.currencyDao().getAllCurrenciesDirect()
                 val transactions = db.transactionDao().getAllTransactionsIncludingDeletedDirect()
                 val salaryHistories = db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect()
+                val spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect()
                 val leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect()
                 val pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect()
                 val deletedDates = prefs.getStringSet("deleted_spending_dates_${rawKey ?: "default"}", emptySet())
@@ -526,7 +528,8 @@ object BackupManager {
                     salaryHistories = salaryHistories,
                     leaves = leaves,
                     pieceTypes = pieceTypes,
-                    currencies = currencies
+                    currencies = currencies,
+                    spendingHistories = spendingHistories
                 )
                 totalOperations += wp.activeOperationsCount
                 workerPayloads.add(wp)
@@ -1267,7 +1270,8 @@ object BackupManager {
         val salaryHistories: List<SalaryHistory>,
         val leaves: List<LeaveRecord>,
         val pieceTypes: List<PieceType>,
-        val currencies: List<CurrencyItem>
+        val currencies: List<CurrencyItem>,
+        val spendingHistories: List<SpendingHistory> = emptyList()
     )
 
     private suspend fun captureLiveWorkerSnapshot(
@@ -1284,7 +1288,8 @@ object BackupManager {
                 salaryHistories = db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect(),
                 leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect(),
                 pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect(),
-                currencies = db.currencyDao().getAllCurrenciesDirect()
+                currencies = db.currencyDao().getAllCurrenciesDirect(),
+                spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect()
             )
         } catch (t: Throwable) {
             Log.w(TAG_BACKUP_RESTORE, "captureLiveWorkerSnapshot skipped for '$workerName': ${t.message}")
@@ -1330,6 +1335,18 @@ object BackupManager {
             }
             if (shouldKeepLive) {
                 shDao.insertSalaryHistory(liveSh.copy(id = restoredSh?.id ?: 0))
+            }
+        }
+
+        val sphDao = roomDb.spendingHistoryDao()
+        live.spendingHistories.forEach { liveSph ->
+            val restoredSph = sphDao.getSpendingHistoryByClientUuid(liveSph.clientUuid)
+            val shouldKeepLive = when {
+                restoredSph != null -> liveSph.updatedAt > restoredSph.updatedAt || (liveSph.isDeleted && liveSph.updatedAt >= restoredSph.updatedAt)
+                else -> liveSph.isDeleted || backupCreatedAtMs <= 0L || liveSph.updatedAt > backupCreatedAtMs
+            }
+            if (shouldKeepLive) {
+                sphDao.insertSpendingHistory(liveSph.copy(id = restoredSph?.id ?: 0))
             }
         }
 
@@ -1808,7 +1825,8 @@ object BackupManager {
                                     incomingHistories = w.salaryHistories,
                                     incomingLeaves = w.leaves,
                                     incomingPieceTypes = w.pieceTypes,
-                                    syncStateForRestored = "PENDING"
+                                    syncStateForRestored = "PENDING",
+                                    incomingSpendingHistories = w.spendingHistories
                                 )
                                 if (mergeWithExisting) {
                                     mergeLiveSnapshotIntoRestoredDb(
@@ -2069,7 +2087,8 @@ object BackupManager {
         val transactions: List<Transaction>,
         val salaryHistories: List<SalaryHistory>,
         val leaves: List<LeaveRecord>,
-        val pieceTypes: List<PieceType>
+        val pieceTypes: List<PieceType>,
+        val spendingHistories: List<SpendingHistory> = emptyList()
     )
 
     private fun readLegacyWorkerDataFromSqliteCopy(copyFile: File): LegacyWorkerData {
@@ -2077,6 +2096,7 @@ object BackupManager {
         val currencies = mutableListOf<CurrencyItem>()
         val transactions = mutableListOf<Transaction>()
         val salaryHistories = mutableListOf<SalaryHistory>()
+        val spendingHistories = mutableListOf<SpendingHistory>()
         val leaves = mutableListOf<LeaveRecord>()
         val pieceTypes = mutableListOf<PieceType>()
         var detectedName: String? = null
@@ -2249,6 +2269,29 @@ object BackupManager {
                 }
             }
 
+            val sphCols = tableCols("spending_histories")
+            if (sphCols.isNotEmpty()) {
+                val where = if (sphCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
+                sqlite.rawQuery("SELECT * FROM `spending_histories`$where", null).use { c ->
+                    while (c.moveToNext()) {
+                        val draft = SpendingHistory(
+                            id = 0,
+                            dailyAmount = c.dblOr("dailyAmount", 0.0),
+                            effectiveStartDate = c.longOr("effectiveStartDate", now),
+                            note = c.strOrNull("note").orEmpty(),
+                            clientUuid = c.strOrNull("clientUuid")?.trim().orEmpty(),
+                            updatedAt = c.longOr("updatedAt", now),
+                            syncState = "PENDING",
+                            isDeleted = false
+                        )
+                        val resolvedUuid = draft.clientUuid.ifBlank {
+                            deterministicLegacyUuid("sph", CompressedJsonBackupCodec.spendingHistoryNaturalKey(draft))
+                        }
+                        spendingHistories.add(draft.copy(clientUuid = resolvedUuid))
+                    }
+                }
+            }
+
             val lvCols = tableCols("leave_records")
             if (lvCols.isNotEmpty()) {
                 val where = if (lvCols.contains("isDeleted")) " WHERE IFNULL(isDeleted, 0) = 0" else ""
@@ -2311,7 +2354,8 @@ object BackupManager {
             transactions = transactions,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            pieceTypes = pieceTypes
+            pieceTypes = pieceTypes,
+            spendingHistories = spendingHistories
         )
     }
 
@@ -2426,6 +2470,28 @@ object BackupManager {
             }
         }
 
+        val spendingHistories = mutableListOf<SpendingHistory>()
+        root.optJSONArray("spendingHistories")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sp = arr.optJSONObject(i) ?: continue
+                if (sp.optBoolean("isDeleted", false)) continue
+                val draft = SpendingHistory(
+                    id = 0,
+                    dailyAmount = sp.optDouble("dailyAmount", 0.0),
+                    effectiveStartDate = sp.optLong("effectiveStartDate", settings.startWorkDate),
+                    note = sp.optString("note", ""),
+                    clientUuid = sp.optString("clientUuid", "").trim(),
+                    updatedAt = sp.optLong("updatedAt", now),
+                    syncState = "PENDING",
+                    isDeleted = false
+                )
+                val resolvedUuid = draft.clientUuid.ifBlank {
+                    deterministicLegacyUuid("sph", CompressedJsonBackupCodec.spendingHistoryNaturalKey(draft))
+                }
+                spendingHistories.add(draft.copy(clientUuid = resolvedUuid))
+            }
+        }
+
         val leaves = mutableListOf<LeaveRecord>()
         root.optJSONArray("leaves")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -2481,7 +2547,8 @@ object BackupManager {
             transactions = transactions,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            pieceTypes = pieceTypes
+            pieceTypes = pieceTypes,
+            spendingHistories = spendingHistories
         )
     }
 
@@ -2707,6 +2774,30 @@ object BackupManager {
                     }
                 }
 
+                val sphDao = roomDb.spendingHistoryDao()
+                val existingSphAll = sphDao.getAllSpendingHistoriesIncludingDeletedDirect()
+                val existingSphUuids = existingSphAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
+                val existingSphNaturalKeys = existingSphAll.map { CompressedJsonBackupCodec.spendingHistoryNaturalKey(it) }.toMutableSet()
+                val sphsToEnqueue = mutableListOf<SpendingHistory>()
+                legacyData.spendingHistories.forEach { sp ->
+                    val uuidKey = sp.clientUuid.trim().lowercase(Locale.US)
+                    val natKey = CompressedJsonBackupCodec.spendingHistoryNaturalKey(sp)
+                    if (existingSphUuids.contains(uuidKey) || existingSphNaturalKeys.contains(natKey)) {
+                        skippedDuplicates++
+                    } else {
+                        val toInsert = sp.copy(
+                            id = 0,
+                            syncState = "PENDING",
+                            isDeleted = false,
+                            updatedAt = if (sp.updatedAt > 0L) sp.updatedAt else System.currentTimeMillis()
+                        )
+                        val insertedId = sphDao.insertSpendingHistory(toInsert).toInt()
+                        existingSphUuids.add(uuidKey)
+                        existingSphNaturalKeys.add(natKey)
+                        sphsToEnqueue.add(toInsert.copy(id = insertedId))
+                    }
+                }
+
                 val lvDao = roomDb.leaveDao()
                 val existingLvAll = lvDao.getAllLeavesIncludingDeletedDirect()
                 val existingLvUuids = existingLvAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
@@ -2780,6 +2871,9 @@ object BackupManager {
                     }
                     shsToEnqueue.forEach {
                         com.example.sync.SyncManager.enqueueSalaryHistory(context, resolvedTargetWorker, it, "UPSERT")
+                    }
+                    sphsToEnqueue.forEach {
+                        com.example.sync.SyncManager.enqueueSpendingHistory(context, resolvedTargetWorker, it, "UPSERT")
                     }
                     lvsToEnqueue.forEach {
                         com.example.sync.SyncManager.enqueueLeave(context, resolvedTargetWorker, it, "UPSERT")

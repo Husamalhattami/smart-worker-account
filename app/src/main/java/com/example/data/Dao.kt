@@ -106,6 +106,36 @@ interface SalaryHistoryDao {
 }
 
 @Dao
+interface SpendingHistoryDao {
+    @Query("SELECT * FROM spending_histories WHERE isDeleted = 0 ORDER BY effectiveStartDate ASC")
+    fun getAllSpendingHistories(): Flow<List<SpendingHistory>>
+
+    @Query("SELECT * FROM spending_histories WHERE isDeleted = 0 ORDER BY effectiveStartDate ASC")
+    suspend fun getAllSpendingHistoriesDirect(): List<SpendingHistory>
+
+    @Query("SELECT * FROM spending_histories ORDER BY effectiveStartDate ASC")
+    suspend fun getAllSpendingHistoriesIncludingDeletedDirect(): List<SpendingHistory>
+
+    @Query("SELECT * FROM spending_histories WHERE id = :id LIMIT 1")
+    suspend fun getSpendingHistoryByIdDirect(id: Int): SpendingHistory?
+
+    @Query("SELECT * FROM spending_histories WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getSpendingHistoryByClientUuid(clientUuid: String): SpendingHistory?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSpendingHistory(history: SpendingHistory): Long
+
+    @Query("UPDATE spending_histories SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
+    suspend fun softDeleteSpendingHistoryById(id: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM spending_histories WHERE id = :id")
+    suspend fun deleteSpendingHistoryById(id: Int)
+
+    @Query("DELETE FROM spending_histories")
+    suspend fun deleteAllSpendingHistories()
+}
+
+@Dao
 interface LeaveDao {
     @Query("SELECT * FROM leave_records WHERE isDeleted = 0 ORDER BY startDate DESC")
     fun getAllLeaves(): Flow<List<LeaveRecord>>
