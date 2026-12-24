@@ -100,6 +100,28 @@ class PhoneOtpAuthAndCarrierTest {
     }
 
     @Test
+    fun otpVerificationRejectsCodesThatAreNotExactlySixDigitsBeforeNetworkCall() = runBlocking {
+        var verifyCalls = 0
+        val transport = object : FakeSupabaseTransport() {
+            override fun isConfigured(): Boolean = true
+            override suspend fun verifyPhoneOtp(
+                context: Context,
+                phoneE164: String,
+                otpCode: String
+            ): TransportCallResult<SupabaseSession> {
+                verifyCalls++
+                return TransportCallResult.HttpError(400, "should-not-be-called", false)
+            }
+        }
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true })
+
+        val result = SyncManager.verifyPhoneSignupOtp(context, "+967778383570", "12345")
+
+        assertTrue("Five-digit OTP must be rejected", result is SyncManager.PhoneOtpVerifyResult.Error)
+        assertEquals("Invalid OTP must not reach Supabase", 0, verifyCalls)
+    }
+
+    @Test
     fun countryRestrictionAndYemenCarriersDetectedCorrectly() {
         // 1. Only Yemen (+967) is enabled
         val yemen = PhoneCountryAndCarrierHelper.SUPPORTED_COUNTRIES.first { it.isoCode == "YE" }
