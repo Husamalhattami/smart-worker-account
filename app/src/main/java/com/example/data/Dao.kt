@@ -35,6 +35,10 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: Transaction): Long
 
+    // Atomic idempotent insert for financial closure markers. Returns -1 when the UUID already exists.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTransactionIfAbsent(transaction: Transaction): Long
+
     @Query("UPDATE transactions SET isDeleted = 1, updatedAt = :updatedAt, syncState = 'PENDING' WHERE id = :id")
     suspend fun softDeleteTransactionById(id: Int, updatedAt: Long = System.currentTimeMillis())
 

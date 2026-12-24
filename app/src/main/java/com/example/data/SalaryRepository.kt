@@ -274,6 +274,18 @@ class SalaryRepository(
         transactionDao.insertTransaction(transaction)
     }
 
+    /**
+     * Inserts a financial closure marker exactly once across retries and concurrent taps.
+     * Returns false when another request already created the same client UUID.
+     */
+    suspend fun insertTransactionIfAbsent(transaction: Transaction): Boolean {
+        checkWriteAllowed()
+        return transactionDao.insertTransactionIfAbsent(transaction) != -1L
+    }
+
+    suspend fun getTransactionByClientUuid(clientUuid: String): Transaction? =
+        transactionDao.getTransactionByClientUuid(clientUuid)
+
     suspend fun deleteTransaction(transaction: Transaction) {
         checkWriteAllowed()
         transactionDao.softDeleteTransactionById(transaction.id)

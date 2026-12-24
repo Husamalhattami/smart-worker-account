@@ -1464,7 +1464,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- SETTLE AND CLOSE PERIOD CONFIRMATION DIALOG ---
     if (showSettleConfirmDialog) {
         val cur = settingsState?.currency ?: "ريال يمني"
-        var cutOffDateMs by remember { mutableStateOf(System.currentTimeMillis()) }
+        var cutOffDateMs by remember {
+            mutableStateOf(Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis)
+        }
         var showCutoffDatePicker by remember { mutableStateOf(false) }
 
         val sdfCutoff = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
@@ -1472,6 +1480,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
         if (showCutoffDatePicker) {
             val cal = Calendar.getInstance().apply { timeInMillis = cutOffDateMs }
+            val maxSelectableCutoff = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
             android.app.DatePickerDialog(
                 context,
                 { _, yr, mo, dy ->
@@ -1486,7 +1501,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 cal.get(Calendar.YEAR),
                 cal.get(Calendar.MONTH),
                 cal.get(Calendar.DAY_OF_MONTH)
-            ).show()
+            ).apply {
+                datePicker.maxDate = maxSelectableCutoff
+            }.show()
         }
 
         AlertDialog(
@@ -1551,7 +1568,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "1. يتم تدوير المبلغ الصافي المستحق حتى تاريخ ($cutoffFormatted) ليكون رصيداً افتتاحياً جديداً للفترة التالية.",
+                                text = "1. يتم تدوير المبلغ الصافي المعتمد حتى تاريخ ($cutoffFormatted) ليكون رصيداً افتتاحياً جديداً للفترة التالية. لا يشمل اليوم الحالي المعلّق.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.text
                             )
