@@ -649,7 +649,7 @@ object SalaryCalculationEngine {
     fun isValidManualTransaction(type: String, amount: Double): Boolean {
         if (!amount.isFinite()) return false
         return when (type) {
-            "SPENDING", "DRAW", "DEPOSIT" -> amount > 0.0
+            "SPENDING", "DRAW", "DEPOSIT" -> amount > 0.0 && MoneyUtils.roundMoney2(amount) > 0.0
             "ABSENCE" -> amount in 0.0..12.0
             else -> false
         }
