@@ -1612,6 +1612,7 @@ object SyncManager {
             firstInstall = dao.getFirstInstallEvent()
         )
         var syncWarning: String? = null
+        var referralProfileResolved = bootRes is TransportCallResult.Success
         var finalAcc = when (bootRes) {
             is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, finalSession)
             is TransportCallResult.HttpError -> {
@@ -1626,6 +1627,7 @@ object SyncManager {
                     actionLabel = "تم التحقق وإنشاء الحساب"
                 )) {
                     is ProfileBootstrapRecoveryResult.Recovered -> {
+                        referralProfileResolved = true
                         syncWarning = rec.warning
                         applyServerStatus(context, dao, updatedLocal, rec.status, finalSession)
                     }
@@ -1639,6 +1641,7 @@ object SyncManager {
             TransportCallResult.NotConfigured -> updatedLocal
         }
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, finalSession)
+        if (referralProfileResolved) setPendingReferralCode(context, null)
 
         val recovery = performUnifiedCloudRestore(context, finalSession, allowEmptyFoundSuccess = true)
         val recoveredSummary = (recovery as? CloudRecoveryOutcome.Success)?.summary
@@ -1764,6 +1767,7 @@ object SyncManager {
                 }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
+                if (referralProfileResolved) setPendingReferralCode(context, null)
                 syncNow(context)
                 AuthActionResult.Success(finalAcc, cloudSyncWarning = syncWarning)
             }
@@ -2368,6 +2372,7 @@ object SyncManager {
         }
 
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+        setPendingReferralCode(context, null)
         Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
         return when (val recovery = performUnifiedCloudRestore(context, session, allowEmptyFoundSuccess = true)) {
@@ -2800,6 +2805,7 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        setPendingReferralCode(context, null)
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
