@@ -652,7 +652,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue(yml.contains("tr -d '[:space:]'"))
         assertTrue(
             "Direct APK publication must be guarded by a fixed keystore in $workflowFile",
-            Regex("""if:\\s*steps\\.keystore\\.outputs\\.mode\\s*==\\s*['"]fixed['"]""")
+            Regex("""if:\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
                 .containsMatchIn(yml)
         )
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
