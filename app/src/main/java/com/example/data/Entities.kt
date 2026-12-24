@@ -130,3 +130,30 @@ data class PieceType(
     val syncState: String = "PENDING",
     val isDeleted: Boolean = false
 )
+
+
+/**
+ * Immutable approval snapshot for one worker-local calendar day.
+ * A unique reportDate prevents a day from being approved or posted twice.
+ */
+@Entity(
+    tableName = "daily_report_approvals",
+    indices = [
+        Index(value = ["reportDate"], unique = true),
+        Index(value = ["approvalUuid"], unique = true)
+    ]
+)
+data class DailyReportApproval(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val reportDate: Long,
+    val approvedAt: Long,
+    val approvalUuid: String = UUID.randomUUID().toString(),
+    val reportSnapshotJson: String,
+    val grossEarned: Double,
+    val deductions: Double,
+    val netEarned: Double,
+    val currency: String,
+    val workMode: String,
+    val createdByUserId: String? = null,
+    val syncState: String = "PENDING"
+)
