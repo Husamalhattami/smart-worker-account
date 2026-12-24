@@ -2770,6 +2770,34 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             }
         }
 
+        if (metrics.totalBonuses > 0 || metrics.totalManualDeductions > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (metrics.totalBonuses > 0) {
+                    StatCard(
+                        title = "المكافآت",
+                        value = "+${com.example.sync.MoneyUtils.formatNumber2(metrics.totalBonuses)}",
+                        unit = currency,
+                        color = EmeraldGreen,
+                        icon = Icons.Default.Star,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (metrics.totalManualDeductions > 0) {
+                    StatCard(
+                        title = "الخصومات المباشرة",
+                        value = "-${com.example.sync.MoneyUtils.formatNumber2(metrics.totalManualDeductions)}",
+                        unit = currency,
+                        color = CrimsonRed,
+                        icon = Icons.Default.RemoveCircle,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         if (metrics.workMode == "PIECE" && metrics.pieceTypeSummaries.isNotEmpty()) {
             Card(
                 modifier = Modifier
