@@ -28,7 +28,9 @@ select
   to_regprocedure('public.fetch_account_status(uuid,text)') is not null
     as fetch_account_status_rpc_exists,
   to_regprocedure('public.link_current_auth_phone_identity()') is not null
-    as verified_phone_link_rpc_exists;
+    as verified_phone_link_rpc_exists,
+  to_regprocedure('public.current_auth_phone_link_status()') is not null
+    as current_phone_link_status_rpc_exists;
 
 -- 4) Check execution grants. Anonymous execution must remain disabled.
 select
@@ -39,7 +41,11 @@ select
   has_function_privilege('anon', 'public.link_current_auth_phone_identity()', 'EXECUTE')
     as anon_can_link_phone_identity,
   has_function_privilege('authenticated', 'public.link_current_auth_phone_identity()', 'EXECUTE')
-    as authenticated_can_link_phone_identity;
+    as authenticated_can_link_phone_identity,
+  has_function_privilege('anon', 'public.current_auth_phone_link_status()', 'EXECUTE')
+    as anon_can_check_phone_link_status,
+  has_function_privilege('authenticated', 'public.current_auth_phone_link_status()', 'EXECUTE')
+    as authenticated_can_check_phone_link_status;
 
 -- 5) Display the actual profile ownership policies and verified-contact trigger.
 select
