@@ -94,7 +94,7 @@ object SalaryCalculationEngine {
         return when (type) {
             "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
                 amount > 0.0 && MoneyUtils.roundMoney2(amount) > 0.0
-            "ABSENCE" -> amount in 0.0..12.0
+            "ABSENCE" -> amount == 0.0 || (amount in 0.0..12.0 && MoneyUtils.roundMoney2(amount) > 0.0)
             else -> false
         }
     }
@@ -105,9 +105,10 @@ object SalaryCalculationEngine {
         return when (transaction.type) {
             "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
                 transaction.amount > 0.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0
-            "ABSENCE" -> transaction.amount in 0.0..12.0
+            "ABSENCE" -> transaction.amount == 0.0 ||
+                (transaction.amount in 0.0..12.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0)
             // Preserve legacy piece-work rows whose stored amount predates unit-price snapshots.
-            "PIECE_WORK" -> transaction.amount.isFinite() && transaction.amount > 0.0
+            "PIECE_WORK" -> transaction.amount.isFinite() && MoneyUtils.roundMoney2(transaction.amount) > 0.0
             else -> false
         }
     }
@@ -144,14 +145,14 @@ object SalaryCalculationEngine {
     fun isValidFinancialTransaction(tx: Transaction): Boolean {
         if (tx.isDeleted) return false
         if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return tx.amount.isFinite()
-        if (tx.type == "ABSENCE") return tx.amount.isFinite() && tx.amount >= 0.0 && tx.amount <= 12.0
+        if (tx.type == "ABSENCE") return tx.amount.isFinite() && (tx.amount == 0.0 || (tx.amount in 0.0..12.0 && MoneyUtils.roundMoney2(tx.amount) > 0.0))
         if (tx.type == "PIECE_WORK") {
             if (hasValidPieceWorkSnapshot(tx)) return resolvePieceWorkAmount(tx) > 0.0
             // Legacy local rows may contain a stored amount without a complete unit-price snapshot.
-            return tx.amount.isFinite() && tx.amount > 0.0
+            return tx.amount.isFinite() && MoneyUtils.roundMoney2(tx.amount) > 0.0
         }
         return tx.type in setOf("SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION") &&
-            tx.amount.isFinite() && tx.amount > 0.0
+            tx.amount.isFinite() && MoneyUtils.roundMoney2(tx.amount) > 0.0
     }
 
     /** Use quantity × unit price as the authoritative value for structured piece-work rows. */
