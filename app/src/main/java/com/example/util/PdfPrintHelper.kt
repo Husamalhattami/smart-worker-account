@@ -281,7 +281,7 @@ object PdfPrintHelper {
 
         // Calculate opening balance at report start date
         val openingTx = activeAllTransactions.firstOrNull { it.type == "OPENING_BALANCE" }
-        val initialOpeningAmount = openingTx?.amount ?: settings.openingBalance
+        val initialOpeningAmount = openingTx?.amount?.takeIf { it.isFinite() } ?: settings.openingBalance.takeIf { it.isFinite() } ?: 0.0
         val initialStartDateMs = openingTx?.timestamp ?: settings.startWorkDate
 
         val (reportOpeningBalance, reportStartDateStr) = if (startCal.timeInMillis <= initialStartDateMs) {
@@ -302,8 +302,8 @@ object PdfPrintHelper {
             } ?: initialStartDateMs
 
             val priorTxs = activeAllTransactions.filter { it.timestamp >= baseMs && it.timestamp < startCal.timeInMillis && it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE" }
-            val priorSpendings = priorTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorSpendingsAmount else 0.0)
-            val priorDraws = priorTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorDrawsAmount else 0.0)
+            val priorSpendings = priorTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorSpendingsAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0 else 0.0)
+            val priorDraws = priorTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorDrawsAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0 else 0.0)
             val priorDeposits = priorTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
             val priorBonuses = priorTxs.filter { it.type == "BONUS" }.sumOf { it.amount }
             val priorOtherDeductions = priorTxs.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
