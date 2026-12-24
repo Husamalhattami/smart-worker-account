@@ -3242,8 +3242,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
                     // Source is removed only after destination copy and integrity verification succeed.
                     if (!oldFile.delete()) {
+                        AppDatabase.closeDatabaseForUser(newTrim)
+                        newFile.delete()
+                        File(newFile.path + "-wal").delete()
+                        File(newFile.path + "-shm").delete()
+                        File(newFile.path + "-journal").delete()
                         withContext(Dispatchers.Main) {
-                            _userNotice.tryEmit("⚠️ تم تجهيز قاعدة البيانات بالاسم الجديد، لكن تعذر حذف الملف القديم. لم تُحذف بيانات العامل.")
+                            _userNotice.tryEmit("⚠️ تعذر إكمال تغيير الاسم وحُذفت النسخة الجديدة المؤقتة. تم الاحتفاظ بقاعدة بيانات العامل الأصلية.")
                         }
                         return@launch
                     }
@@ -3260,7 +3265,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     localWorkerName = newTrim,
                     cloudWorkerKey = stableCloudWorkerKey
                 )
-                SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
                 com.example.util.EmployeeRegistryManager.transferNumberOnRename(
                     prefs = sharedPrefs,
                     oldName = oldTrim,
@@ -3285,6 +3289,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 editor.apply()
 
                 val newRepo = getRepoForUser(newTrim)
+                val cloudSyncQueued = try {
+                    SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
+                    true
+                } catch (syncError: Exception) {
+                    Log.e("SalaryViewModel", "Worker rename saved locally but cloud enqueue failed for $newTrim", syncError)
+                    false
+                }
                 withContext(Dispatchers.Main) {
                     _archivedWorkers.value = archived
                     refreshEmployeeNumbersMap()
@@ -3293,7 +3304,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         activeUser.value = newTrim
                         currentRepoFlow.value = newRepo
                     }
-                    _userNotice.tryEmit("✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ الكامل على الرقم الوظيفي وكافة السجلات")
+                    val notice = if (cloudSyncQueued) {
+                        "✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ على الرقم الوظيفي والسجلات وربطها السحابي."
+                    } else {
+                        "⚠️ تم تعديل اسم الموظف محلياً، لكن تعذرت جدولة مزامنته مع السحابة. أعد المزامنة لاحقاً."
+                    }
+                    _userNotice.tryEmit(notice)
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
