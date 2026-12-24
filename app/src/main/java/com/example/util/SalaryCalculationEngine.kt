@@ -141,6 +141,16 @@ object SalaryCalculationEngine {
         return (transaction.pieceQuantity * normalizedUnitPrice).isFinite()
     }
 
+    /** Authoritative two-decimal amount used in cloud sync payloads. */
+    fun financialAmountForSync(transaction: Transaction): Double =
+        if (hasValidPieceWorkSnapshot(transaction)) {
+            MoneyUtils.roundMoney2(
+                transaction.pieceQuantity * MoneyUtils.roundMoney2(transaction.pieceUnitPrice)
+            )
+        } else {
+            MoneyUtils.roundMoney2(transaction.amount)
+        }
+
     /** Reject malformed ledger rows before they can poison financial totals. */
     fun isValidFinancialTransaction(tx: Transaction): Boolean {
         if (tx.isDeleted) return false
