@@ -4066,6 +4066,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }.timeInMillis
             }
 
+            if (hasApprovedReportInRange(startMidnight, endMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة إجازة تشمل يومًا اعتمد تقريره اليومي.")
+                return@launch
+            }
             val leave = LeaveRecord(
                 startDate = startMidnight,
                 endDate = endMidnight,
@@ -4099,6 +4103,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
+                if (hasApprovedReportInRange(startMidnight, endMidnight)) {
+                    _userNotice.tryEmit("🔒 لا يمكن تمديد أو إنهاء إجازة تؤثر على يوم تقريره معتمد.")
+                    return@launch
+                }
                 val updated = target.copy(
                     endDate = endMidnight,
                     updatedAt = System.currentTimeMillis(),
@@ -4117,6 +4125,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getLeaveByIdDirect(leaveId)
+            if (existing != null && hasApprovedReportInRange(existing.startDate, existing.endDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف إجازة تؤثر على يوم تقريره معتمد.")
+                return@launch
+            }
             repository.deleteLeaveById(leaveId)
             if (existing != null) {
                 SyncManager.enqueueLeave(getApplication(), activeUser.value, existing, "DELETE")
@@ -4129,6 +4141,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun updateLeavePeriod(leave: LeaveRecord) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val existing = repository.getLeaveByIdDirect(leave.id)
+            val combinedStart = minOf(existing?.startDate ?: leave.startDate, leave.startDate)
+            val combinedEnd = if (existing?.endDate == null || leave.endDate == null) null
+                else maxOf(existing.endDate, leave.endDate)
+            if (hasApprovedReportInRange(combinedStart, combinedEnd)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل إجازة تؤثر على يوم تقريره معتمد.")
+                return@launch
+            }
             val updated = leave.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
             repository.updateLeave(updated)
             SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
@@ -4575,6 +4595,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun isDailyReportApproved(timestampMs: Long): Boolean {
         val dayStart = SalaryCalculationEngine.startOfDayMs(timestampMs)
         return repository.getDailyReportApprovalForDate(dayStart) != null
+    }
+
+    /** Prevent leave edits from changing the historical inputs of an approved daily report. */
+    private suspend fun hasApprovedReportInRange(startDateMs: Long, endDateMs: Long?): Boolean {
+        val start = SalaryCalculationEngine.startOfDayMs(startDateMs)
+        val end = endDateMs?.let(SalaryCalculationEngine::startOfDayMs)
+        return repository.hasDailyReportApprovalInRange(start, end)
     }
 
     // Add Direct Transaction
