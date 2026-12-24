@@ -276,7 +276,7 @@ fun PhoneAuthSection(
                     Button(
                         onClick = {
                             val clean = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-                            if (clean.length < 4) {
+                            if (clean.length != 6) {
                                 localError = AppErrorFormatter.withCode(
                                     "يرجى إدخال رمز التحقق المرسل إلى هاتفك",
                                     "AUTH-OTP-LEN"
@@ -1392,7 +1392,7 @@ fun PasswordRecoverySection(
                 Button(
                     onClick = {
                         val clean = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-                        if (clean.length < 4) {
+                        if (clean.length != 6) {
                             localError = AppErrorFormatter.withCode("يرجى إدخال رمز التحقق المرسل عبر SMS", "AUTH-RESET-OTP-LEN")
                             return@Button
                         }
@@ -1705,7 +1705,7 @@ fun PhoneLinkingSection(
                         Button(
                             onClick = {
                                 val clean = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-                                if (clean.length < 4) {
+                                if (clean.length != 6) {
                                     localError = AppErrorFormatter.withCode("يرجى إدخال رمز التحقق", "AUTH-LINK-OTP-LEN")
                                     return@Button
                                 }
