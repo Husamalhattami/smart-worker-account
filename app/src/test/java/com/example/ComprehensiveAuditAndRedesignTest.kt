@@ -649,7 +649,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(yml.contains("if: steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue(yml.contains("if: success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'"))
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
