@@ -17,6 +17,7 @@ class SecurePrefsSecurityTest {
         assertTrue(SecurePrefsHelper.shouldAllowJvmFallback(true, "ROBOLECTRIC-TEST"))
         assertFalse(SecurePrefsHelper.shouldAllowJvmFallback(false, "robolectric"))
         assertFalse(SecurePrefsHelper.shouldAllowJvmFallback(true, "google/panther/panther"))
+        assertFalse(SecurePrefsHelper.shouldAllowJvmFallback(true, "google/sdk_gphone64_x86_64"))
         assertFalse(SecurePrefsHelper.shouldAllowJvmFallback(false, "google/panther/panther"))
     }
 
