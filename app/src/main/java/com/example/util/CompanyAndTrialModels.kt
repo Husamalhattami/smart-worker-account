@@ -388,8 +388,8 @@ object GuestTrialManager {
         } else {
             policy.copy(
                 individualMaxWorkers = maxWorkers.coerceAtLeast(1),
-                trialOperationsLimit = if (trialMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
-                trialMode = trialMode
+                trialOperationsLimit = if (normalizedMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
+                trialMode = normalizedMode
             )
         }
         savePolicy(prefs, updatedPolicy)
