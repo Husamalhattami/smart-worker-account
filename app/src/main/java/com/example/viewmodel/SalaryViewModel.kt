@@ -728,7 +728,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 Log.e("SalaryViewModel", "Failed to enqueue worker archive state for $trimmed", e)
                 false
             }
-            if (activeUser.value.equals(trimmed, ignoreCase = true)) {
+            if (!cloudSyncQueued) {
+                val rollback = _archivedWorkers.value.toMutableSet().apply {
+                    removeAll { it.equals(trimmed, ignoreCase = true) }
+                }
+                sharedPrefs.edit().putStringSet("archived_workers", rollback).apply()
+                _archivedWorkers.value = rollback
+            }
+            if (activeUser.value.equals(trimmed, ignoreCase = true) && cloudSyncQueued) {
                 val nextActive = registeredUsers.value.firstOrNull { candidate ->
                     !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
                 }
@@ -781,6 +788,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Failed to enqueue worker restore state for $trimmed", e)
                 false
+            }
+            if (!cloudSyncQueued) {
+                val rollback = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
+                sharedPrefs.edit().putStringSet("archived_workers", rollback).apply()
+                _archivedWorkers.value = rollback
             }
             withContext(Dispatchers.Main) {
                 _userNotice.tryEmit(
