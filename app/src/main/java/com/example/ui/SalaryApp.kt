@@ -78,6 +78,7 @@ import com.example.data.Transaction
 import com.example.data.SalaryHistory
 import com.example.data.SpendingHistory
 import com.example.util.SalaryCalculationEngine
+import com.example.sync.MoneyUtils
 import android.content.ContextWrapper
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -2652,6 +2653,15 @@ fun BalanceDial(
     }
 }
 
+internal fun formatDashboardMoney(value: Double): String {
+    val rounded = MoneyUtils.roundMoney2(value)
+    return if (kotlin.math.abs(rounded % 1.0) < 0.001) {
+        String.format(Locale.US, "%,d", Math.round(rounded))
+    } else {
+        String.format(Locale.US, "%,.2f", rounded)
+    }
+}
+
 @Composable
 fun StatsSection(metrics: SalaryMetrics, currency: String) {
     Column(
@@ -2661,7 +2671,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         if (metrics.openingBalance != 0.0) {
             StatCard(
                 title = "رصيد سابق / حساب مستحق لك",
-                value = "${metrics.openingBalance.toInt()}",
+                value = formatDashboardMoney(metrics.openingBalance),
                 unit = currency,
                 color = EmeraldGreen,
                 icon = Icons.Default.AccountBalanceWallet,
@@ -2676,7 +2686,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             if (metrics.workMode == "PIECE") {
                 StatCard(
                     title = "المستحقات المتراكمة",
-                    value = "${metrics.accumulatedEarned.toInt()}",
+                    value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
                     icon = Icons.Default.CheckCircle,
@@ -2686,7 +2696,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 )
                 StatCard(
                     title = "مستحقات اليوم المعلّقة",
-                    value = "${metrics.todayPendingEarned.toInt()}",
+                    value = formatDashboardMoney(metrics.todayPendingEarned),
                     unit = "$currency (تُرحّل غداً)",
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
@@ -2698,7 +2708,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 // Accumulated Earned from previous days (Blue)
                 StatCard(
                     title = "المستحقات المتراكمة",
-                    value = "${metrics.accumulatedEarned.toInt()}",
+                    value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
                     icon = Icons.Default.CheckCircle,
@@ -2709,7 +2719,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 // Today's Pending Dues (Amber) — rolled over automatically at midnight
                 StatCard(
                     title = "مستحقات اليوم المعلّقة",
-                    value = "${metrics.todayPendingEarned.toInt()}",
+                    value = formatDashboardMoney(metrics.todayPendingEarned),
                     unit = "$currency (تُرحّل غداً)",
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
@@ -2759,7 +2769,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             // Spendings (Red)
             StatCard(
                 title = "المصروفات اليومية",
-                value = "${metrics.totalSpendings.toInt()}",
+                value = formatDashboardMoney(metrics.totalSpendings),
                 unit = currency,
                 color = CrimsonRed,
                 icon = Icons.Default.TrendingDown,
@@ -2768,7 +2778,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             // Draws/Advances (Orange)
             StatCard(
                 title = "السحبيات والسلف",
-                value = "${metrics.totalDraws.toInt()}",
+                value = formatDashboardMoney(metrics.totalDraws),
                 unit = currency,
                 color = AmberOrange,
                 icon = Icons.Default.ArrowDownward,
@@ -2783,7 +2793,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             ) {
                 StatCard(
                     title = "إيداعات ودفعات للحساب",
-                    value = "+${String.format(Locale.US, "%,d", metrics.totalDeposits.toInt())}",
+                    value = "+${formatDashboardMoney(metrics.totalDeposits)}",
                     unit = currency,
                     color = DepositBlue,
                     icon = Icons.Default.Paid,
@@ -2845,8 +2855,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                         } else {
                             String.format(Locale.US, "%.1f", item.totalQuantity)
                         }
-                        val priceStr = if (item.unitPrice > 0.0) "${String.format(Locale.US, "%,d", item.unitPrice.toInt())} $currency" else "-"
-                        val earnedStr = "+${String.format(Locale.US, "%,d", item.totalEarned.toInt())} $currency"
+                        val priceStr = if (item.unitPrice > 0.0) "${formatDashboardMoney(item.unitPrice)} $currency" else "-"
+                        val earnedStr = "+${formatDashboardMoney(item.totalEarned)} $currency"
                         Surface(
                             color = LocalAppColors.current.bg,
                             shape = RoundedCornerShape(10.dp),
