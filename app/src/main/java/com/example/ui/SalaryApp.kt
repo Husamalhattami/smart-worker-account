@@ -9520,16 +9520,16 @@ fun MainMenuDialog(
                         // Section 0: Cloud Account, Sync & Subscription
                         MenuSectionGroup(title = menuText("الحساب المركزي والمزامنة والاشتراك", "Cloud account, sync & subscription", "Compte cloud, synchronisation et abonnement", "کلاؤڈ اکاؤنٹ، ہم وقت سازی اور سبسکرپشن")) {
                             MenuOptionCard(
-                                title = "☁️ الحساب السحابي والمزامنة",
-                                subtitle = "حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة",
+                                title = menuText("☁️ الحساب السحابي والمزامنة", "☁️ Cloud account & sync", "☁️ Compte cloud et synchronisation", "☁️ کلاؤڈ اکاؤنٹ اور ہم وقت سازی"),
+                                subtitle = menuText("حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة", "Account status, automatic backups, and cross-device recovery", "État du compte, sauvegardes automatiques et restauration multi-appareils", "اکاؤنٹ کی حالت، خودکار بیک اپ اور آلات کے درمیان بحالی"),
                                 icon = Icons.Default.CloudSync,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenAccountSync() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "💳 الباقات والاشتراك",
-                                subtitle = "عرض حالة التجربة المجانية والترقية للباقات الشهرية والسنوية",
+                                title = menuText("💳 الباقات والاشتراك", "💳 Plans & subscription", "💳 Offres et abonnement", "💳 پیکجز اور سبسکرپشن"),
+                                subtitle = menuText("عرض حالة التجربة المجانية والترقية للباقات الشهرية والسنوية", "View free trial status and upgrade to monthly or yearly plans", "Voir l’essai gratuit et passer aux offres mensuelles ou annuelles", "مفت آزمائش کی حالت دیکھیں اور ماہانہ یا سالانہ پیکج لیں"),
                                 icon = Icons.Default.WorkspacePremium,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onOpenSubscription() }
@@ -9554,32 +9554,32 @@ fun MainMenuDialog(
                         // Section 1: Settings & Customization
                         MenuSectionGroup(title = menuText("إعدادات التطبيق والحساب", "App and account settings", "Paramètres de l’application et du compte", "ایپ اور اکاؤنٹ کی ترتیبات")) {
                             MenuOptionCard(
-                                title = "إعدادات التطبيق",
-                                subtitle = "الأمان، العملة، والإشعارات التلقائية",
+                                title = menuText("إعدادات التطبيق", "App settings", "Paramètres de l’application", "ایپ کی ترتیبات"),
+                                subtitle = menuText("الأمان، العملة، والإشعارات التلقائية", "Security, currency, and automatic notifications", "Sécurité, devise et notifications automatiques", "سیکیورٹی، کرنسی اور خودکار اطلاعات"),
                                 icon = Icons.Default.Settings,
                                 color = EmeraldGreen,
                                 onClick = { dismissWithAnimation(); onOpenAppSettings() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "إعدادات الموظف",
-                                subtitle = "بيانات الموظف، الراتب الشهري، وساعات العمل",
+                                title = menuText("إعدادات الموظف", "Employee settings", "Paramètres de l’employé", "ملازم کی ترتیبات"),
+                                subtitle = menuText("بيانات الموظف، الراتب الشهري، وساعات العمل", "Employee details, monthly salary, and working hours", "Détails de l’employé, salaire mensuel et horaires", "ملازم کی تفصیلات، ماہانہ تنخواہ اور اوقات کار"),
                                 icon = Icons.Default.Person,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenUserSettings() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "👥 حسابات العمال (تبديل العامل)",
-                                subtitle = "التبديل بين حسابات العمال أو إضافة عامل جديد",
+                                title = menuText("👥 حسابات العمال (تبديل العامل)", "👥 Worker accounts (switch worker)", "👥 Comptes des travailleurs (changer)", "👥 کارکن اکاؤنٹس (کارکن تبدیل کریں)"),
+                                subtitle = menuText("التبديل بين حسابات العمال أو إضافة عامل جديد", "Switch between workers or add a new worker", "Changer de travailleur ou en ajouter un", "کارکنوں کے درمیان تبدیل کریں یا نیا کارکن شامل کریں"),
                                 icon = Icons.Default.Group,
                                 color = Color(0xFF00897B),
                                 onClick = { dismissWithAnimation(); onSwitchWorker() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "🏖️ إدارة وسجل الإجازات",
-                                subtitle = "تسجيل إجازة مفتوحة أو محددة وإيقاف المستحقات والصرفيات",
+                                title = menuText("🏖️ إدارة وسجل الإجازات", "🏖️ Leave management & history", "🏖️ Gestion et historique des congés", "🏖️ چھٹیوں کا انتظام اور ریکارڈ"),
+                                subtitle = menuText("تسجيل إجازة مفتوحة أو محددة وإيقاف المستحقات والصرفيات", "Record an open or scheduled leave and pause dues and expenses", "Enregistrer un congé et suspendre les droits et dépenses", "کھلی یا مقررہ چھٹی درج کریں اور واجبات و اخراجات روکیں"),
                                 icon = Icons.Default.BeachAccess,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onManageLeaves() }
@@ -9587,8 +9587,8 @@ fun MainMenuDialog(
                             if (workMode.equals("PIECE", ignoreCase = true)) {
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                                 MenuOptionCard(
-                                    title = "✂️ أصناف وأسعار القطع",
-                                    subtitle = "إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة",
+                                    title = menuText("✂️ أصناف وأسعار القطع", "✂️ Piece types & prices", "✂️ Types et prix des pièces", "✂️ کام کے ٹکڑوں کی اقسام اور قیمتیں"),
+                                    subtitle = menuText("إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة", "Add or edit piece rates for piece-work mode", "Ajouter ou modifier les tarifs à la pièce", "پیس ورک کی قیمتیں شامل یا تبدیل کریں"),
                                     icon = Icons.Default.ContentCut,
                                     color = EmeraldGreen,
                                     onClick = { dismissWithAnimation(); onOpenPieceTypes() }
@@ -9596,8 +9596,8 @@ fun MainMenuDialog(
                             }
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "🔒 تصفية وإقفال حساب الفترة الحالية",
-                                subtitle = "تدوير الصافي المتبقي كرصيد افتتاحي وتصفير العدادات للفترة القادمة",
+                                title = menuText("🔒 تصفية وإقفال حساب الفترة الحالية", "🔒 Settle and close current period", "🔒 Régler et clôturer la période actuelle", "🔒 موجودہ مدت کا حساب بند کریں"),
+                                subtitle = menuText("تدوير الصافي المتبقي كرصيد افتتاحي وتصفير العدادات للفترة القادمة", "Carry the remaining balance forward and reset counters for the next period", "Reporter le solde restant et réinitialiser les compteurs", "باقی بیلنس اگلی مدت میں منتقل کریں اور کاؤنٹر صفر کریں"),
                                 icon = Icons.Default.Lock,
                                 color = CrimsonRed,
                                 onClick = { dismissWithAnimation(); onSettleAccount() }
@@ -9607,24 +9607,24 @@ fun MainMenuDialog(
                         // Section 2: Data & Updates
                         MenuSectionGroup(title = menuText("البيانات والتقارير والتحديثات", "Data, reports & updates", "Données, rapports et mises à jour", "ڈیٹا، رپورٹس اور اپ ڈیٹس")) {
                             MenuOptionCard(
-                                title = "📄 طباعة كشف أرصدة جميع العمال (PDF)",
-                                subtitle = "تصدير كشف شامل لجميع العمال المسجلين وأرصدتهم الحالية",
+                                title = menuText("📄 طباعة كشف أرصدة جميع العمال (PDF)", "📄 Print all workers’ balances (PDF)", "📄 Imprimer les soldes de tous les travailleurs (PDF)", "📄 تمام کارکنوں کے بیلنس کی رپورٹ (PDF)"),
+                                subtitle = menuText("تصدير كشف شامل لجميع العمال المسجلين وأرصدتهم الحالية", "Export a report of all registered workers and current balances", "Exporter un rapport des travailleurs inscrits et de leurs soldes", "تمام رجسٹرڈ کارکنوں اور موجودہ بیلنس کی رپورٹ برآمد کریں"),
                                 icon = Icons.Default.Print,
                                 color = EmeraldGreen,
                                 onClick = { dismissWithAnimation(); onPrintBalancesReport() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "النسخ الاحتياطي والاستعادة",
-                                subtitle = "حفظ واسترجاع ملف قاعدة البيانات بأمان",
+                                title = menuText("النسخ الاحتياطي والاستعادة", "Backup & restore", "Sauvegarde et restauration", "بیک اپ اور بحالی"),
+                                subtitle = menuText("حفظ واسترجاع ملف قاعدة البيانات بأمان", "Safely save and restore the database file", "Enregistrer et restaurer la base de données en toute sécurité", "ڈیٹا بیس فائل کو محفوظ طریقے سے محفوظ اور بحال کریں"),
                                 icon = Icons.Default.Share,
                                 color = Color(0xFF8E24AA),
                                 onClick = { dismissWithAnimation(); onOpenBackup() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "تحديثات التطبيق",
-                                subtitle = "التحقق من أحدث الإصدارات والمميزات الجديدة",
+                                title = menuText("تحديثات التطبيق", "App updates", "Mises à jour de l’application", "ایپ اپ ڈیٹس"),
+                                subtitle = menuText("التحقق من أحدث الإصدارات والمميزات الجديدة", "Check for the latest versions and new features", "Vérifier les dernières versions et nouveautés", "تازہ ترین ورژن اور نئی خصوصیات چیک کریں"),
                                 icon = Icons.Default.Refresh,
                                 color = Color(0xFF00ACC1),
                                 onClick = { dismissWithAnimation(); onCheckUpdate() }
@@ -9634,16 +9634,16 @@ fun MainMenuDialog(
                         // Section 3: Help & About
                         MenuSectionGroup(title = menuText("المساعدة والمعلومات", "Help & information", "Aide et informations", "مدد اور معلومات")) {
                             MenuOptionCard(
-                                title = "لمحة ودليل الاستخدام",
-                                subtitle = "شرح طريقة عمل الحسابات والتقارير المالية",
+                                title = menuText("لمحة ودليل الاستخدام", "Overview & user guide", "Présentation et guide d’utilisation", "جائزہ اور استعمال کی رہنمائی"),
+                                subtitle = menuText("شرح طريقة عمل الحسابات والتقارير المالية", "Learn how accounts and financial reports work", "Comprendre les comptes et rapports financiers", "اکاؤنٹس اور مالی رپورٹس کے طریقہ کار کو سمجھیں"),
                                 icon = Icons.Default.Book,
                                 color = Color(0xFFFF9800),
                                 onClick = { dismissWithAnimation(); onOpenGuide() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "معلومات المطور",
-                                subtitle = "تواصل مع مبرمج ومطور التطبيق للدعم والمقترحات",
+                                title = menuText("معلومات المطور", "Developer information", "Informations sur le développeur", "ڈویلپر کی معلومات"),
+                                subtitle = menuText("تواصل مع مبرمج ومطور التطبيق للدعم والمقترحات", "Contact the app developer for support and suggestions", "Contacter le développeur pour l’assistance et les suggestions", "مدد اور تجاویز کے لیے ایپ ڈویلپر سے رابطہ کریں"),
                                 icon = Icons.Default.Info,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onOpenDeveloperInfo() }
