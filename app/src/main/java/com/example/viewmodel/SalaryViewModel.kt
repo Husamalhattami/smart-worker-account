@@ -2974,6 +2974,25 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             settings.collect { actual ->
                 if (actual != null) {
+                    if (actual.dailyApprovalStartDate == null) {
+                        val initializedAt = System.currentTimeMillis()
+                        val activationDate = Calendar.getInstance().apply {
+                            timeInMillis = initializedAt
+                            add(Calendar.DAY_OF_YEAR, -1)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        val initializedSettings = actual.copy(
+                            dailyApprovalStartDate = activationDate,
+                            updatedAt = initializedAt,
+                            syncState = "PENDING"
+                        )
+                        SalaryRepository.withSystemWriteAccess {
+                            repository.insertOrUpdateSalarySettings(initializedSettings)
+                        }
+                    }
                     if (actual.dailyReminderEnabled) {
                         ReminderHelper.scheduleDailyReminder(
                             application,
