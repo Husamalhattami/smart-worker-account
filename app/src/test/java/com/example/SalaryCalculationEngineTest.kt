@@ -191,6 +191,7 @@ class SalaryCalculationEngineTest {
         assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 0.0))
         assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.0))
         assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.001))
         assertFalse(SalaryCalculationEngine.isValidManualTransaction("DRAW", -1.0))
         assertFalse(SalaryCalculationEngine.isValidManualTransaction("DEPOSIT", Double.NaN))
         assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", Double.POSITIVE_INFINITY))
