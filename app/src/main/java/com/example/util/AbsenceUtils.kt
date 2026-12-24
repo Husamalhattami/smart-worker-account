@@ -13,11 +13,12 @@ object AbsenceUtils {
      * - "0.15" or "0.25" -> 0.25 hours (15 دقيقة)
      * - "3" -> 3.0 hours
      */
-    fun parseAbsenceHours(rawInput: String): Double {
+    fun parseAbsenceHours(rawInput: String, maxHours: Double = 12.0): Double {
         if (rawInput.isBlank()) return 0.0
+        val cap = if (maxHours > 0.0) maxHours else 12.0
 
         // Normalize Arabic / Persian digits to English ASCII digits
-        var s = rawInput.trim()
+        val s = rawInput.trim()
             .replace('٠', '0').replace('١', '1').replace('٢', '2')
             .replace('٣', '3').replace('٤', '4').replace('٥', '5')
             .replace('٦', '6').replace('٧', '7').replace('٨', '8').replace('٩', '9')
@@ -27,7 +28,7 @@ object AbsenceUtils {
             val parts = s.split(':')
             val h = parts.getOrNull(0)?.toDoubleOrNull() ?: 0.0
             val m = parts.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-            return maxOf(0.0, minOf(12.0, h + (m / 60.0)))
+            return maxOf(0.0, minOf(cap, h + (m / 60.0)))
         }
 
         if (s.contains('.')) {
@@ -35,7 +36,7 @@ object AbsenceUtils {
             val h = parts.getOrNull(0)?.toDoubleOrNull() ?: 0.0
             val fracStr = parts.getOrNull(1) ?: ""
 
-            if (fracStr.isBlank()) return maxOf(0.0, minOf(12.0, h))
+            if (fracStr.isBlank()) return maxOf(0.0, minOf(cap, h))
 
             val fracInt = fracStr.toIntOrNull()
             if (fracInt != null) {
@@ -56,19 +57,21 @@ object AbsenceUtils {
                         s.toDoubleOrNull() ?: h
                     }
                 }
-                return maxOf(0.0, minOf(12.0, totalHours))
+                return maxOf(0.0, minOf(cap, totalHours))
             }
         }
 
         val directVal = s.toDoubleOrNull() ?: 0.0
-        return maxOf(0.0, minOf(12.0, directVal))
+        return maxOf(0.0, minOf(cap, directVal))
     }
 
     /**
-     * Formats absence hours (e.g. 1.75, 1.5, 1.25) into rich Arabic text.
+     * Formats absence hours (e.g. 1.75, 1.5, 1.25) into rich Arabic text using the day's scheduled hours.
      */
-    fun formatAbsenceHoursDescription(hours: Double): String {
-        if (hours >= 12.0 || hours <= 0.0) return "12 ساعة (يوم كامل)"
+    fun formatAbsenceHoursDescription(hours: Double, dayScheduledHours: Double = 12.0): String {
+        val scheduled = if (dayScheduledHours > 0.0) dayScheduledHours else 12.0
+        val scheduledLabel = if (scheduled % 1.0 == 0.0) "${scheduled.toInt()}" else "$scheduled"
+        if (hours >= scheduled || hours <= 0.0) return "$scheduledLabel ساعة (يوم كامل)"
         val totalMinutes = Math.round(hours * 60).toInt()
         if (totalMinutes <= 0) return "0 ساعة"
 
@@ -105,8 +108,10 @@ object AbsenceUtils {
     /**
      * Formats decimal absence hours (e.g. 1.75) back to user-friendly input string (e.g. "1.45").
      */
-    fun formatAbsenceHoursForInput(hours: Double): String {
-        if (hours <= 0.0 || hours >= 12.0) return "12"
+    fun formatAbsenceHoursForInput(hours: Double, dayScheduledHours: Double = 12.0): String {
+        val scheduled = if (dayScheduledHours > 0.0) dayScheduledHours else 12.0
+        val scheduledLabel = if (scheduled % 1.0 == 0.0) "${scheduled.toInt()}" else "$scheduled"
+        if (hours <= 0.0 || hours >= scheduled) return scheduledLabel
         val totalMins = Math.round(hours * 60).toInt()
         val h = totalMins / 60
         val m = totalMins % 60

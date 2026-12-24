@@ -182,6 +182,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val spendingHistoriesState by viewModel.spendingHistoriesState.collectAsState()
     val leavesState by viewModel.leavesState.collectAsState()
     val pieceTypesState by viewModel.pieceTypesState.collectAsState()
+    val accountClosuresState by viewModel.accountClosuresState.collectAsStateWithLifecycle()
     val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
     val companySettingsState by viewModel.companySettings.collectAsStateWithLifecycle()
     val guestTrialState by viewModel.guestTrialState.collectAsStateWithLifecycle()
@@ -1152,6 +1153,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         val pdfCompanyContact = if (isEnterpriseMode) {
             listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ")
         } else ""
+        val pdfWeeklySchedules = if (isEnterpriseMode) viewModel.currentWorkSchedules() else emptyList()
         PdfOptionsDialog(
             settings = settingsState ?: SalarySettings(),
             onDismiss = { showPdfOptionsDialog = false },
@@ -1169,7 +1171,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     salaryHistories = salaryHistoriesState,
                     leaves = leavesState,
                     companyName = pdfCompanyName,
-                    companyContact = pdfCompanyContact
+                    companyContact = pdfCompanyContact,
+                    weeklySchedules = pdfWeeklySchedules
                 )
             },
             onPrint = { startDate, endDate, showSummary, balanceMode, typeFilter ->
@@ -1191,6 +1194,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = pdfCompanyName,
                     companyContact = pdfCompanyContact,
+                    weeklySchedules = pdfWeeklySchedules,
                     onSuccess = {
                         AdMobManager.showInterstitialAd(activity)
                     }
@@ -1222,6 +1226,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
                     companyContact = if (isEnterpriseMode) listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ") else "",
+                    weeklySchedules = if (isEnterpriseMode) viewModel.currentWorkSchedules() else emptyList(),
                     onSuccess = { AdMobManager.showInterstitialAd(activity) }
                 )
             }
@@ -1566,11 +1571,78 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 color = EmeraldGreen,
                                 fontWeight = FontWeight.Bold
                             )
+                            Text(
+                                text = "4. تصبح الفترة المقفلة سجلاً مالياً ثابتاً محمياً ضد الإضافة أو التعديل أو الحذف (منفصل تماماً عن اعتماد التقرير اليومي).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CrimsonRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    val latestClosedCutoff = accountClosuresState.filter { it.isLocked }.maxOfOrNull { it.periodEndMs }
+                    val isOverlappingClosed = latestClosedCutoff != null &&
+                        SalaryCalculationEngine.endOfDayMs(cutOffDateMs) <= latestClosedCutoff
+                    if (isOverlappingClosed) {
+                        Text(
+                            text = "⚠️ يوجد إقفال سابق يشمل هذا التاريخ. اختر تاريخاً بعد ${sdfCutoff.format(Date(latestClosedCutoff!!))}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (accountClosuresState.isNotEmpty()) {
+                        HorizontalDivider(color = LocalAppColors.current.border)
+                        Text(
+                            text = "الفترات المقفلة سابقاً (${accountClosuresState.size}):",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.text
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            accountClosuresState.take(5).forEach { closure ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = LocalAppColors.current.surface,
+                                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "🔒 ${sdfCutoff.format(Date(closure.periodStartMs))} ← ${sdfCutoff.format(Date(closure.periodEndMs))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = LocalAppColors.current.text
+                                            )
+                                            Text(
+                                                text = "الرصيد المدوّر: ${com.example.sync.MoneyUtils.formatNumber2(closure.netBalanceCarriedForward)} $cur",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EmeraldGreen
+                                            )
+                                        }
+                                        Text(
+                                            text = "مقفل",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrimsonRed
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
+                val latestClosedCutoff = accountClosuresState.filter { it.isLocked }.maxOfOrNull { it.periodEndMs }
+                val canConfirmClosure = !canWriteOperations || latestClosedCutoff == null ||
+                    SalaryCalculationEngine.endOfDayMs(cutOffDateMs) > latestClosedCutoff
                 Button(
                     onClick = {
                         showSettleConfirmDialog = false
@@ -1582,8 +1654,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                         }
                     },
+                    enabled = canConfirmClosure,
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("confirm_account_closure_button")
                 ) {
                     Text(
                         text = if (canWriteOperations) "تأكيد التصفية والإقفال 🔒" else "اشترك لتأكيد التصفية 🔒",

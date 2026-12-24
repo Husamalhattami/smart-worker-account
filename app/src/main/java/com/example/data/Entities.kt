@@ -57,7 +57,8 @@ data class Transaction(
     val updatedAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING",
     val isDeleted: Boolean = false,
-    val withSpending: Boolean = true
+    val withSpending: Boolean = true,
+    val lockedClosureUuid: String? = null
 )
 
 @Entity(tableName = "currencies")
@@ -129,4 +130,48 @@ data class PieceType(
     val updatedAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING",
     val isDeleted: Boolean = false
+)
+
+@Entity(
+    tableName = "weekly_work_schedules",
+    indices = [Index(value = ["clientUuid"], unique = true)]
+)
+data class WeeklyWorkScheduleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val name: String = "",
+    val hoursPerDay: Double = 12.0,
+    val daysOfWeekCsv: String = "", // Comma-separated java.util.Calendar DAY_OF_WEEK ints (1..7)
+    val isActive: Boolean = true,
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isDeleted: Boolean = false
+)
+
+@Entity(
+    tableName = "account_closures",
+    indices = [
+        Index(value = ["clientUuid"], unique = true),
+        Index(value = ["workerKey", "periodEndMs"])
+    ]
+)
+data class AccountClosureEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val clientUuid: String = UUID.randomUUID().toString(),
+    val workerKey: String = "default",
+    val periodStartMs: Long,
+    val periodEndMs: Long,
+    val netBalanceCarriedForward: Double,
+    val earnedTotal: Double = 0.0,
+    val spendingTotal: Double = 0.0,
+    val drawTotal: Double = 0.0,
+    val depositTotal: Double = 0.0,
+    val absenceDeductionTotal: Double = 0.0,
+    val settlementTxUuid: String = "",
+    val note: String = "",
+    val closedByUserId: String = "",
+    val closedAtMs: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val syncState: String = "PENDING",
+    val isLocked: Boolean = true
 )

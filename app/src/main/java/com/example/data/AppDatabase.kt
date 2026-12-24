@@ -16,9 +16,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SalaryHistory::class,
         SpendingHistory::class,
         LeaveRecord::class,
-        PieceType::class
+        PieceType::class,
+        WeeklyWorkScheduleEntity::class,
+        AccountClosureEntity::class
     ],
-    version = 19,
+    version = 21,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,6 +31,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun spendingHistoryDao(): SpendingHistoryDao
     abstract fun leaveDao(): LeaveDao
     abstract fun pieceTypeDao(): PieceTypeDao
+    abstract fun weeklyWorkScheduleDao(): WeeklyWorkScheduleDao
+    abstract fun accountClosureDao(): AccountClosureDao
 
     companion object {
         private const val TAG_ROOM_DB = "RoomDatabase"
@@ -108,6 +112,57 @@ abstract class AppDatabase : RoomDatabase() {
                     "SELECT MIN(rowid) FROM `$table` GROUP BY clientUuid" +
                     ")"
             )
+        }
+
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.d(TAG_ROOM_DB, "Running MIGRATION_20_21")
+                safeExecSQL(db, "ALTER TABLE transactions ADD COLUMN lockedClosureUuid TEXT")
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `account_closures` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`clientUuid` TEXT NOT NULL, " +
+                        "`workerKey` TEXT NOT NULL, " +
+                        "`periodStartMs` INTEGER NOT NULL, " +
+                        "`periodEndMs` INTEGER NOT NULL, " +
+                        "`netBalanceCarriedForward` REAL NOT NULL, " +
+                        "`earnedTotal` REAL NOT NULL, " +
+                        "`spendingTotal` REAL NOT NULL, " +
+                        "`drawTotal` REAL NOT NULL, " +
+                        "`depositTotal` REAL NOT NULL, " +
+                        "`absenceDeductionTotal` REAL NOT NULL, " +
+                        "`settlementTxUuid` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, " +
+                        "`closedByUserId` TEXT NOT NULL, " +
+                        "`closedAtMs` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL, " +
+                        "`syncState` TEXT NOT NULL, " +
+                        "`isLocked` INTEGER NOT NULL)"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_account_closures_clientUuid` ON `account_closures` (`clientUuid`)"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE INDEX IF NOT EXISTS `index_account_closures_workerKey_periodEndMs` ON `account_closures` (`workerKey`, `periodEndMs`)"
+                )
+            }
+        }
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                Log.d(TAG_ROOM_DB, "Running MIGRATION_19_20")
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `weekly_work_schedules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `hoursPerDay` REAL NOT NULL, `daysOfWeekCsv` TEXT NOT NULL, `isActive` INTEGER NOT NULL, `clientUuid` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, `syncState` TEXT NOT NULL, `isDeleted` INTEGER NOT NULL)"
+                )
+                safeExecSQL(
+                    db,
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_weekly_work_schedules_clientUuid` ON `weekly_work_schedules` (`clientUuid`)"
+                )
+            }
         }
 
         val MIGRATION_18_19 = object : Migration(18, 19) {
@@ -341,7 +396,9 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_15_16,
             MIGRATION_16_17,
             MIGRATION_17_18,
-            MIGRATION_18_19
+            MIGRATION_18_19,
+            MIGRATION_19_20,
+            MIGRATION_20_21
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()

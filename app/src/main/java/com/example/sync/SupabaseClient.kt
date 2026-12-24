@@ -400,7 +400,8 @@ data class RecoveredCloudData(
     val pieceTypes: List<JSONObject> = emptyList(),
     val currencies: List<JSONObject> = emptyList(),
     val companySettings: JSONObject? = null,
-    val employeeRegistry: JSONObject? = null
+    val employeeRegistry: JSONObject? = null,
+    val accountClosures: List<JSONObject> = emptyList()
 )
 
 data class GuestTrialServerDecision(
@@ -2574,9 +2575,10 @@ object SupabaseClient : SupabaseTransport {
                 val currencies = jsonList("currencies")
                 val companySettings = obj.optJSONObject("company_settings")
                 val employeeRegistry = obj.optJSONObject("employee_registry")
+                val accountClosures = jsonList("account_closures")
                 Log.d(
                     TAG_CLOUD_RECOVERY,
-                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, hasCompany=${companySettings != null}, hasEmpReg=${employeeRegistry != null}, rpcErr=$rpcErr"
+                    "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, closures=${accountClosures.size}, hasCompany=${companySettings != null}, hasEmpReg=${employeeRegistry != null}, rpcErr=$rpcErr"
                 )
                 TransportCallResult.Success(
                     RecoveredCloudData(
@@ -2590,7 +2592,8 @@ object SupabaseClient : SupabaseTransport {
                         pieceTypes = pieces,
                         currencies = currencies,
                         companySettings = companySettings,
-                        employeeRegistry = employeeRegistry
+                        employeeRegistry = employeeRegistry,
+                        accountClosures = accountClosures
                     )
                 )
             }

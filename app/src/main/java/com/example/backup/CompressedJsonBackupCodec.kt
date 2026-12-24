@@ -34,7 +34,8 @@ data class GzipJsonWorkerPayload(
     val leaves: List<LeaveRecord>,
     val pieceTypes: List<PieceType>,
     val currencies: List<CurrencyItem>,
-    val spendingHistories: List<SpendingHistory> = emptyList()
+    val spendingHistories: List<SpendingHistory> = emptyList(),
+    val accountClosures: List<com.example.util.AccountClosure> = emptyList()
 ) {
     val activeOperationsCount: Int
         get() = transactions.count { !it.isDeleted } +
@@ -174,6 +175,9 @@ object CompressedJsonBackupCodec {
                             put("pieceQuantity", tx.pieceQuantity)
                             put("pieceUnitPrice", tx.pieceUnitPrice)
                             put("withSpending", tx.withSpending)
+                            if (!tx.lockedClosureUuid.isNullOrBlank()) {
+                                put("lockedClosureUuid", tx.lockedClosureUuid)
+                            }
                             put("updatedAt", tx.updatedAt)
                             put("isDeleted", tx.isDeleted)
                         }
@@ -251,6 +255,11 @@ object CompressedJsonBackupCodec {
                         put("spendingHistories", sphArr)
                         put("leaves", lvArr)
                         put("pieceTypes", ptArr)
+                        if (w.accountClosures.isNotEmpty()) {
+                            put("accountClosures", JSONArray().apply {
+                                w.accountClosures.forEach { put(it.toJson()) }
+                            })
+                        }
                     }
                 )
             }
@@ -373,7 +382,8 @@ object CompressedJsonBackupCodec {
                             updatedAt = t.optLong("updatedAt", settings.updatedAt),
                             syncState = "PENDING",
                             isDeleted = t.optBoolean("isDeleted", false),
-                            withSpending = t.optBoolean("withSpending", true)
+                            withSpending = t.optBoolean("withSpending", true),
+                            lockedClosureUuid = t.optString("lockedClosureUuid", "").trim().takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -464,6 +474,13 @@ object CompressedJsonBackupCodec {
                 }
             }
 
+            val accountClosures = mutableListOf<com.example.util.AccountClosure>()
+            wObj.optJSONArray("accountClosures")?.let { acArr ->
+                for (j in 0 until acArr.length()) {
+                    com.example.util.AccountClosure.fromJson(acArr.optJSONObject(j))?.let { accountClosures.add(it) }
+                }
+            }
+
             workers.add(
                 GzipJsonWorkerPayload(
                     workerName = workerName,
@@ -476,7 +493,8 @@ object CompressedJsonBackupCodec {
                     leaves = leaves,
                     pieceTypes = pieceTypes,
                     currencies = currencies,
-                    spendingHistories = spendingHistories
+                    spendingHistories = spendingHistories,
+                    accountClosures = accountClosures
                 )
             )
         }
@@ -564,8 +582,18 @@ object CompressedJsonBackupCodec {
         incomingLeaves: List<LeaveRecord>,
         incomingPieceTypes: List<PieceType>,
         syncStateForRestored: String = "PENDING",
-        incomingSpendingHistories: List<SpendingHistory> = emptyList()
+        incomingSpendingHistories: List<SpendingHistory> = emptyList(),
+        incomingAccountClosures: List<com.example.util.AccountClosure> = emptyList()
     ): Int {
+        // 0) Restore & merge immutable Account Closures FIRST so local locked periods stay protected
+        val closureDao = roomDb.accountClosureDao()
+        val preExistingClosures = closureDao.getAllClosuresDirect()
+            .map { com.example.util.AccountClosure.fromEntity(it) }
+        val preExistingLockedCutoffMs = com.example.util.AccountClosureGuard.latestClosedCutoffMs(preExistingClosures)
+        incomingAccountClosures.forEach { cl ->
+            closureDao.insertIfAbsent(cl.copy(syncState = syncStateForRestored).toEntity())
+        }
+
         // 1) Settings LWW (always overwrite blank placeholder row from uninitialized default DB)
         val existingSettings = roomDb.salaryDao().getSalarySettingsDirect()
         if (incomingSettings != null) {
@@ -634,16 +662,28 @@ object CompressedJsonBackupCodec {
             )
             val nat = transactionNaturalKey(incNorm)
             val match = txByUuid[incNorm.clientUuid] ?: txByNatural[nat]
+            val isPreLocked = preExistingLockedCutoffMs != null && incNorm.timestamp <= preExistingLockedCutoffMs
             if (match == null) {
+                if (isPreLocked && incNorm.lockedClosureUuid.isNullOrBlank()) {
+                    // Protect already-locked local period from injecting unlocked transactions during merge restore
+                    return@forEach
+                }
                 val newId = txDao.insertTransaction(incNorm.copy(id = 0)).toInt()
                 val inserted = incNorm.copy(id = newId)
                 txByUuid[inserted.clientUuid] = inserted
                 txByNatural[nat] = inserted
-            } else if (shouldReplaceExisting(match.updatedAt, match.isDeleted, incNorm.updatedAt, incNorm.isDeleted)) {
-                val merged = incNorm.copy(id = match.id, clientUuid = match.clientUuid)
-                txDao.insertTransaction(merged)
-                txByUuid[merged.clientUuid] = merged
-                txByNatural[nat] = merged
+            } else {
+                val matchIsLocked = !match.lockedClosureUuid.isNullOrBlank() ||
+                    (preExistingLockedCutoffMs != null && match.timestamp <= preExistingLockedCutoffMs)
+                if (matchIsLocked) {
+                    return@forEach
+                }
+                if (shouldReplaceExisting(match.updatedAt, match.isDeleted, incNorm.updatedAt, incNorm.isDeleted)) {
+                    val merged = incNorm.copy(id = match.id, clientUuid = match.clientUuid)
+                    txDao.insertTransaction(merged)
+                    txByUuid[merged.clientUuid] = merged
+                    txByNatural[nat] = merged
+                }
             }
         }
 

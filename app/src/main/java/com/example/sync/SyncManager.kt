@@ -3279,7 +3279,8 @@ object SyncManager {
             cloud.spendingHistories.isNotEmpty() ||
             cloud.leaves.isNotEmpty() ||
             cloud.pieceTypes.isNotEmpty() ||
-            cloud.currencies.isNotEmpty()
+            cloud.currencies.isNotEmpty() ||
+            cloud.accountClosures.isNotEmpty()
         if (!cloudHasAnyRecords) {
             if (!allowEmptyFoundSuccess) {
                 Log.w(TAG_CLOUD_RECOVERY, "pullUserCloudData returned 0 workers and 0 operations for user=${session.userId}")
@@ -3552,10 +3553,23 @@ object SyncManager {
                 if (applied) curCount++
             }
 
+            // Phase 8: Merge immutable account_closures BEFORE transactions so locked periods are guarded
+            cloud.accountClosures.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
+                val db = resolveWorkerDbForChild(key) ?: return@forEach
+                val closureDao = db.accountClosureDao()
+                list.forEach { obj ->
+                    val parsed = com.example.util.AccountClosure.fromJson(obj) ?: return@forEach
+                    closureDao.insertIfAbsent(parsed.copy(syncState = "SYNCED").toEntity())
+                }
+            }
+
             // LWW merge + tombstone propagation + natural-key zero-duplication for transactions
             cloud.transactions.groupBy { resolveCanonicalChildKey(it.optString("local_worker_key")) }.forEach { (key, list) ->
                 val db = resolveWorkerDbForChild(key) ?: return@forEach
                 val txDao = db.transactionDao()
+                val localClosures = db.accountClosureDao().getAllClosuresDirect()
+                    .map { com.example.util.AccountClosure.fromEntity(it) }
+                val latestLockedCutoffMs = com.example.util.AccountClosureGuard.latestClosedCutoffMs(localClosures)
                 val existingList = txDao.getAllTransactionsIncludingDeletedDirect()
                 val byUuid = existingList.associateByTo(linkedMapOf()) { it.clientUuid }
                 val byNatural = existingList.associateByTo(linkedMapOf()) { com.example.backup.CompressedJsonBackupCodec.transactionNaturalKey(it) }
@@ -3565,6 +3579,7 @@ object SyncManager {
                     val txTime = t.optLong("tx_timestamp", t.optLong("timestamp", System.currentTimeMillis()))
                     val serverUpdatedMs = resolveServerUpdatedMs(t, txTime)
                     val serverDeleted = t.optBoolean("is_deleted", false)
+                    val lockedClosureUuid = if (t.isNull("locked_closure_uuid")) null else t.optString("locked_closure_uuid").trim().takeIf { it.isNotBlank() }
                     val candidate = Transaction(
                         id = 0,
                         type = t.optString("type", "SPENDING"),
@@ -3579,10 +3594,23 @@ object SyncManager {
                         updatedAt = serverUpdatedMs,
                         syncState = "SYNCED",
                         isDeleted = serverDeleted,
-                        withSpending = t.optBoolean("with_spending", true)
+                        withSpending = t.optBoolean("with_spending", true),
+                        lockedClosureUuid = lockedClosureUuid
                     )
                     val natKey = com.example.backup.CompressedJsonBackupCodec.transactionNaturalKey(candidate)
                     val existing = byUuid[cuuid] ?: byNatural[natKey]
+                    val existingIsLocked = existing != null && (
+                        !existing.lockedClosureUuid.isNullOrBlank() ||
+                            (latestLockedCutoffMs != null && existing.timestamp <= latestLockedCutoffMs)
+                        )
+                    val incomingUnlockedInsideClosedPeriod = existing == null &&
+                        latestLockedCutoffMs != null &&
+                        txTime <= latestLockedCutoffMs &&
+                        lockedClosureUuid.isNullOrBlank()
+                    if (existingIsLocked || incomingUnlockedInsideClosedPeriod) {
+                        if (existing != null && !existing.isDeleted) txCount++
+                        return@forEach
+                    }
                     if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
                         val toSave = candidate.copy(
                             id = existing?.id ?: 0,
@@ -4556,6 +4584,10 @@ object SyncManager {
         enqueue(context, "SPENDING_HISTORY", user, operation, spendingHistoryPayload(user, value, isDeleted = operation == "DELETE"))
     }
 
+    suspend fun enqueueAccountClosure(context: Context, user: String?, closure: com.example.util.AccountClosure) {
+        enqueue(context, "ACCOUNT_CLOSURE", user, "UPSERT", closure.toSyncPayloadJson().toString())
+    }
+
     suspend fun enqueueCurrency(context: Context, user: String?, value: CurrencyItem, operation: String = "UPSERT") {
         enqueue(context, "CURRENCY", user, operation, currencyPayload(user, value, isDeleted = operation == "DELETE"))
     }
@@ -4932,6 +4964,7 @@ object SyncManager {
             .put("piece_quantity", t.pieceQuantity)
             .put("piece_unit_price", t.pieceUnitPrice)
             .put("with_spending", t.withSpending)
+            .put("locked_closure_uuid", t.lockedClosureUuid ?: JSONObject.NULL)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()

@@ -512,6 +512,8 @@ object BackupManager {
                 val spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect()
                 val leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect()
                 val pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect()
+                val accountClosures = db.accountClosureDao().getAllClosuresDirect()
+                    .map { com.example.util.AccountClosure.fromEntity(it) }
                 val deletedDates = prefs.getStringSet("deleted_spending_dates_${rawKey ?: "default"}", emptySet())
                     ?.toList()
                     ?.sorted()
@@ -529,7 +531,8 @@ object BackupManager {
                     leaves = leaves,
                     pieceTypes = pieceTypes,
                     currencies = currencies,
-                    spendingHistories = spendingHistories
+                    spendingHistories = spendingHistories,
+                    accountClosures = accountClosures
                 )
                 totalOperations += wp.activeOperationsCount
                 workerPayloads.add(wp)
@@ -1274,7 +1277,8 @@ object BackupManager {
         val leaves: List<LeaveRecord>,
         val pieceTypes: List<PieceType>,
         val currencies: List<CurrencyItem>,
-        val spendingHistories: List<SpendingHistory> = emptyList()
+        val spendingHistories: List<SpendingHistory> = emptyList(),
+        val accountClosures: List<com.example.util.AccountClosure> = emptyList()
     )
 
     private suspend fun captureLiveWorkerSnapshot(
@@ -1292,7 +1296,9 @@ object BackupManager {
                 leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect(),
                 pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect(),
                 currencies = db.currencyDao().getAllCurrenciesDirect(),
-                spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect()
+                spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect(),
+                accountClosures = db.accountClosureDao().getAllClosuresDirect()
+                    .map { com.example.util.AccountClosure.fromEntity(it) }
             )
         } catch (t: Throwable) {
             Log.w(TAG_BACKUP_RESTORE, "captureLiveWorkerSnapshot skipped for '$workerName': ${t.message}")
@@ -1306,6 +1312,10 @@ object BackupManager {
         backupCreatedAtMs: Long
     ) {
         if (live == null) return
+
+        live.accountClosures.forEach { cl ->
+            roomDb.accountClosureDao().insertIfAbsent(cl.toEntity())
+        }
 
         val restoredSettings = roomDb.salaryDao().getSalarySettingsDirect()
         if (live.settings != null && (restoredSettings == null || live.settings.updatedAt > restoredSettings.updatedAt)) {
@@ -1829,7 +1839,8 @@ object BackupManager {
                                     incomingLeaves = w.leaves,
                                     incomingPieceTypes = w.pieceTypes,
                                     syncStateForRestored = "PENDING",
-                                    incomingSpendingHistories = w.spendingHistories
+                                    incomingSpendingHistories = w.spendingHistories,
+                                    incomingAccountClosures = w.accountClosures
                                 )
                                 if (mergeWithExisting) {
                                     mergeLiveSnapshotIntoRestoredDb(

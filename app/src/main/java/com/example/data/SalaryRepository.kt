@@ -16,6 +16,10 @@ class WriteAccessBlockedException(
     message: String = SyncManager.TRIAL_EXPIRED_MESSAGE
 ) : IllegalStateException(message)
 
+class LockedPeriodWriteException(
+    message: String = com.example.util.AccountClosureGuard.LOCKED_PERIOD_MESSAGE_AR
+) : IllegalStateException(message)
+
 class SalaryRepository(
     private val salaryDao: SalaryDao,
     private val transactionDao: TransactionDao,
@@ -23,7 +27,8 @@ class SalaryRepository(
     private val salaryHistoryDao: SalaryHistoryDao,
     private val leaveDao: LeaveDao,
     private val pieceTypeDao: PieceTypeDao,
-    private val spendingHistoryDao: SpendingHistoryDao? = null
+    private val spendingHistoryDao: SpendingHistoryDao? = null,
+    private val accountClosureDao: AccountClosureDao? = null
 ) {
     private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
         object Key : CoroutineContext.Key<SystemWriteElement>
@@ -125,6 +130,28 @@ class SalaryRepository(
             Log.e("SalaryRepository", "Error reading piece types", e)
             emit(emptyList())
         }
+
+    val accountClosures: Flow<List<AccountClosureEntity>> =
+        (accountClosureDao?.getAllClosures() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
+            .catch { e ->
+                Log.e("SalaryRepository", "Error reading account closures", e)
+                emit(emptyList())
+            }
+
+    suspend fun getAllClosuresDirect(): List<AccountClosureEntity> =
+        accountClosureDao?.getAllClosuresDirect() ?: emptyList()
+
+    suspend fun getLatestClosedCutoffMs(): Long? =
+        accountClosureDao?.getLatestClosedCutoffMs()
+
+    suspend fun insertClosureIfAbsent(closure: AccountClosureEntity): Long {
+        checkWriteAllowed()
+        return accountClosureDao?.insertIfAbsent(closure) ?: -1L
+    }
+
+    suspend fun updateClosureSyncState(clientUuid: String, syncState: String) {
+        accountClosureDao?.updateSyncState(clientUuid, syncState)
+    }
 
     suspend fun getAllPieceTypesDirect(): List<PieceType> {
         return try {
@@ -269,23 +296,73 @@ class SalaryRepository(
         salaryDao.insertOrUpdateSalarySettings(settings)
     }
 
-    suspend fun insertTransaction(transaction: Transaction) {
+    suspend fun insertTransaction(
+        transaction: Transaction,
+        allowInternalClosureSettlement: Boolean = false
+    ) {
         checkWriteAllowed()
+        val closures = getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+        if (closures.isNotEmpty() && !allowInternalClosureSettlement) {
+            val existing = if (transaction.id > 0) {
+                transactionDao.getTransactionByIdDirect(transaction.id)
+            } else {
+                transactionDao.getTransactionByClientUuid(transaction.clientUuid)
+            }
+            val check = if (existing != null) {
+                com.example.util.AccountClosureGuard.canMutateTransaction(existing, transaction.timestamp, closures)
+            } else {
+                com.example.util.AccountClosureGuard.canInsertTransactionAt(
+                    timestampMs = transaction.timestamp,
+                    type = transaction.type,
+                    closures = closures,
+                    allowInternalSettlementCreation = false
+                )
+            }
+            if (check is com.example.util.ClosureGuardResult.Blocked) {
+                throw LockedPeriodWriteException(check.messageAr)
+            }
+        }
         transactionDao.insertTransaction(transaction)
     }
 
     suspend fun deleteTransaction(transaction: Transaction) {
         checkWriteAllowed()
+        val closures = getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+        if (closures.isNotEmpty() || !transaction.lockedClosureUuid.isNullOrBlank()) {
+            val existing = if (transaction.id > 0) {
+                transactionDao.getTransactionByIdDirect(transaction.id) ?: transaction
+            } else {
+                transaction
+            }
+            val check = com.example.util.AccountClosureGuard.canMutateTransaction(existing, null, closures)
+            if (check is com.example.util.ClosureGuardResult.Blocked) {
+                throw LockedPeriodWriteException(check.messageAr)
+            }
+        }
         transactionDao.softDeleteTransactionById(transaction.id)
     }
 
     suspend fun deleteTransactionById(id: Int) {
         checkWriteAllowed()
+        val closures = getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+        if (closures.isNotEmpty()) {
+            val existing = transactionDao.getTransactionByIdDirect(id)
+            if (existing != null) {
+                val check = com.example.util.AccountClosureGuard.canMutateTransaction(existing, null, closures)
+                if (check is com.example.util.ClosureGuardResult.Blocked) {
+                    throw LockedPeriodWriteException(check.messageAr)
+                }
+            }
+        }
         transactionDao.softDeleteTransactionById(id)
     }
 
     suspend fun deleteAllTransactions() {
         checkWriteAllowed()
+        val latestLocked = getLatestClosedCutoffMs()
+        if (latestLocked != null && latestLocked > 0L) {
+            throw LockedPeriodWriteException(com.example.util.AccountClosureGuard.LOCKED_PERIOD_MESSAGE_AR)
+        }
         transactionDao.deleteAllTransactions()
     }
 }

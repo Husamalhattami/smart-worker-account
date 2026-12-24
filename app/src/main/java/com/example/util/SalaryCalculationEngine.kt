@@ -133,7 +133,8 @@ object SalaryCalculationEngine {
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        weeklySchedules: List<WeeklyWorkSchedule> = emptyList()
     ): SalaryMetrics {
         val calStartRaw = Calendar.getInstance().apply { timeInMillis = settings.startWorkDate }
         val isIntradayStart = calStartRaw.get(Calendar.HOUR_OF_DAY) != 0 ||
@@ -196,22 +197,26 @@ object SalaryCalculationEngine {
             }
 
             currentDailyRate = resolveDailyRateForDay(startOfDayMs(minOf(nowMs, effectiveEndMs)), settings, activeHistories)
-            val currentHourlyRate = currentDailyRate / 12.0
+            val currentDayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(
+                startOfDayMs(minOf(nowMs, effectiveEndMs)),
+                weeklySchedules
+            )
+            val currentHourlyRate = currentDailyRate / currentDayScheduledHours
 
             // Skip ABSENCE deductions on any day covered by an official LeaveRecord
             val validAbsenceTxs = activeTxList.filter { tx ->
                 tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
             }
 
-            val totalAbsenceHours = validAbsenceTxs.sumOf {
-                if (it.amount <= 0.0) 12.0 else it.amount
-            } + (settings.priorAbsenceCount * 12.0)
+            var totalAbsenceDaysEquiv = settings.priorAbsenceCount.toDouble()
 
             for (tx in validAbsenceTxs) {
                 val txDayMs = startOfDayMs(tx.timestamp)
-                val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(txDayMs, weeklySchedules)
+                val txHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
                 val txRate = resolveDailyRateForDay(txDayMs, settings, activeHistories)
-                val ded = txHours * (txRate / 12.0)
+                val ded = WorkScheduleResolver.calculateHourlyAbsenceDeduction(txRate, txHours, dayScheduledHours)
+                totalAbsenceDaysEquiv += minOf(1.0, txHours / dayScheduledHours)
                 if (txDayMs < todayMidnightMs) {
                     priorAbsenceDeduction += ded
                 } else if (txDayMs == todayMidnightMs) {
@@ -219,9 +224,9 @@ object SalaryCalculationEngine {
                 }
             }
             // Prior absence count always belongs to accumulated prior days
-            priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * currentHourlyRate
+            priorAbsenceDeduction += settings.priorAbsenceCount * currentDayScheduledHours * currentHourlyRate
 
-            absenceCount = totalAbsenceHours / 12.0
+            absenceCount = totalAbsenceDaysEquiv
         }
 
         val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
@@ -297,7 +302,8 @@ object SalaryCalculationEngine {
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
         cutoffDateMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        weeklySchedules: List<WeeklyWorkSchedule> = emptyList()
     ): WorkerBalanceBreakdownResult {
         val activeTxsAll = txList.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -382,9 +388,10 @@ object SalaryCalculationEngine {
                     val dayAbsTxs = activeTxs.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
+                    val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
                     for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                        val ded = absHours * (dayDailyRate / 12.0)
+                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                        val ded = WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayDailyRate, absHours, dayScheduledHours)
                         if (dayMs < todayMidnightMs) {
                             priorAbsenceDeduction += ded
                         } else if (dayMs == todayMidnightMs) {
@@ -397,7 +404,7 @@ object SalaryCalculationEngine {
 
             if (priorSettlement == null && settings.priorAbsenceCount > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                priorAbsenceDeduction += settings.priorAbsenceCount * currentDailyRate
             }
         }
 
@@ -436,7 +443,8 @@ object SalaryCalculationEngine {
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord>,
-        cutOffDateMs: Long
+        cutOffDateMs: Long,
+        weeklySchedules: List<WeeklyWorkSchedule> = emptyList()
     ): SettlementComputation {
         val activeTxsAll = txList.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -481,9 +489,10 @@ object SalaryCalculationEngine {
                     val dayAbsTxs = activeTxList.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
+                    val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
                     for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                        absenceDeduction += absHours * (dayRate / 12.0)
+                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                        absenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayRate, absHours, dayScheduledHours)
                     }
                 }
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
@@ -491,7 +500,7 @@ object SalaryCalculationEngine {
 
             if (settings.priorAbsenceCount > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                absenceDeduction += settings.priorAbsenceCount * currentDailyRate
             }
         }
 
@@ -530,13 +539,16 @@ object SalaryCalculationEngine {
         settings: SalarySettings,
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
-        leaves: List<LeaveRecord> = emptyList()
+        leaves: List<LeaveRecord> = emptyList(),
+        weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
+        lockedClosures: List<AccountClosure> = emptyList()
     ): SettlementRepairResult {
         val activeAll = txList.filter { !it.isDeleted }
         val settlementTxs = activeAll.filter { it.type == "SETTLEMENT" }.sortedBy { it.timestamp }
         if (settlementTxs.isEmpty()) {
             return SettlementRepairResult(emptyList(), null, changed = false)
         }
+        val latestLockedCutoffMs = AccountClosureGuard.latestClosedCutoffMs(lockedClosures)
 
         val activeLeaves = leaves.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
@@ -560,12 +572,30 @@ object SalaryCalculationEngine {
 
         val updatedSettlements = mutableListOf<Transaction>()
         var finalSettlementNet = initialOpening
+        var latestSettlementWasLocked = false
         var isFirstPeriod = true
 
         for (sTx in settlementTxs) {
             val sCutoffMs = sTx.timestamp
-            val startMidnightMs = startOfDayMs(prevStartMs)
+            val isLockedSettlement = !sTx.lockedClosureUuid.isNullOrBlank() ||
+                (latestLockedCutoffMs != null && sCutoffMs <= latestLockedCutoffMs)
+
             val cutoffMidnightMs = startOfDayMs(sCutoffMs)
+            if (isLockedSettlement) {
+                // Phase 8 immutability: NEVER recalculate or alter a settlement inside a closed period
+                finalSettlementNet = sTx.amount
+                prevOpening = sTx.amount
+                prevStartMs = Calendar.getInstance().apply {
+                    timeInMillis = cutoffMidnightMs
+                    add(Calendar.DAY_OF_YEAR, 1)
+                }.timeInMillis
+                latestSettlementWasLocked = true
+                isFirstPeriod = false
+                continue
+            }
+
+            latestSettlementWasLocked = false
+            val startMidnightMs = startOfDayMs(prevStartMs)
 
             val activeTxList = activeAll.filter {
                 it.timestamp >= startMidnightMs &&
@@ -592,9 +622,10 @@ object SalaryCalculationEngine {
                         val dayAbsTxs = activeTxList.filter { tx ->
                             tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                         }
+                        val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
                         for (tx in dayAbsTxs) {
-                            val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
-                            periodAbsenceDeduction += absHours * (dayRate / 12.0)
+                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                            periodAbsenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayRate, absHours, dayScheduledHours)
                         }
                     }
                     calcCal.add(Calendar.DAY_OF_YEAR, 1)
@@ -602,7 +633,7 @@ object SalaryCalculationEngine {
 
                 if (isFirstPeriod && settings.priorAbsenceCount > 0) {
                     val rate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                    periodAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (rate / 12.0)
+                    periodAbsenceDeduction += settings.priorAbsenceCount * rate
                 }
             }
 
@@ -635,7 +666,8 @@ object SalaryCalculationEngine {
             isFirstPeriod = false
         }
 
-        val openingChanged = kotlin.math.abs(settings.openingBalance - finalSettlementNet) > 0.01
+        val openingChanged = !latestSettlementWasLocked &&
+            kotlin.math.abs(settings.openingBalance - finalSettlementNet) > 0.01
         return SettlementRepairResult(
             updatedSettlements = updatedSettlements,
             updatedOpeningBalance = if (openingChanged) finalSettlementNet else null,

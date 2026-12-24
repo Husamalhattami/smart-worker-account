@@ -215,6 +215,167 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _guestTrialState = MutableStateFlow(com.example.util.GuestTrialManager.loadState(sharedPrefs))
     val guestTrialState: StateFlow<com.example.util.GuestTrialState> = _guestTrialState.asStateFlow()
 
+    fun currentWorkSchedules(): List<com.example.util.WeeklyWorkSchedule> {
+        return _companySettings.value.workSchedules.filter { !it.isDeleted }
+    }
+
+    fun approveDailyReport(dayMs: Long = System.currentTimeMillis()): Boolean {
+        val workerKey = activeUser.value?.trim().orEmpty().ifBlank { "default" }
+        val newlyApproved = com.example.util.DailyReportApprovalStore.approveDayOnce(sharedPrefs, workerKey, dayMs)
+        if (newlyApproved) {
+            _userNotice.tryEmit("✅ تم اعتماد التقرير اليومي وترحيل مستحقات اليوم مرة واحدة فقط")
+        } else {
+            _userNotice.tryEmit("ℹ️ تم اعتماد هذا التقرير اليومي مسبقاً ولا يمكن ترحيله مرتين")
+        }
+        return newlyApproved
+    }
+
+    fun isTransactionLocked(tx: Transaction): Boolean {
+        val closures = accountClosuresState.value.map { com.example.util.AccountClosure.fromEntity(it) }
+        return !com.example.util.AccountClosureGuard.canMutateTransaction(tx, null, closures).isAllowed
+    }
+
+    fun performAccountClosure(cutoffDateMs: Long, note: String = "", onResult: ((Boolean, String) -> Unit)? = null) {
+        viewModelScope.launch {
+            val canWrite = enforceWriteAccess()
+            val workerKey = activeUser.value?.trim().orEmpty().ifBlank { "default" }
+            val cloudAcc = localAccountState.value
+            val hasOwnerPermission = cloudAcc?.isAuthenticatedUser == true ||
+                _guestTrialState.value.isGuestTrialActive ||
+                cloudAcc == null
+            val existingClosures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+
+            val guard = com.example.util.AccountClosureGuard.validateNewClosure(
+                cutoffDateMs = cutoffDateMs,
+                existingClosures = existingClosures,
+                canWrite = canWrite,
+                hasOwnerPermission = hasOwnerPermission,
+                workerKey = workerKey
+            )
+            if (guard is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${guard.messageAr}")
+                onResult?.invoke(false, guard.messageAr)
+                return@launch
+            }
+
+            try {
+                val db = AppDatabase.getDatabaseForUser(getApplication(), activeUser.value)
+                val settingsNow = repository.getSalarySettingsDirect() ?: SalarySettings()
+                val txList = repository.getAllTransactionsDirect()
+                val histories = repository.getAllSalaryHistoriesDirect()
+                val leaves = repository.getAllLeavesDirect()
+                val schedules = currentWorkSchedules()
+
+                val plan = SalaryCalculationEngine.computeSettlementPlan(
+                    settings = settingsNow,
+                    txList = txList,
+                    salaryHistories = histories,
+                    leaves = leaves,
+                    cutOffDateMs = cutoffDateMs,
+                    weeklySchedules = schedules
+                )
+                val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+                    settings = settingsNow,
+                    txList = txList,
+                    salaryHistories = histories,
+                    leaves = leaves,
+                    cutoffDateMs = cutoffDateMs,
+                    nowMs = plan.effectiveCutoffMs,
+                    weeklySchedules = schedules
+                )
+                val now = System.currentTimeMillis()
+                val closureUuid = com.example.util.AccountClosureGuard.deterministicClosureUuid(workerKey, plan.effectiveCutoffMs)
+                val activePeriodTxs = txList.filter {
+                    !it.isDeleted &&
+                        it.timestamp >= plan.priorStartMidnightMs &&
+                        it.timestamp <= plan.effectiveCutoffMs &&
+                        it.type != "SETTLEMENT" &&
+                        it.type != "OPENING_BALANCE" &&
+                        !(it.type == "ABSENCE" && !it.withSpending)
+                }
+                val spendingTotal = activePeriodTxs.filter { it.type == "SPENDING" }.sumOf { it.amount }
+                val drawTotal = activePeriodTxs.filter { it.type == "DRAW" }.sumOf { it.amount }
+                val depositTotal = activePeriodTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+
+                val trimmedNote = note.trim().ifBlank { "إقفال وتدوير حساب" }
+                val settlementTxUuid = java.util.UUID.nameUUIDFromBytes("settlement:$closureUuid".toByteArray(Charsets.UTF_8)).toString()
+                val settlementTx = Transaction(
+                    type = "SETTLEMENT",
+                    amount = plan.settlementAmount,
+                    timestamp = plan.effectiveCutoffMs,
+                    voiceText = "🔒 $trimmedNote (فترة مقفلة)",
+                    clientUuid = settlementTxUuid,
+                    updatedAt = now,
+                    syncState = "PENDING",
+                    lockedClosureUuid = closureUuid
+                )
+                val closure = com.example.util.AccountClosure(
+                    clientUuid = closureUuid,
+                    workerKey = workerKey,
+                    periodStartMs = plan.priorStartMidnightMs,
+                    periodEndMs = plan.effectiveCutoffMs,
+                    netBalanceCarriedForward = plan.settlementAmount,
+                    earnedTotal = breakdown.totalEarned,
+                    spendingTotal = spendingTotal,
+                    drawTotal = drawTotal,
+                    depositTotal = depositTotal,
+                    absenceDeductionTotal = maxOf(0.0, breakdown.totalDeductions - spendingTotal - drawTotal),
+                    settlementTxUuid = settlementTx.clientUuid,
+                    note = trimmedNote,
+                    closedByUserId = cloudAcc?.supabaseUserId ?: "local-owner",
+                    closedAtMs = now,
+                    updatedAt = now,
+                    syncState = "PENDING",
+                    isLocked = true
+                )
+
+                val insertedRowId = db.accountClosureDao().insertIfAbsent(closure.toEntity())
+                if (insertedRowId <= 0L) {
+                    val msg = com.example.util.AccountClosureGuard.DUPLICATE_CLOSURE_MESSAGE_AR
+                    _userNotice.tryEmit("🔒 $msg")
+                    onResult?.invoke(false, msg)
+                    return@launch
+                }
+
+                plan.openingBaselineTxToInsert?.let { baseline ->
+                    val baselineLocked = baseline.copy(lockedClosureUuid = closureUuid)
+                    repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineLocked)
+                }
+
+                repository.insertTransaction(settlementTx, allowInternalClosureSettlement = true)
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
+
+                val rolledSettings = settingsNow.copy(
+                    openingBalance = plan.settlementAmount,
+                    startWorkDate = plan.nextPeriodStartMs,
+                    stopWorkDate = null,
+                    isWorkPaused = false,
+                    priorAbsenceCount = 0,
+                    priorSpendingsAmount = 0.0,
+                    priorDrawsAmount = 0.0,
+                    updatedAt = now,
+                    syncState = "PENDING"
+                )
+                repository.insertOrUpdateSalarySettings(rolledSettings)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, rolledSettings)
+                SyncManager.enqueueAccountClosure(getApplication(), activeUser.value, closure)
+
+                val currLabel = settingsNow.currency.ifBlank { "ريال يمني" }
+                val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+                val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
+                val msg = "🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح"
+                _userNotice.tryEmit(msg)
+                speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
+                onResult?.invoke(true, msg)
+            } catch (t: Throwable) {
+                val msg = "تعذّر تنفيذ الإقفال والتدوير: ${t.message ?: "خطأ غير متوقع"}"
+                _userNotice.tryEmit("❌ $msg")
+                onResult?.invoke(false, msg)
+            }
+        }
+    }
+
     fun saveCompanySettings(updated: com.example.util.CompanySettings) {
         val pending = updated.copy(
             updatedAt = System.currentTimeMillis(),
@@ -225,12 +386,35 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _companySettings.value = saved
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                // Mirror into normalized Room weekly_work_schedules table for Phase 6 parity
+                val schedDao = AppDatabase.getDatabaseForUser(getApplication(), activeUser.value).weeklyWorkScheduleDao()
+                val incoming = saved.workSchedules
+                val incomingUuids = incoming.filter { !it.isDeleted }.map { it.clientUuid }.toSet()
+                schedDao.getAllSchedulesDirect().forEach { existing ->
+                    if (existing.clientUuid !in incomingUuids) {
+                        schedDao.softDeleteByClientUuid(existing.clientUuid, saved.updatedAt)
+                    }
+                }
+                incoming.forEach { ws ->
+                    schedDao.insertOrUpdate(
+                        com.example.data.WeeklyWorkScheduleEntity(
+                            name = ws.name,
+                            hoursPerDay = ws.hoursPerDay,
+                            daysOfWeekCsv = ws.daysOfWeek.sorted().joinToString(","),
+                            isActive = ws.isActive,
+                            clientUuid = ws.clientUuid,
+                            updatedAt = ws.updatedAt,
+                            syncState = "PENDING",
+                            isDeleted = ws.isDeleted
+                        )
+                    )
+                }
                 SyncManager.enqueueCompanySettings(getApplication(), saved)
             } catch (e: Exception) {
-                Log.w("SalaryViewModel", "Failed to enqueue company settings sync: ${e.message}")
+                Log.w("SalaryViewModel", "Failed to save/enqueue company settings sync: ${e.message}")
             }
         }
-        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة ومزامنتها")
+        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة وجداول الدوام ومزامنتها")
     }
 
     fun updateConfigurableTrialPolicy(policy: com.example.util.ConfigurableTrialPolicy) {
@@ -501,7 +685,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.salaryHistoryDao(),
             userDb.leaveDao(),
             userDb.pieceTypeDao(),
-            userDb.spendingHistoryDao()
+            userDb.spendingHistoryDao(),
+            userDb.accountClosureDao()
         )
     }
 
@@ -549,6 +734,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     val pieceTypesState: StateFlow<List<PieceType>> = currentRepoFlow
         .flatMapLatest { it.allPieceTypes }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val accountClosuresState: StateFlow<List<AccountClosureEntity>> = currentRepoFlow
+        .flatMapLatest { it.accountClosures }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _currentDayStartMs = MutableStateFlow(SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis()))
@@ -3358,7 +3547,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            cutoffDateMs = cutoffDateMs
+            cutoffDateMs = cutoffDateMs,
+            weeklySchedules = currentWorkSchedules()
         )
         return WorkerBalanceBreakdown(
             netBalance = result.netBalance,
@@ -3382,7 +3572,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            nowMs = nowMs
+            nowMs = nowMs,
+            weeklySchedules = currentWorkSchedules()
         )
     }
 
@@ -3411,14 +3602,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (tx.type == "SETTLEMENT" || tx.type == "OPENING_BALANCE") return 0.0
             val dayMs = SalaryCalculationEngine.startOfDayMs(tx.timestamp)
             val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, currentSettings, salaryHistories)
-            val hourlyRate = dailyRate / 12.0
+            val scheduledHours = com.example.util.WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, currentWorkSchedules())
             return when (tx.type) {
                 "DEPOSIT", "PIECE_WORK" -> +tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
-                    val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
-                    -(hrs * hourlyRate)
+                    val hrs = if (tx.amount <= 0.0) scheduledHours else tx.amount
+                    -com.example.util.WorkScheduleResolver.calculateHourlyAbsenceDeduction(dailyRate, hrs, scheduledHours)
                 }
                 else -> 0.0
             }
@@ -3435,58 +3626,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     // Explicitly Settle and Lock current active period: turns current net balance into new opening balance, resets active counters
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
-        viewModelScope.launch {
-            if (!enforceWriteAccess()) return@launch
-            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
-            val txList = repository.getAllTransactionsDirect()
-            val salaryHistories = repository.getAllSalaryHistoriesDirect()
-            val leaves = repository.getAllLeavesDirect()
-
-            val plan = SalaryCalculationEngine.computeSettlementPlan(
-                settings = currentSettings,
-                txList = txList,
-                salaryHistories = salaryHistories,
-                leaves = leaves,
-                cutOffDateMs = cutOffDateMs
-            )
-
-            // 1. Preserve pre-settlement baseline if not yet stored as OPENING_BALANCE
-            plan.openingBaselineTxToInsert?.let { baselineTx ->
-                repository.insertTransaction(baselineTx)
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
-            }
-
-            // 2. Record chronological SETTLEMENT transaction into database with effective cutoff timestamp
-            val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
-            val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
-            val settlementTx = Transaction(
-                type = "SETTLEMENT",
-                amount = plan.settlementAmount,
-                timestamp = plan.effectiveCutoffMs,
-                voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد"
-            )
-            repository.insertTransaction(settlementTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
-
-            // 3. Update baseline settings for the new period starting on nextPeriodStartMs
-            val updated = currentSettings.copy(
-                openingBalance = plan.settlementAmount,
-                startWorkDate = plan.nextPeriodStartMs,
-                stopWorkDate = null,
-                isWorkPaused = false,
-                priorAbsenceCount = 0,
-                priorSpendingsAmount = 0.0,
-                priorDrawsAmount = 0.0,
-                updatedAt = System.currentTimeMillis(),
-                syncState = "PENDING"
-            )
-            repository.insertOrUpdateSalarySettings(updated)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
-            repairSettlementBalancesIfNeeded(repository)
-            val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
-            _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح")
-            speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
-        }
+        performAccountClosure(
+            cutoffDateMs = cutOffDateMs,
+            note = "تصفية وإقفال حساب وتدوير الرصيد"
+        )
     }
 
     private suspend fun repairSettlementBalancesIfNeeded(repo: SalaryRepository) {
@@ -3496,11 +3639,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
         val salaryHistories = repo.getAllSalaryHistoriesDirect()
         val leaves = repo.getAllLeavesDirect()
+        val lockedClosures = repo.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
         val repair = SalaryCalculationEngine.computeSettlementRepairs(
             settings = currentSettings,
             txList = txList,
             salaryHistories = salaryHistories,
-            leaves = leaves
+            leaves = leaves,
+            weeklySchedules = currentWorkSchedules(),
+            lockedClosures = lockedClosures
         )
         if (!repair.changed) return
 
@@ -3778,7 +3924,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     txList = txList,
                     salaryHistories = effectiveHistories,
                     leaves = leaves,
-                    cutOffDateMs = nowMs
+                    cutOffDateMs = nowMs,
+                    weeklySchedules = currentWorkSchedules()
                 )
                 plan.openingBaselineTxToInsert?.let { baselineTx ->
                     repository.insertTransaction(baselineTx)
@@ -3988,6 +4135,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val targetTs = customTimestamp ?: System.currentTimeMillis()
+            val closures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+            val lockCheck = com.example.util.AccountClosureGuard.canInsertTransactionAt(targetTs, "PIECE_WORK", closures)
+            if (lockCheck is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${lockCheck.messageAr}")
+                return@launch
+            }
             val totalAmount = MoneyUtils.roundMoney2(quantity * pieceType.unitPrice)
             val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
@@ -3995,7 +4149,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val tx = Transaction(
                 type = "PIECE_WORK",
                 amount = totalAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = targetTs,
                 voiceText = finalNote,
                 pieceName = pieceType.name,
                 pieceQuantity = quantity,
@@ -4038,11 +4192,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val targetTs = customTimestamp ?: System.currentTimeMillis()
+            val closures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+            val lockCheck = com.example.util.AccountClosureGuard.canInsertTransactionAt(targetTs, type, closures)
+            if (lockCheck is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${lockCheck.messageAr}")
+                return@launch
+            }
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)
             val tx = Transaction(
                 type = type,
                 amount = normalizedAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = targetTs,
                 voiceNotePath = audioPath,
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
@@ -4222,6 +4383,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteTransaction(tx: Transaction) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val closures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+            val lockCheck = com.example.util.AccountClosureGuard.canMutateTransaction(tx, null, closures)
+            if (lockCheck is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${lockCheck.messageAr}")
+                return@launch
+            }
             if (tx.type == "SPENDING") {
                 val cal = Calendar.getInstance().apply {
                     timeInMillis = tx.timestamp
@@ -4265,6 +4432,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
+            val closures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+            val targetCheck = if (oldTx != null) {
+                com.example.util.AccountClosureGuard.canMutateTransaction(oldTx, tx.timestamp, closures)
+            } else {
+                com.example.util.AccountClosureGuard.canMutateTransaction(tx, tx.timestamp, closures)
+            }
+            if (targetCheck is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${targetCheck.messageAr}")
+                return@launch
+            }
             val updatedTx = tx.copy(
                 amount = if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount),
                 updatedAt = System.currentTimeMillis(),

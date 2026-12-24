@@ -21,9 +21,17 @@ data class CompanySettings(
     val phone: String = "",
     val email: String = "",
     val notes: String = "",
+    val workSchedulesJson: String = "[]",
     val updatedAt: Long = System.currentTimeMillis(),
     val syncState: String = "PENDING"
 ) {
+    val workSchedules: List<WeeklyWorkSchedule>
+        get() = WorkScheduleResolver.fromJsonArrayString(workSchedulesJson)
+
+    fun withWorkSchedules(schedules: List<WeeklyWorkSchedule>): CompanySettings {
+        return copy(workSchedulesJson = WorkScheduleResolver.toJsonArrayString(schedules))
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("companyName", companyName.trim())
         .put("workStartTime", workStartTime.trim().ifBlank { "08:00" })
@@ -34,6 +42,7 @@ data class CompanySettings(
         .put("phone", phone.trim())
         .put("email", email.trim())
         .put("notes", notes.trim())
+        .put("workSchedulesJson", workSchedulesJson.ifBlank { "[]" })
         .put("updatedAt", updatedAt)
         .put("syncState", syncState)
 
@@ -47,11 +56,18 @@ data class CompanySettings(
         .put("phone", phone.trim())
         .put("email", email.trim())
         .put("notes", notes.trim())
+        .put("work_schedules_json", workSchedulesJson.ifBlank { "[]" })
         .put("updated_at_ms", updatedAt)
 
     companion object {
         fun fromJson(obj: JSONObject?): CompanySettings {
             if (obj == null) return CompanySettings()
+            val rawSchedules = when {
+                obj.has("workSchedulesJson") -> obj.optString("workSchedulesJson", "[]")
+                obj.has("work_schedules_json") -> obj.optString("work_schedules_json", "[]")
+                obj.optJSONArray("work_schedules") != null -> obj.optJSONArray("work_schedules")?.toString() ?: "[]"
+                else -> "[]"
+            }.ifBlank { "[]" }
             return CompanySettings(
                 companyName = obj.optString("companyName", obj.optString("company_name", "")).trim(),
                 workStartTime = obj.optString("workStartTime", obj.optString("work_start_time", "08:00")).trim().ifBlank { "08:00" },
@@ -62,6 +78,7 @@ data class CompanySettings(
                 phone = obj.optString("phone", "").trim(),
                 email = obj.optString("email", "").trim(),
                 notes = obj.optString("notes", "").trim(),
+                workSchedulesJson = rawSchedules,
                 updatedAt = obj.optLong("updatedAt", obj.optLong("updated_at_ms", System.currentTimeMillis())),
                 syncState = obj.optString("syncState", "PENDING").ifBlank { "PENDING" }
             )

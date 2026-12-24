@@ -29,6 +29,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE syncState != 'SYNCED'")
     suspend fun getUnsyncedTransactions(): List<Transaction>
 
+    @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
+    suspend fun getTransactionByIdDirect(id: Int): Transaction?
+
     @Query("SELECT * FROM transactions WHERE clientUuid = :clientUuid LIMIT 1")
     suspend fun getTransactionByClientUuid(clientUuid: String): Transaction?
 
@@ -202,4 +205,49 @@ interface PieceTypeDao {
 
     @Query("DELETE FROM piece_types")
     suspend fun deleteAllPieceTypes()
+}
+
+@Dao
+interface WeeklyWorkScheduleDao {
+    @Query("SELECT * FROM weekly_work_schedules WHERE isDeleted = 0 ORDER BY updatedAt DESC")
+    fun getAllSchedules(): Flow<List<WeeklyWorkScheduleEntity>>
+
+    @Query("SELECT * FROM weekly_work_schedules WHERE isDeleted = 0 ORDER BY updatedAt DESC")
+    suspend fun getAllSchedulesDirect(): List<WeeklyWorkScheduleEntity>
+
+    @Query("SELECT * FROM weekly_work_schedules WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getByClientUuid(clientUuid: String): WeeklyWorkScheduleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdate(schedule: WeeklyWorkScheduleEntity): Long
+
+    @Query("UPDATE weekly_work_schedules SET isDeleted = 1, isActive = 0, updatedAt = :updatedAt, syncState = 'PENDING' WHERE clientUuid = :clientUuid")
+    suspend fun softDeleteByClientUuid(clientUuid: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM weekly_work_schedules")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface AccountClosureDao {
+    @Query("SELECT * FROM account_closures ORDER BY periodEndMs DESC")
+    fun getAllClosures(): Flow<List<AccountClosureEntity>>
+
+    @Query("SELECT * FROM account_closures ORDER BY periodEndMs DESC")
+    suspend fun getAllClosuresDirect(): List<AccountClosureEntity>
+
+    @Query("SELECT * FROM account_closures WHERE clientUuid = :clientUuid LIMIT 1")
+    suspend fun getByClientUuid(clientUuid: String): AccountClosureEntity?
+
+    @Query("SELECT MAX(periodEndMs) FROM account_closures WHERE isLocked = 1")
+    suspend fun getLatestClosedCutoffMs(): Long?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(closure: AccountClosureEntity): Long
+
+    @Query("UPDATE account_closures SET syncState = :syncState WHERE clientUuid = :clientUuid")
+    suspend fun updateSyncState(clientUuid: String, syncState: String)
+
+    @Query("DELETE FROM account_closures")
+    suspend fun deleteAll()
 }
