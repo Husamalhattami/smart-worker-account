@@ -3796,6 +3796,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
             val txList = repository.getAllTransactionsDirect()
             val historiesList = repository.getAllSalaryHistoriesDirect()
+            val latestSettlement = txList.filter { !it.isDeleted && it.type == "SETTLEMENT" }.maxOfOrNull { it.timestamp }
+            val priorInputsChangedAfterClose = latestSettlement != null && (
+                priorAbsences != current.priorAbsenceCount ||
+                    kotlin.math.abs(priorSpendings - current.priorSpendingsAmount) > 0.01 ||
+                    kotlin.math.abs(priorDraws - current.priorDrawsAmount) > 0.01
+                )
+            if (priorInputsChangedAfterClose) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل الأرصدة السابقة بعد إقفال الفترة المالية. سجّل التعديل كحركة مالية جديدة.")
+                return@launch
+            }
+            if (latestSettlement != null && startDate != current.startWorkDate && startDate <= latestSettlement) {
+                _userNotice.tryEmit("🔒 تاريخ بداية العمل الجديد لا يمكن إرجاعه إلى فترة مالية مقفلة.")
+                return@launch
+            }
 
             val requestedCurrency = currency.trim().ifBlank { current.currency.ifBlank { "ريال يمني" } }
             val hasFinData = SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(txList, historiesList)
@@ -3809,26 +3823,29 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
             val targetWorkerForSync = employeeName.ifBlank { activeUser.value }
 
-            // Check if monthly salary rate changed mid-period after active elapsed work
-            var finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
-            var finalStartDate = startDate
-            var finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
-            var finalPriorSpendings = priorSpendings
-            var finalPriorDraws = priorDraws
+            // A mid-period salary change is effective from the next day. Do not auto-close
+            // the current day here; daily-report approval/settlement owns that transition.
+            val finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
+            val finalStartDate = startDate
+            val finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
+            val finalPriorSpendings = priorSpendings
+            val finalPriorDraws = priorDraws
 
             val nowMs = System.currentTimeMillis()
-            val hasPriorDaysOrTx = SalaryCalculationEngine.startOfDayMs(current.startWorkDate) < SalaryCalculationEngine.startOfDayMs(nowMs) ||
+            val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
+            val hasPriorDaysOrTx = SalaryCalculationEngine.startOfDayMs(current.startWorkDate) < todayMidnight ||
                 txList.any { !it.isDeleted && it.type != "OPENING_BALANCE" && it.type != "SETTLEMENT" }
-
-            if (resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
-                current.monthlySalary > 0.0 &&
+            val salaryChangedMidPeriod = resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
+                current.monthlySalary.isFinite() && current.monthlySalary > 0.0 &&
                 kotlin.math.abs(resolvedSalary - current.monthlySalary) > 0.01 &&
                 startDate == current.startWorkDate && hasPriorDaysOrTx
-            ) {
-                val leaves = repository.getAllLeavesDirect()
+
+            if (salaryChangedMidPeriod) {
                 val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
-                var effectiveHistories = historiesList
-                if (effectiveHistories.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }) {
+                val hasBaseline = historiesList.any {
+                    !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight
+                }
+                if (!hasBaseline && !isFinancialDateClosed(startMidnight)) {
                     val prevHist = SalaryHistory(
                         monthlySalary = current.monthlySalary,
                         dailyRate = MoneyUtils.roundMoney2(current.monthlySalary / 30.0),
@@ -3837,36 +3854,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     )
                     repository.insertSalaryHistory(prevHist)
                     SyncManager.enqueueSalaryHistory(getApplication(), targetWorkerForSync, prevHist)
-                    effectiveHistories = effectiveHistories + prevHist
                 }
-
-                val plan = SalaryCalculationEngine.computeSettlementPlan(
-                    settings = current,
-                    txList = txList,
-                    salaryHistories = effectiveHistories,
-                    leaves = leaves,
-                    cutOffDateMs = nowMs
-                )
-                plan.openingBaselineTxToInsert?.let { baselineTx ->
-                    repository.insertTransaction(baselineTx)
-                    SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, baselineTx)
-                }
-
-                finalOpeningBalance = plan.settlementAmount
-                finalStartDate = plan.nextPeriodStartMs
-
-                val settlementTx = Transaction(
-                    type = "SETTLEMENT",
-                    amount = plan.settlementAmount,
-                    timestamp = plan.effectiveCutoffMs,
-                    voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${formatReportAmount(resolvedSalary)} (الراتب السابق: ${formatReportAmount(current.monthlySalary)})"
-                )
-                repository.insertTransaction(settlementTx)
-                SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, settlementTx)
-
-                finalPriorAbsences = 0
-                finalPriorSpendings = 0.0
-                finalPriorDraws = 0.0
             }
 
             val updated = current.copy(
@@ -3916,7 +3904,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             if (resolvedWorkMode != "PIECE" && resolvedSalary > 0.0) {
-                val calMidnight = SalaryCalculationEngine.startOfDayMs(finalStartDate)
+                val salaryEffectiveDate = if (salaryChangedMidPeriod) {
+                    Calendar.getInstance().apply {
+                        timeInMillis = SalaryCalculationEngine.startOfDayMs(nowMs)
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }.timeInMillis
+                } else {
+                    finalStartDate
+                }
+                val calMidnight = SalaryCalculationEngine.startOfDayMs(salaryEffectiveDate)
                 val existingSameDay = historiesList.firstOrNull {
                     !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == calMidnight
                 }
@@ -3941,7 +3937,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val spendingHistoriesList = repository.getAllSpendingHistoriesDirect()
                 val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
                 val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
-                if (current.standardSpendingAmount > 0.0 &&
+                if (current.standardSpendingAmount.isFinite() && current.standardSpendingAmount > 0.0 &&
+                    !isFinancialDateClosed(startMidnight) &&
                     spendingHistoriesList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
                 ) {
                     val prevSpendHist = SpendingHistory(
