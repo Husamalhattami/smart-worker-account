@@ -5,7 +5,7 @@
 ALTER TABLE public.worker_transactions
     ADD CONSTRAINT worker_transactions_valid_cash_and_absence_amounts
     CHECK (
-        (type IN ('SPENDING', 'DRAW', 'DEPOSIT') AND amount > 0)
+        (type IN ('SPENDING', 'DRAW', 'DEPOSIT', 'BONUS', 'DEDUCTION') AND amount > 0)
         OR (type = 'ABSENCE' AND amount BETWEEN 0 AND 12)
         OR type IN ('PIECE_WORK', 'OPENING_BALANCE', 'SETTLEMENT')
     );
