@@ -713,7 +713,7 @@ object SalaryCalculationEngine {
         val netBalance = baseOpening + accumulatedEarned + totalDeposits + totalBonuses - effectiveSpendings - totalDraws - totalOtherDeductions
         val totalCreditSide = accrualBreakdown.grossEarned + totalDeposits + totalBonuses +
             (if (baseOpening > 0) baseOpening else 0.0)
-        val effectiveAbsenceDed = minOf(accrualBreakdown.absenceDeductions, accrualBreakdown.grossEarned)
+        val effectiveAbsenceDed = maxOf(0.0, accrualBreakdown.grossEarned - accrualBreakdown.netEarned)
         val totalDebitSide = effectiveSpendings + totalDraws + totalOtherDeductions + effectiveAbsenceDed +
             (if (baseOpening < 0) kotlin.math.abs(baseOpening) else 0.0)
 
