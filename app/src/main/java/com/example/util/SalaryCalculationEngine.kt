@@ -447,11 +447,16 @@ object SalaryCalculationEngine {
         val validAbsenceTxsForApprovalGate = activeTxList.filter { tx ->
             tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
         }
+        val priorPeriodEndExclusiveMs = Calendar.getInstance().apply {
+            timeInMillis = endMidnightMs
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+        val priorAccrualEndExclusiveMs = minOf(todayMidnightMs, priorPeriodEndExclusiveMs)
         val accumulatedEarned = applyDailyApprovalGate(
             legacyAutoAccrued = automaticPriorAccrued,
             isPieceMode = isPieceMode,
             startDateMs = startMidnightMs,
-            accrualEndExclusiveMs = todayMidnightMs,
+            accrualEndExclusiveMs = priorAccrualEndExclusiveMs,
             dailyReportApprovals = dailyReportApprovals,
             settings = settings,
             salaryHistories = activeHistories,
