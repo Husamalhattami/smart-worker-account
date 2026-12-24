@@ -153,8 +153,8 @@ object SalaryCalculationEngine {
 
     /** Reject malformed ledger rows before they can poison financial totals. */
     fun isValidFinancialTransaction(tx: Transaction): Boolean {
-        if (tx.isDeleted) return false
-        if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return tx.amount.isFinite()
+        if (tx.isDeleted || !tx.amount.isFinite()) return false
+        if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return true
         if (tx.type == "ABSENCE") return tx.amount.isFinite() && (tx.amount == 0.0 || (tx.amount in 0.0..12.0 && MoneyUtils.roundMoney2(tx.amount) > 0.0))
         if (tx.type == "PIECE_WORK") {
             if (hasValidPieceWorkSnapshot(tx)) return resolvePieceWorkAmount(tx) > 0.0
