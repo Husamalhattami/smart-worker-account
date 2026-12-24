@@ -2987,9 +2987,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, w)?.let { existingNumbers.add(it) }
                 }
 
-                val existingDbSettings = if (!isBrandNew) {
-                    try { AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect() } catch (_: Exception) { null }
-                } else null
+                // A database may remain after an interrupted registration. Detect it even when
+                // the worker is absent from SharedPreferences so retries never erase its records.
+                val existingDbSettings = try {
+                    AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect()
+                } catch (_: Exception) {
+                    null
+                }
 
                 val assignedNumberResult = SyncManager.allocateEmployeeNumberOnlineOrLocal(
                     context = getApplication(),
@@ -3011,7 +3015,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 AppDatabase.closeDatabaseForUser(trimmedName)
                 val newRepo = getRepoForUser(trimmedName)
 
-                if (isBrandNew) {
+                if (isBrandNew && existingDbSettings == null) {
                     newRepo.deleteAllTransactions()
                 }
                 newRepo.seedDefaultCurrenciesIfEmpty()
