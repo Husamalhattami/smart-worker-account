@@ -29,6 +29,9 @@ object SecurePrefsHelper {
     private const val GCM_TAG_BITS = 128
 
     private val secureRandom = SecureRandom()
+    private val jvmFallbackKey: SecretKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SecretKeySpec(ByteArray(32).also { secureRandom.nextBytes(it) }, "AES")
+    }
 
     fun isEncryptedSecret(stored: String?): Boolean {
         return stored?.trim().orEmpty().startsWith(PREFIX_KEYSTORE)
@@ -168,11 +171,7 @@ object SecurePrefsHelper {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackKey(): SecretKey {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest("SmartWorkerAccount::LocalSessionKeyV1".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(seed, "AES")
-    }
+    private fun getJvmFallbackKey(): SecretKey = jvmFallbackKey
 
     private fun encryptWithKey(key: SecretKey, prefix: String, plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
