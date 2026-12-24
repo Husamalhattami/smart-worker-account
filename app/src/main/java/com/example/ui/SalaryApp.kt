@@ -10047,14 +10047,6 @@ fun MainMenuDialog(
                             }
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = menuText("📋 التقارير اليومية واعتماد المستحقات", "📋 Daily reports & approve dues", "📋 Rapports quotidiens et validation", "📋 روزانہ رپورٹس اور واجبات کی منظوری"),
-                                subtitle = menuText("مراجعة تقارير الأيام المكتملة واعتماد مستحقاتها دون إقفال الفترة", "Review completed-day reports and approve dues without closing the period", "Vérifier les rapports journaliers sans clôturer la période", "مدت بند کیے بغیر مکمل دنوں کی رپورٹس منظور کریں"),
-                                icon = Icons.Default.AssignmentTurnedIn,
-                                color = EmeraldGreen,
-                                onClick = { dismissWithAnimation(); onDailyReports() }
-                            )
-                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
-                            MenuOptionCard(
                                 title = menuText("🔒 تصفية وإقفال حساب الفترة الحالية", "🔒 Settle and close current period", "🔒 Régler et clôturer la période actuelle", "🔒 موجودہ مدت کا حساب بند کریں"),
                                 subtitle = menuText("تدوير الصافي المتبقي كرصيد افتتاحي وتصفير العدادات للفترة القادمة", "Carry the remaining balance forward and reset counters for the next period", "Reporter le solde restant et réinitialiser les compteurs", "باقی بیلنس اگلی مدت میں منتقل کریں اور کاؤنٹر صفر کریں"),
                                 icon = Icons.Default.Lock,
@@ -10079,6 +10071,14 @@ fun MainMenuDialog(
                                 icon = Icons.Default.Share,
                                 color = Color(0xFF8E24AA),
                                 onClick = { dismissWithAnimation(); onOpenBackup() }
+                            )
+                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                            MenuOptionCard(
+                                title = menuText("📋 التقارير اليومية واعتماد المستحقات", "📋 Daily reports & approve dues", "📋 Rapports quotidiens et validation", "📋 روزانہ رپورٹس اور واجبات کی منظوری"),
+                                subtitle = menuText("مراجعة تقارير الأيام المكتملة واعتماد مستحقاتها دون إقفال الفترة", "Review completed-day reports and approve dues without closing the period", "Vérifier les rapports journaliers sans clôturer la période", "مدت بند کیے بغیر مکمل دنوں کی رپورٹس منظور کریں"),
+                                icon = Icons.Default.AssignmentTurnedIn,
+                                color = EmeraldGreen,
+                                onClick = { dismissWithAnimation(); onDailyReports() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
