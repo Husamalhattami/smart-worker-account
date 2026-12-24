@@ -3416,7 +3416,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, currentSettings, salaryHistories)
             val hourlyRate = dailyRate / 12.0
             return when (tx.type) {
-                "DEPOSIT", "PIECE_WORK", "BONUS" -> +tx.amount
+                "DEPOSIT", "BONUS" -> +tx.amount
+                "PIECE_WORK" -> +SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                 "DEDUCTION" -> -tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
@@ -4131,7 +4132,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
             )
-            if (!SalaryCalculationEngine.isValidFinancialTransaction(tx)) {
+            if ((type == "ABSENCE" && (amount <= 0.0 || amount > 12.0)) ||
+                !SalaryCalculationEngine.isValidFinancialTransaction(tx)
+            ) {
                 _userNotice.tryEmit("⚠️ قيمة العملية غير صالحة. تحقق من المبلغ أو مدة الغياب.")
                 return@launch
             }
