@@ -59,7 +59,8 @@ class DailyDuesRolloverAndStatementTest {
         val day4 = timeAt(2026, Calendar.JUNE, 4)
         val settings = SalarySettings(
             id = 1, workMode = "PIECE", monthlySalary = 0.0,
-            startWorkDate = day1, currency = "ريال", employeeName = "أحمد"
+            startWorkDate = day1, dailyApprovalStartDate = day2,
+            currency = "ريال", employeeName = "أحمد"
         )
         val txs = listOf(
             Transaction(type = "PIECE_WORK", amount = 1_000.0, pieceQuantity = 1.0, pieceUnitPrice = 1_000.0, timestamp = timeAt(2026, Calendar.JUNE, 1, 10)),
@@ -92,7 +93,8 @@ class DailyDuesRolloverAndStatementTest {
         val day4 = timeAt(2026, Calendar.JUNE, 4)
         val settings = SalarySettings(
             id = 1, workMode = "MONTHLY", monthlySalary = 3_000.0,
-            startWorkDate = day1, currency = "ريال", employeeName = "أحمد"
+            startWorkDate = day1, dailyApprovalStartDate = day2,
+            currency = "ريال", employeeName = "أحمد"
         )
         val approvals = listOf(
             DailyReportApproval(
