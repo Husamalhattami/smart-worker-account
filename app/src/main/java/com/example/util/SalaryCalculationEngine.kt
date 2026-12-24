@@ -662,9 +662,10 @@ object SalaryCalculationEngine {
             "SPENDING", "DRAW", "DEPOSIT" -> transaction.amount > 0.0
             "ABSENCE" -> transaction.amount in 0.0..12.0
             "PIECE_WORK" -> {
+                if (transaction.amount <= 0.0) return false
                 val hasStructuredValues = transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0
                 if (!hasStructuredValues) {
-                    transaction.amount > 0.0
+                    true
                 } else {
                     transaction.pieceQuantity.isFinite() && transaction.pieceQuantity > 0.0 &&
                         transaction.pieceUnitPrice.isFinite() && transaction.pieceUnitPrice > 0.0 &&
