@@ -3302,7 +3302,7 @@ object SyncManager {
             // employee_name is the current display/local key; local_worker_key is a stable cloud identity.
             return when {
                 trimmedName.isNotBlank() -> trimmedName
-                trimmedKey.isNotBlank() && !trimmedKey.equals("default", ignoreCase = true) -> trimmedKey
+                trimmedKey.isNotBlank() -> trimmedKey
                 else -> ""
             }
         }
