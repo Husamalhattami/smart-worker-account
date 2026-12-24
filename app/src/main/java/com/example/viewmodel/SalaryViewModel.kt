@@ -3778,20 +3778,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
             val resolvedWorkMode = workMode ?: current.workMode
+            val roundedSalaryInput = MoneyUtils.roundMoney2(salary)
+            val roundedStandardSpending = MoneyUtils.roundMoney2(standardSpending)
+            val roundedPriorSpendings = MoneyUtils.roundMoney2(priorSpendings)
+            val roundedPriorDraws = MoneyUtils.roundMoney2(priorDraws)
             val financialInputsValid =
                 resolvedWorkMode in setOf("MONTHLY", "PIECE") &&
-                    (resolvedWorkMode == "PIECE" || (salary.isFinite() && salary >= 0.0)) &&
+                    (resolvedWorkMode == "PIECE" ||
+                        (salary.isFinite() && salary >= 0.0 && (salary == 0.0 || roundedSalaryInput > 0.0))) &&
                     standardSpending.isFinite() && standardSpending >= 0.0 &&
+                    (standardSpending == 0.0 || roundedStandardSpending > 0.0) &&
                     openingBalance.isFinite() &&
                     priorAbsences >= 0 &&
                     priorSpendings.isFinite() && priorSpendings >= 0.0 &&
+                    (priorSpendings == 0.0 || roundedPriorSpendings > 0.0) &&
                     priorDraws.isFinite() && priorDraws >= 0.0 &&
+                    (priorDraws == 0.0 || roundedPriorDraws > 0.0) &&
                     startDate > 0L
             if (!financialInputsValid) {
                 _userNotice.tryEmit("⚠️ توجد قيمة مالية أو تاريخ غير صالح. لم يتم حفظ التعديلات.")
                 return@launch
             }
-            val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
+            val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else roundedSalaryInput
             val txList = repository.getAllTransactionsDirect()
             val historiesList = repository.getAllSalaryHistoriesDirect()
             val latestSettlement = txList.filter { !it.isDeleted && it.type == "SETTLEMENT" }.maxOfOrNull { it.timestamp }
@@ -3826,8 +3834,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
             val finalStartDate = startDate
             val finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
-            val finalPriorSpendings = priorSpendings
-            val finalPriorDraws = priorDraws
+            val finalPriorSpendings = roundedPriorSpendings
+            val finalPriorDraws = roundedPriorDraws
 
             val nowMs = System.currentTimeMillis()
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
@@ -3845,7 +3853,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (!hasBaseline && !isFinancialDateClosed(startMidnight)) {
                     val prevHist = SalaryHistory(
-                        monthlySalary = current.monthlySalary,
+                        monthlySalary = MoneyUtils.roundMoney2(current.monthlySalary),
                         dailyRate = MoneyUtils.roundMoney2(current.monthlySalary / 30.0),
                         effectiveStartDate = startMidnight,
                         note = "الراتب قبل التعديل"
@@ -3859,7 +3867,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 monthlySalary = resolvedSalary,
                 startWorkDate = finalStartDate,
                 currency = finalCurrency,
-                standardSpendingAmount = standardSpending,
+                standardSpendingAmount = roundedStandardSpending,
                 priorAbsenceCount = finalPriorAbsences,
                 priorSpendingsAmount = finalPriorSpendings,
                 priorDrawsAmount = finalPriorDraws,
@@ -3931,7 +3939,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // Preserve baseline SpendingHistory and log new rate when standardSpending changes
-            if (kotlin.math.abs(standardSpending - current.standardSpendingAmount) > 0.01 && standardSpending > 0.0) {
+            if (kotlin.math.abs(roundedStandardSpending - current.standardSpendingAmount) > 0.01 && roundedStandardSpending > 0.0) {
                 val spendingHistoriesList = repository.getAllSpendingHistoriesDirect()
                 val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
                 val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
@@ -3950,10 +3958,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val existingSameDaySpend = spendingHistoriesList.firstOrNull {
                     !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == todayMidnight
                 }
-                if (existingSameDaySpend == null || kotlin.math.abs(existingSameDaySpend.dailyAmount - standardSpending) > 0.01) {
+                if (existingSameDaySpend == null || kotlin.math.abs(existingSameDaySpend.dailyAmount - roundedStandardSpending) > 0.01) {
                     val newSpendHist = SpendingHistory(
                         id = existingSameDaySpend?.id ?: 0,
-                        dailyAmount = MoneyUtils.roundMoney2(standardSpending),
+                        dailyAmount = roundedStandardSpending,
                         effectiveStartDate = todayMidnight,
                         note = "تحديث إعدادات الصرفية",
                         clientUuid = existingSameDaySpend?.clientUuid ?: UUID.randomUUID().toString(),
