@@ -633,7 +633,7 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val fixedReleaseGuard = Regex("""if:\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
+        val fixedReleaseGuard = Regex("""if:\s*success\(\)\s*&&\s*steps\.build\.outcome\s*==\s*['"]success['"]\s*&&\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
         val workflowFile = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .map { File(it, ".github/workflows/build-debug-apk.yml") }
             .firstOrNull { candidate ->
@@ -657,8 +657,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue(yml.contains("tr -d '[:space:]'"))
         assertTrue(
             "Direct APK publication must be guarded by a fixed keystore in $workflowFile",
-            Regex("""if:\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
-                .containsMatchIn(yml)
+            fixedReleaseGuard.containsMatchIn(yml)
         )
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
