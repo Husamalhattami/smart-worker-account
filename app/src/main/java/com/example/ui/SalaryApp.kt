@@ -1505,15 +1505,54 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     // --- DAILY REPORT REVIEW AND APPROVAL (separate from period settlement) ---
     if (showDailyReportDialog) {
-        val reportDate = Calendar.getInstance().apply {
-            add(Calendar.DAY_OF_YEAR, -1)
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        var reportDate by remember {
+            mutableStateOf(Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis)
+        }
+        var showDailyDatePicker by remember { mutableStateOf(false) }
         val reportDateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(reportDate))
         val approvedDateLabels = dailyReportApprovals.associateBy { it.reportDate }
+        val reportDayEnd = SalaryCalculationEngine.endOfDayMs(reportDate)
+        val reportDayTransactions = remember(transactionsState, reportDate) {
+            transactionsState.filter { tx ->
+                !tx.isDeleted && tx.timestamp in reportDate..reportDayEnd &&
+                    SalaryCalculationEngine.isValidFinancialTransaction(tx) &&
+                    tx.type != "SETTLEMENT" && tx.type != "OPENING_BALANCE"
+            }.sortedBy { it.timestamp }
+        }
+        if (showDailyDatePicker) {
+            val maxDate = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+            val selected = Calendar.getInstance().apply { timeInMillis = reportDate }
+            android.app.DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                    reportDate = Calendar.getInstance().apply {
+                        set(Calendar.YEAR, year)
+                        set(Calendar.MONTH, month)
+                        set(Calendar.DAY_OF_MONTH, day)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    showDailyDatePicker = false
+                },
+                selected.get(Calendar.YEAR),
+                selected.get(Calendar.MONTH),
+                selected.get(Calendar.DAY_OF_MONTH)
+            ).apply { datePicker.maxDate = maxDate }.show()
+        }
         AlertDialog(
             onDismissRequest = { showDailyReportDialog = false },
             title = {
@@ -1535,7 +1574,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("تقرير آخر يوم مكتمل: $reportDateLabel", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+                            Text("تقرير اليوم المحدد: $reportDateLabel", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+                            TextButton(onClick = { showDailyDatePicker = true }) {
+                                Text("اختيار يوم آخر مكتمل 📅", color = EmeraldGreen)
+                            }
+                            Text("الحركات المسجلة في هذا اليوم: ${reportDayTransactions.size}", color = LocalAppColors.current.textSub, style = MaterialTheme.typography.bodySmall)
+                            reportDayTransactions.take(6).forEach { tx ->
+                                Text(
+                                    "• ${tx.type}: ${MoneyUtils.formatMoney2(tx.amount, settingsState?.currency ?: "YER")}",
+                                    color = LocalAppColors.current.textSub,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (reportDayTransactions.size > 6) {
+                                Text("و${reportDayTransactions.size - 6} حركات أخرى...", color = LocalAppColors.current.textMuted, style = MaterialTheme.typography.bodySmall)
+                            }
                             if (approvedDateLabels.containsKey(reportDate)) {
                                 Text("تم اعتماد هذا اليوم مسبقاً.", color = EmeraldGreen, fontWeight = FontWeight.Bold)
                             } else {
