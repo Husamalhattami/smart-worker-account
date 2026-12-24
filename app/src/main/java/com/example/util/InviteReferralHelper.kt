@@ -153,10 +153,8 @@ object InviteReferralHelper {
     }
 
     fun isValidYemeniSmsPhone(rawPhone: String?): Boolean {
-        val digits = rawPhone.orEmpty()
-            .replace(Regex("[٠-٩]")) { (it.value[0] - '٠').toString() }
-            .replace(Regex("[۰-۹]")) { (it.value[0] - '۰').toString() }
-            .filter(Char::isDigit)
+        // Match the database RPC's ASCII-only normalization exactly.
+        val digits = rawPhone.orEmpty().filter { it in '0'..'9' }
         return digits.matches(Regex("^(?:967)?7[0-9]{8}$"))
     }
 
