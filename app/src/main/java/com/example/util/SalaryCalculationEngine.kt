@@ -8,6 +8,8 @@ import com.example.data.Transaction
 import com.example.sync.MoneyUtils
 import com.example.viewmodel.PieceProductionSummary
 import com.example.viewmodel.SalaryMetrics
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 import java.util.UUID
 
@@ -43,10 +45,17 @@ object SalaryCalculationEngine {
     fun calculatePieceWorkAmount(quantity: Double, unitPrice: Double): Double? {
         if (!quantity.isFinite() || quantity <= 0.0 || !unitPrice.isFinite()) return null
         val normalizedPrice = MoneyUtils.roundMoney2(unitPrice)
-        if (normalizedPrice <= 0.0) return null
-        val rawAmount = quantity * normalizedPrice
-        if (!rawAmount.isFinite() || rawAmount <= 0.0) return null
-        return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
+        if (!normalizedPrice.isFinite() || normalizedPrice <= 0.0) return null
+
+        // Multiply decimal values before converting back to Double. A Double multiplication
+        // can turn an exact half-cent (1.5 * 823.05 = 1234.575) into 1234.574999...,
+        // incorrectly rounding a worker's payable amount down by one cent.
+        val roundedAmount = BigDecimal.valueOf(quantity)
+            .multiply(BigDecimal.valueOf(normalizedPrice))
+            .setScale(2, RoundingMode.HALF_UP)
+            .toDouble()
+
+        return roundedAmount.takeIf { it.isFinite() && it > 0.0 }
     }
 
     private fun safeSignedAmount(value: Double): Double = value.takeIf { it.isFinite() } ?: 0.0
