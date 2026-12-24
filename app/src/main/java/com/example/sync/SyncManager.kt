@@ -3389,12 +3389,20 @@ object SyncManager {
                 val rawKey = w.optString("local_worker_key").trim()
                 val rawEmpName = w.optString("employee_name").trim()
                 val isWorkerDeleted = w.optBoolean("is_deleted", false)
-                if (!isWorkerDeleted && rawKey.isNotBlank() && rawEmpName.isNotBlank() &&
-                    !rawKey.equals(rawEmpName, ignoreCase = true)
+                // If this device already has the worker under its previous local name, keep that
+                // database key so unsynced local rows are not orphaned during cloud rename recovery.
+                val mappedLocalName = if (rawKey.isNotBlank()) {
+                    resolveLocalWorkerNameFromCloud(context, rawKey)
+                } else ""
+                val existingLocalName = registeredByLower[mappedLocalName.lowercase()]
+                    ?: registeredByLower[rawKey.lowercase()]
+                val localWorkerName = existingLocalName ?: normalizeWorkerKey(rawKey, rawEmpName)
+                if (!isWorkerDeleted && rawKey.isNotBlank() && localWorkerName.isNotBlank() &&
+                    !rawKey.equals(localWorkerName, ignoreCase = true)
                 ) {
-                    recordWorkerRenameAlias(context, rawEmpName, rawKey)
+                    recordWorkerRenameAlias(context, localWorkerName, rawKey)
                 }
-                val key = resolveCanonicalExistingOrNew(normalizeWorkerKey(rawKey, rawEmpName))
+                val key = resolveCanonicalExistingOrNew(localWorkerName)
                 if (key.isBlank()) return@forEach
                 if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
                     defaultAliasTargets[rawKey.lowercase()] = key
