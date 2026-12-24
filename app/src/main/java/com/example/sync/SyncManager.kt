@@ -107,20 +107,8 @@ object SyncManager {
     const val KEY_CLOUD_BACKUP_OWNER_UID = "cloud_backup_owner_uid"
     const val KEY_KNOWN_PROFILE_AUTH_UIDS = "cloud_known_profile_auth_uids"
 
-    enum class PhoneLinkMode {
-        PHONE_CHANGE,
-        RELINK_EXISTING_PHONE
-    }
-
-    private data class PendingPhoneLinkState(
-        val phoneE164: String,
-        val mode: PhoneLinkMode,
-        val challengeSecret: String? = null,
-        val previousSession: SupabaseSession
-    )
-
     @Volatile
-    private var pendingPhoneLinkState: PendingPhoneLinkState? = null
+    private var pendingPhoneLinkPhoneE164: String? = null
 
     private val initMutex = Mutex()
     private val syncMutex = Mutex()
@@ -995,7 +983,7 @@ object SyncManager {
     }
 
     fun clearPendingPhoneLinkState() {
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
     }
 
     suspend fun sendPhoneSignupOtp(
@@ -1058,6 +1046,11 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (pendingPhoneLinkPhoneE164 != cleanPhone) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("ابدأ طلب ربط الهاتف وأرسل الرمز إلى الرقم نفسه قبل التحقق", "AUTH-LINK-NO-PENDING")
+            )
+        }
         if (cleanOtp.length != 6) {
             return PhoneOtpVerifyResult.Error(
                 AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-OTP-LEN")
@@ -1112,12 +1105,7 @@ object SyncManager {
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         return when (val res = transport.sendLinkPhoneOtp(context, session, cleanPhone)) {
             is TransportCallResult.Success -> {
-                pendingPhoneLinkState = PendingPhoneLinkState(
-                    phoneE164 = cleanPhone,
-                    mode = PhoneLinkMode.PHONE_CHANGE,
-                    challengeSecret = null,
-                    previousSession = session
-                )
+                pendingPhoneLinkPhoneE164 = cleanPhone
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
@@ -1757,11 +1745,11 @@ object SyncManager {
             TransportCallResult.NotConfigured -> Unit
         }
 
-        // 4) No profile exists yet — safely ensure/create a TRIAL profile bound to session.userId.
+        // 4) No profile exists. Never create it with a client INSERT; only the trusted bootstrap RPC may do so.
         return when (val ensureRes = transport.ensureOwnProfileFallback(context, session, account)) {
             is TransportCallResult.Success -> {
                 if (ensureRes.data.found) {
-                    Log.i(TAG_AUTH, "ensureOwnProfileFallback created/resolved profile for userId=${session.userId}")
+                    Log.i(TAG_AUTH, "ensureOwnProfileFallback confirmed existing profile for userId=${session.userId}")
                     ProfileBootstrapRecoveryResult.Recovered(ensureRes.data, null)
                 } else {
                     ProfileBootstrapRecoveryResult.Failed(
@@ -1776,7 +1764,7 @@ object SyncManager {
             is TransportCallResult.HttpError -> {
                 ProfileBootstrapRecoveryResult.Failed(
                     AppErrorFormatter.withCode(
-                        "$actionLabel لكن تعذر إنشاء ملف الحساب تلقائياً (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
+                        "$actionLabel لكن لا يوجد ملف حساب مرتبط بالجلسة، وفشل التحقق من مسار التهيئة الموثوق (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
                         AppErrorFormatter.httpCode("AUTH-PROFILE-CREATE", ensureRes.code, ensureRes.message),
                         replaceExisting = true
                     )
