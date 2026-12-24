@@ -372,15 +372,18 @@ object GuestTrialManager {
         operationsUsed: Int,
         operationsLimit: Int,
         maxWorkers: Int,
+        trialMode: String = "BOTH_FIRST_EXPIRES",
         rejectedReason: String? = null
     ): GuestTrialState {
         val normalizedTier = normalizeTier(lockedTier)
         val policy = loadPolicy(prefs)
+        val normalizedMode = trialMode.uppercase().takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") }
+            ?: "BOTH_FIRST_EXPIRES"
         val updatedPolicy = if (normalizedTier == AccountTier.ENTERPRISE) {
             policy.copy(
                 enterpriseMaxWorkers = maxWorkers.coerceAtLeast(1),
-                trialOperationsLimit = if (trialMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
-                trialMode = trialMode
+                trialOperationsLimit = if (normalizedMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
+                trialMode = normalizedMode
             )
         } else {
             policy.copy(
