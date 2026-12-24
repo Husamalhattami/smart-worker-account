@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.SalaryMetrics
 import com.example.data.SalarySettings
+import com.example.data.Transaction
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -199,6 +200,51 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("12.75 ر.ي").assertIsDisplayed()
         composeRule.onNodeWithText("صرفة اليوم المعتادة").performClick()
         assertEquals(12.75, receivedAmount!!, 0.001)
+    }
+
+    @Test
+    fun recentTransactionFeedKeepsFractionalCurrencyAndSigns() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                TransactionItem(
+                    transaction = Transaction(type = "SPENDING", amount = 12.75),
+                    currency = "ر.ي",
+                    isPlaying = false,
+                    onPlayVoice = {},
+                    onStopAudio = {},
+                    onCardClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                TransactionItem(
+                    transaction = Transaction(type = "DEPOSIT", amount = 12.75),
+                    currency = "ر.ي",
+                    isPlaying = false,
+                    onPlayVoice = {},
+                    onStopAudio = {},
+                    onCardClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("+12.75 ر.ي").assertIsDisplayed()
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                TransactionItem(
+                    transaction = Transaction(type = "OPENING_BALANCE", amount = -12.75),
+                    currency = "ر.ي",
+                    isPlaying = false,
+                    onPlayVoice = {},
+                    onStopAudio = {},
+                    onCardClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
     }
 
 }
