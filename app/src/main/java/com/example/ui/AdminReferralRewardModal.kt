@@ -329,6 +329,12 @@ internal fun AdminUserReferralsModal(
                                         status = ref.smsStatus,
                                         isAuthorized = ref.smsIsAuthorized,
                                         sourceApp = ref.smsSourceApp,
+                                        phone = InviteReferralHelper.resolveSmsRetryPhone(
+                                             storedPhone = ref.smsRecipientPhone,
+                                             rewardTarget = ref.rewardTarget,
+                                             referrerPhone = ref.referrerPhone,
+                                             invitedPhone = ref.invitedPhone
+                                         ),
                                         retryCount = ref.smsAttempts,
                                         maxRetries = ref.smsMaxRetries
                                     )
@@ -443,7 +449,7 @@ internal fun AdminGrantRewardModal(
     } else {
         referral.referrerPhone.trim()
     }
-    val hasPhone = beneficiaryPhone.isNotBlank()
+    val hasPhone = InviteReferralHelper.isValidYemeniSmsPhone(beneficiaryPhone)
 
     val previewDays = when (selectedType) {
         InviteReferralHelper.RewardType.DAYS -> daysInput.trim().toIntOrNull() ?: 0
@@ -777,6 +783,12 @@ internal fun AdminGrantRewardModal(
                                     color = colors.textMuted
                                 )
                             }
+                        } else if (beneficiaryPhone.isNotBlank()) {
+                            Text(
+                                text = "رقم الهاتف المرتبط بالمستفيد غير صالح لإرسال رسائل اليمن (+9677XXXXXXXX)، لذا لن يُسجَّل طلب SMS. صحّح رقم الهاتف أولاً.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberOrange
+                            )
                         } else {
                             Text(
                                 text = "لا يوجد رقم هاتف مرتبط بالمستفيد ($beneficiaryName)، لذا لن يُسجَّل طلب SMS.",
