@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SalaryHistory::class,
         SpendingHistory::class,
         LeaveRecord::class,
-        PieceType::class
+        PieceType::class,
+        DailyReportApproval::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -29,6 +30,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun spendingHistoryDao(): SpendingHistoryDao
     abstract fun leaveDao(): LeaveDao
     abstract fun pieceTypeDao(): PieceTypeDao
+    abstract fun dailyReportApprovalDao(): DailyReportApprovalDao
 
     companion object {
         private const val TAG_ROOM_DB = "RoomDatabase"
@@ -108,6 +110,29 @@ abstract class AppDatabase : RoomDatabase() {
                     "SELECT MIN(rowid) FROM `$table` GROUP BY clientUuid" +
                     ")"
             )
+        }
+
+        val MIGRATION_19_20 = object : Migration(19, 20) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                safeExecSQL(
+                    db,
+                    "CREATE TABLE IF NOT EXISTS `daily_report_approvals` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`reportDate` INTEGER NOT NULL, " +
+                        "`approvedAt` INTEGER NOT NULL, " +
+                        "`approvalUuid` TEXT NOT NULL, " +
+                        "`reportSnapshotJson` TEXT NOT NULL, " +
+                        "`grossEarned` REAL NOT NULL, " +
+                        "`deductions` REAL NOT NULL, " +
+                        "`netEarned` REAL NOT NULL, " +
+                        "`currency` TEXT NOT NULL, " +
+                        "`workMode` TEXT NOT NULL, " +
+                        "`createdByUserId` TEXT, " +
+                        "`syncState` TEXT NOT NULL)"
+                )
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_daily_report_approvals_reportDate` ON `daily_report_approvals` (`reportDate`)")
+                safeExecSQL(db, "CREATE UNIQUE INDEX IF NOT EXISTS `index_daily_report_approvals_approvalUuid` ON `daily_report_approvals` (`approvalUuid`)")
+            }
         }
 
         val MIGRATION_18_19 = object : Migration(18, 19) {
@@ -341,7 +366,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_15_16,
             MIGRATION_16_17,
             MIGRATION_17_18,
-            MIGRATION_18_19
+            MIGRATION_18_19,
+            MIGRATION_19_20
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()
