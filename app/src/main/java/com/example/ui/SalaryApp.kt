@@ -4747,7 +4747,7 @@ fun PdfOptionsDialog(
 
     var showTotalSummary by remember { mutableStateOf(true) }
     var balanceDisplayMode by remember { mutableStateOf("AFTER_EACH_TX") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
-    var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
+    var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "BONUS", "DEDUCTION", "ABSENCE", "DEPOSIT", "PIECE_WORK", "SETTLEMENT"
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
