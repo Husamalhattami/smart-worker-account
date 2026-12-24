@@ -75,8 +75,8 @@ data class CompanySettings(
 data class ConfigurableTrialPolicy(
     val individualMaxWorkers: Int = 1,
     val enterpriseMaxWorkers: Int = 3,
-    val trialDurationDays: Int = 7,
-    val trialOperationsLimit: Int = 150
+    val trialDurationDays: Int = 5,
+    val trialOperationsLimit: Int = 20
 ) {
     fun maxWorkersForTier(tier: String): Int {
         return if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
@@ -98,8 +98,8 @@ data class ConfigurableTrialPolicy(
             return ConfigurableTrialPolicy(
                 individualMaxWorkers = obj.optInt("individualMaxWorkers", 1).coerceAtLeast(1),
                 enterpriseMaxWorkers = obj.optInt("enterpriseMaxWorkers", 3).coerceAtLeast(1),
-                trialDurationDays = obj.optInt("trialDurationDays", 7).coerceAtLeast(1),
-                trialOperationsLimit = obj.optInt("trialOperationsLimit", 150).coerceAtLeast(1)
+                trialDurationDays = obj.optInt("trialDurationDays", 5).coerceAtLeast(1),
+                trialOperationsLimit = obj.optInt("trialOperationsLimit", 20).coerceAtLeast(1)
             )
         }
     }
@@ -134,7 +134,7 @@ data class GuestTrialState(
         if (!isGuestTrialActive) return false
         if (!serverTrialRejectedReason.isNullOrBlank()) return true
         val effectiveEnd = if (endsAtMs > 0L) endsAtMs else startedAtMs + policy.trialDurationDays * ONE_DAY_MS
-        val timeExpired = startedAtMs > 0L && nowMs > effectiveEnd
+        val timeExpired = startedAtMs > 0L && nowMs >= effectiveEnd
         val opsExpired = policy.trialOperationsLimit > 0 && operationsUsed >= policy.trialOperationsLimit
         return timeExpired || opsExpired
     }
