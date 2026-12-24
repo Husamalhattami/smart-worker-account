@@ -3753,6 +3753,107 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return currentSettings
     }
 
+    private val dailyReportApprovalMutex = Mutex()
+
+    /** Approves a completed local-calendar day; the current day is rejected. */
+    fun approveDailyReport(reportDateMs: Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, -1)
+    }.timeInMillis) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dailyReportApprovalMutex.withLock {
+                if (!enforceWriteAccess()) return@withLock
+                try {
+                    val dayStart = SalaryCalculationEngine.startOfDayMs(reportDateMs)
+                    val todayStart = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+                    if (dayStart >= todayStart) {
+                        _userNotice.tryEmit("⚠️ لا يمكن اعتماد تقرير اليوم قبل انتهاء اليوم. اعتمد تقرير يوم مكتمل.")
+                        return@withLock
+                    }
+                    val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                    if (dayStart < SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
+                        _userNotice.tryEmit("⚠️ تاريخ التقرير يسبق بداية فترة العمل الحالية.")
+                        return@withLock
+                    }
+                    if (repository.getDailyReportApprovalForDate(dayStart) != null) {
+                        _userNotice.tryEmit("ℹ️ تقرير هذا اليوم معتمد مسبقاً، ولم يتم إنشاء اعتماد مكرر.")
+                        return@withLock
+                    }
+                    val dayEnd = SalaryCalculationEngine.endOfDayMs(dayStart)
+                    val allTx = repository.getAllTransactionsDirect()
+                    val dayTx = allTx.filter {
+                        !it.isDeleted && it.timestamp in dayStart..dayEnd &&
+                            SalaryCalculationEngine.isValidFinancialTransaction(it) &&
+                            it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE"
+                    }
+                    val histories = repository.getAllSalaryHistoriesDirect()
+                    val leaves = repository.getAllLeavesDirect().filter { !it.isDeleted }
+                    val isPieceMode = currentSettings.workMode == "PIECE"
+                    val isLeaveDay = LeaveUtils.isDayInLeave(dayStart, leaves)
+                    val grossEarned = if (isLeaveDay) 0.0 else if (isPieceMode) {
+                        dayTx.filter { it.type == "PIECE_WORK" }.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
+                    } else {
+                        SalaryCalculationEngine.resolveDailyRateForDay(dayStart, currentSettings, histories)
+                    }
+                    val absenceHours = if (isPieceMode || isLeaveDay) 0.0 else {
+                        dayTx.filter { it.type == "ABSENCE" }.sumOf { AbsenceHours.normalize(it.amount) }
+                    }
+                    val deductions = if (isPieceMode || isLeaveDay) 0.0 else {
+                        val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayStart, currentSettings, histories)
+                        absenceHours * (dailyRate / 12.0)
+                    }
+                    val netEarned = MoneyUtils.roundMoney2(maxOf(0.0, grossEarned - deductions))
+                    val txSnapshot = JSONArray()
+                    dayTx.sortedBy { it.timestamp }.forEach { tx ->
+                        txSnapshot.put(JSONObject().apply {
+                            put("type", tx.type)
+                            put("amount", tx.amount)
+                            put("timestamp", tx.timestamp)
+                            put("clientUuid", tx.clientUuid)
+                            put("pieceName", tx.pieceName ?: JSONObject.NULL)
+                            put("pieceQuantity", tx.pieceQuantity)
+                            put("pieceUnitPrice", tx.pieceUnitPrice)
+                        })
+                    }
+                    val approvedAt = System.currentTimeMillis()
+                    val snapshot = JSONObject().apply {
+                        put("schemaVersion", 1)
+                        put("reportDate", dayStart)
+                        put("approvedAt", approvedAt)
+                        put("workerName", currentSettings.employeeName)
+                        put("currency", currentSettings.currency)
+                        put("workMode", currentSettings.workMode)
+                        put("isLeaveDay", isLeaveDay)
+                        put("grossEarned", MoneyUtils.roundMoney2(grossEarned))
+                        put("absenceHours", absenceHours)
+                        put("deductions", MoneyUtils.roundMoney2(deductions))
+                        put("netEarned", netEarned)
+                        put("transactions", txSnapshot)
+                    }
+                    val approval = DailyReportApproval(
+                        reportDate = dayStart,
+                        approvedAt = approvedAt,
+                        reportSnapshotJson = snapshot.toString(),
+                        grossEarned = MoneyUtils.roundMoney2(grossEarned),
+                        deductions = MoneyUtils.roundMoney2(deductions),
+                        netEarned = netEarned,
+                        currency = currentSettings.currency,
+                        workMode = currentSettings.workMode
+                    )
+                    val inserted = repository.insertDailyReportApprovalIfAbsent(approval)
+                    if (inserted) {
+                        val dateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(dayStart))
+                        _userNotice.tryEmit("✅ تم اعتماد تقرير $dateLabel وحفظ نسخة ثابتة منه.")
+                    } else {
+                        _userNotice.tryEmit("ℹ️ تقرير هذا اليوم معتمد مسبقاً، ولم يتم تكرار الاعتماد.")
+                    }
+                } catch (e: Exception) {
+                    Log.e("SalaryViewModel", "Daily report approval failed", e)
+                    _userNotice.tryEmit("⚠️ تعذر اعتماد التقرير: " + (e.message ?: "حدث خطأ غير معروف"))
+                }
+            }
+        }
+    }
+
     // Explicitly settle a completed period. Current-day work is never included before its daily close.
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
