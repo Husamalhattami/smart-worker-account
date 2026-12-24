@@ -25,9 +25,11 @@ object AbsenceUtils {
 
         if (s.contains(':')) {
             val parts = s.split(':')
-            val h = parts.getOrNull(0)?.toDoubleOrNull() ?: 0.0
-            val m = parts.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-            return maxOf(0.0, minOf(12.0, h + (m / 60.0)))
+            if (parts.size != 2) return 0.0
+            val h = parts[0].toIntOrNull() ?: return 0.0
+            val m = parts[1].toIntOrNull() ?: return 0.0
+            if (h < 0 || m !in 0..59) return 0.0
+            return minOf(12.0, h + (m / 60.0))
         }
 
         if (s.contains('.')) {
@@ -68,7 +70,8 @@ object AbsenceUtils {
      * Formats absence hours (e.g. 1.75, 1.5, 1.25) into rich Arabic text.
      */
     fun formatAbsenceHoursDescription(hours: Double): String {
-        if (hours >= 12.0 || hours <= 0.0) return "12 ساعة (يوم كامل)"
+        if (!hours.isFinite() || hours <= 0.0) return "0 ساعة"
+        if (hours >= 12.0) return "12 ساعة (يوم كامل)"
         val totalMinutes = Math.round(hours * 60).toInt()
         if (totalMinutes <= 0) return "0 ساعة"
 
@@ -106,7 +109,8 @@ object AbsenceUtils {
      * Formats decimal absence hours (e.g. 1.75) back to user-friendly input string (e.g. "1.45").
      */
     fun formatAbsenceHoursForInput(hours: Double): String {
-        if (hours <= 0.0 || hours >= 12.0) return "12"
+        if (!hours.isFinite() || hours <= 0.0) return "0"
+        if (hours >= 12.0) return "12"
         val totalMins = Math.round(hours * 60).toInt()
         val h = totalMins / 60
         val m = totalMins % 60
