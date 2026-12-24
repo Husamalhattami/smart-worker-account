@@ -1129,12 +1129,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 when (val res = SyncManager.verifyAndCompletePhoneLinkOtp(getApplication(), phoneE164, cleanOtp)) {
                     is AuthActionResult.Success -> {
-                        val baseMsg = "✅ تم توثيق وربط رقم الهاتف بحسابك بنجاح"
-                        val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
-                        withContext(Dispatchers.Main) {
-                            resetPhoneLinkFlow()
-                            _userNotice.tryEmit(msg)
-                            onSuccess()
+                        val verified = SyncManager.currentAuthPhoneLinkVerified(getApplication())
+                        if (verified == true) {
+                            _requiresPhoneLink.value = false
+                            val baseMsg = "✅ تم توثيق وربط رقم الهاتف بحسابك بنجاح"
+                            val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
+                            withContext(Dispatchers.Main) {
+                                resetPhoneLinkFlow()
+                                _userNotice.tryEmit(msg)
+                                onSuccess()
+                            }
+                        } else {
+                            _requiresPhoneLink.value = true
+                            val message = if (verified == false) {
+                                "تم توثيق الرقم في Auth، لكن لم يؤكد الخادم ربطه بملف الحساب. أعد المحاولة أو تواصل مع الدعم."
+                            } else {
+                                "تم إرسال التحقق، لكن تعذر التأكد من اكتمال ربط الهاتف بسبب الاتصال بالخادم."
+                            }
+                            withContext(Dispatchers.Main) {
+                                resetPhoneLinkFlow()
+                                _cloudAuthError.value = AppErrorFormatter.withCode(message, "AUTH-LINK-VERIFY-STATUS")
+                                _userNotice.tryEmit("⚠️ $message")
+                            }
                         }
                     }
                     is AuthActionResult.Error -> {
