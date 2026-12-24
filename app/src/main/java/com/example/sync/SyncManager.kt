@@ -86,9 +86,9 @@ object SyncManager {
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
-    const val DEFAULT_TRIAL_DAYS = 15L
-    const val DEFAULT_TRIAL_OPS_LIMIT = 150
-    const val DEFAULT_GRACE_DAYS = 3
+    const val DEFAULT_TRIAL_DAYS = 5L
+    const val DEFAULT_TRIAL_OPS_LIMIT = 20
+    const val DEFAULT_GRACE_DAYS = 5
     const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
     const val TRIAL_EXPIRED_MESSAGE =
         "انتهت الفترة التجريبية المجانية.\nللاستمرار في استخدام جميع وظائف التطبيق، يرجى الاشتراك وتفعيل حسابك."
@@ -103,24 +103,14 @@ object SyncManager {
     const val KEY_CLOUD_OWNER_USER_ID = "cloud_owner_user_id"
     const val KEY_CLOUD_OWNER_EMAIL = "cloud_owner_email"
     const val KEY_CLOUD_OWNED_WORKERS = "cloud_owned_workers"
+    private const val KEY_CLOUD_WORKER_KEY_ALIASES = "cloud_worker_key_aliases"
+    private const val KEY_PENDING_WORKER_CLOUD_DELETIONS = "pending_worker_cloud_deletions"
     const val KEY_CANONICAL_PROFILE_ID = "cloud_canonical_profile_id"
     const val KEY_CLOUD_BACKUP_OWNER_UID = "cloud_backup_owner_uid"
     const val KEY_KNOWN_PROFILE_AUTH_UIDS = "cloud_known_profile_auth_uids"
 
-    enum class PhoneLinkMode {
-        PHONE_CHANGE,
-        RELINK_EXISTING_PHONE
-    }
-
-    private data class PendingPhoneLinkState(
-        val phoneE164: String,
-        val mode: PhoneLinkMode,
-        val challengeSecret: String? = null,
-        val previousSession: SupabaseSession
-    )
-
     @Volatile
-    private var pendingPhoneLinkState: PendingPhoneLinkState? = null
+    private var pendingPhoneLinkPhoneE164: String? = null
 
     private val initMutex = Mutex()
     private val syncMutex = Mutex()
@@ -401,14 +391,17 @@ object SyncManager {
                 val normalizedKey = workerKey?.trim().orEmpty().ifBlank {
                     settings?.employeeName?.trim().orEmpty().ifBlank { "default" }
                 }
+                val cloudWorkerKey = resolveCloudWorkerKey(context, normalizedKey)
+                val archivedNames = prefs.getStringSet("archived_workers", emptySet()).orEmpty()
+                val workerIsArchived = archivedNames.any { it.equals(normalizedKey, ignoreCase = true) }
                 if (settings != null && (settings.employeeName.isNotBlank() || workerKey != null)) {
                     enqueueInternal(
                         dao = dao,
                         entityType = "WORKER",
                         operation = "UPSERT",
-                        localKey = normalizedKey,
-                        payload = workerPayload(normalizedKey, settings),
-                        eventId = UUID.nameUUIDFromBytes("backfill_worker:$normalizedKey".toByteArray()).toString()
+                        localKey = cloudWorkerKey,
+                        payload = workerPayload(cloudWorkerKey, settings, isArchived = workerIsArchived),
+                        eventId = UUID.nameUUIDFromBytes("backfill_worker:$cloudWorkerKey".toByteArray()).toString()
                     )
                 }
                 workerDb.transactionDao().getAllTransactionsIncludingDeletedDirect().forEach { tx ->
@@ -416,8 +409,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "TRANSACTION",
                         operation = if (tx.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = txPayload(normalizedKey, tx),
+                        localKey = cloudWorkerKey,
+                        payload = txPayload(cloudWorkerKey, tx),
                         eventId = UUID.nameUUIDFromBytes("backfill_tx:${tx.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -426,8 +419,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "SALARY_HISTORY",
                         operation = if (h.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = salaryHistoryPayload(normalizedKey, h),
+                        localKey = cloudWorkerKey,
+                        payload = salaryHistoryPayload(cloudWorkerKey, h),
                         eventId = UUID.nameUUIDFromBytes("backfill_sh:${h.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -436,8 +429,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "SPENDING_HISTORY",
                         operation = if (sp.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = spendingHistoryPayload(normalizedKey, sp),
+                        localKey = cloudWorkerKey,
+                        payload = spendingHistoryPayload(cloudWorkerKey, sp),
                         eventId = UUID.nameUUIDFromBytes("backfill_sph:${sp.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -446,8 +439,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "LEAVE",
                         operation = if (l.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = leavePayload(normalizedKey, l),
+                        localKey = cloudWorkerKey,
+                        payload = leavePayload(cloudWorkerKey, l),
                         eventId = UUID.nameUUIDFromBytes("backfill_leave:${l.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -456,8 +449,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "PIECE_TYPE",
                         operation = if (pt.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = pieceTypePayload(normalizedKey, pt),
+                        localKey = cloudWorkerKey,
+                        payload = pieceTypePayload(cloudWorkerKey, pt),
                         eventId = UUID.nameUUIDFromBytes("backfill_pt:${pt.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -468,9 +461,9 @@ object SyncManager {
                             dao = dao,
                             entityType = "CURRENCY",
                             operation = "UPSERT",
-                            localKey = normalizedKey,
-                            payload = currencyPayload(normalizedKey, cur, isDeleted = false),
-                            eventId = UUID.nameUUIDFromBytes("backfill_currency:$normalizedKey:${cur.id}".toByteArray()).toString()
+                            localKey = cloudWorkerKey,
+                            payload = currencyPayload(cloudWorkerKey, cur, isDeleted = false),
+                            eventId = UUID.nameUUIDFromBytes("backfill_currency:$cloudWorkerKey:${cur.id}".toByteArray()).toString()
                         )
                     }
             }
@@ -484,6 +477,7 @@ object SyncManager {
         val account0 = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         dao.resetInFlightToPending()
+        retryPendingWorkerCloudDeletions(context, dao)
 
         if (!transport.isConfigured()) {
             val pending = dao.getPendingCountDirect()
@@ -931,6 +925,222 @@ object SyncManager {
             .apply()
     }
 
+    /**
+     * Keeps the cloud local_worker_key stable when the user changes the employee's display name.
+     * The map is local display name -> stable cloud key, allowing child rows to stay attached.
+     */
+    @Synchronized
+    fun recordWorkerRenameAlias(context: Context, localWorkerName: String, cloudWorkerKey: String): Boolean {
+        val localName = localWorkerName.trim()
+        val cloudKey = cloudWorkerKey.trim()
+        if (localName.isBlank() || cloudKey.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(localName, ignoreCase = true) ||
+                aliases.optString(key).equals(cloudKey, ignoreCase = true)
+            ) {
+                keysToRemove.add(key)
+            }
+        }
+        keysToRemove.forEach { aliases.remove(it) }
+        aliases.put(localName, cloudKey)
+        return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
+    }
+
+    @Synchronized
+    fun clearWorkerRenameAlias(
+        context: Context,
+        localWorkerName: String,
+        expectedCloudWorkerKey: String? = null
+    ): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val mappedCloudKey = aliases.optString(key).trim()
+            val expectedMatches = expectedCloudWorkerKey.isNullOrBlank() ||
+                mappedCloudKey.equals(expectedCloudWorkerKey.trim(), ignoreCase = true)
+            if (key.equals(localName, ignoreCase = true) && expectedMatches) keysToRemove.add(key)
+        }
+        keysToRemove.forEach { aliases.remove(it) }
+        return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
+    }
+
+    /**
+     * New workers receive an opaque stable cloud key, separate from their editable display name.
+     * This prevents deleting and recreating a same-named worker from resurrecting an old cloud row.
+     */
+    @Synchronized
+    fun markPendingWorkerCloudDeletion(
+        context: Context,
+        localWorkerName: String,
+        cloudWorkerKey: String
+    ): Boolean {
+        val localName = localWorkerName.trim()
+        val cloudKey = cloudWorkerKey.trim()
+        if (localName.isBlank() || cloudKey.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        pending.put(localName, cloudKey)
+        return prefs.edit().putString(KEY_PENDING_WORKER_CLOUD_DELETIONS, pending.toString()).commit()
+    }
+
+    @Synchronized
+    fun isPendingWorkerCloudDeletion(context: Context, localWorkerName: String): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            if (keys.next().equals(localName, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    @Synchronized
+    private fun clearPendingWorkerCloudDeletion(
+        context: Context,
+        localWorkerName: String,
+        expectedCloudWorkerKey: String? = null
+    ): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val mapped = pending.optString(key).trim()
+            if (key.equals(localName, ignoreCase = true) &&
+                (expectedCloudWorkerKey.isNullOrBlank() || mapped.equals(expectedCloudWorkerKey.trim(), ignoreCase = true))
+            ) keysToRemove.add(key)
+        }
+        keysToRemove.forEach { pending.remove(it) }
+        return prefs.edit().putString(KEY_PENDING_WORKER_CLOUD_DELETIONS, pending.toString()).commit()
+    }
+
+    private suspend fun retryPendingWorkerCloudDeletions(context: Context, dao: SyncDao) {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val entries = mutableListOf<Pair<String, String>>()
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            val localName = keys.next()
+            val cloudKey = pending.optString(localName).trim()
+            if (localName.isNotBlank() && cloudKey.isNotBlank()) entries.add(localName to cloudKey)
+        }
+        entries.forEach { (localName, cloudKey) ->
+            try {
+                val payload = JSONObject()
+                    .put("local_worker_key", cloudKey)
+                    .put("employee_name", localName)
+                    .put("is_deleted", true)
+                    .put("updated_at_ms", wallClockProvider())
+                    .toString()
+                enqueueInternal(
+                    dao = dao,
+                    entityType = "WORKER",
+                    operation = "DELETE",
+                    localKey = cloudKey,
+                    payload = payload
+                )
+                if (!clearWorkerRenameAlias(context, localName, expectedCloudWorkerKey = cloudKey)) {
+                    throw IllegalStateException("Worker cloud identity alias could not be cleared")
+                }
+                if (!clearPendingWorkerCloudDeletion(context, localName, cloudKey)) {
+                    throw IllegalStateException("Pending worker deletion marker could not be cleared")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Pending worker cloud deletion retry failed for $localName", e)
+            }
+        }
+    }
+
+    @Synchronized
+    fun ensureWorkerCloudIdentity(context: Context, localWorkerName: String): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val currentKey = resolveCloudWorkerKey(context, localName)
+        if (!currentKey.equals(localName, ignoreCase = true)) return true
+        return recordWorkerRenameAlias(
+            context = context,
+            localWorkerName = localName,
+            cloudWorkerKey = "worker_" + java.util.UUID.randomUUID().toString()
+        )
+    }
+
+    @Synchronized
+    fun resolveCloudWorkerKey(context: Context, localWorkerName: String): String {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank() || localName.equals("default", ignoreCase = true)) return localName
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(localName, ignoreCase = true)) {
+                return aliases.optString(key).trim().ifBlank { localName }
+            }
+        }
+        return localName
+    }
+
+    @Synchronized
+    fun resolveLocalWorkerNameFromCloud(context: Context, cloudWorkerKey: String): String {
+        val cloudKey = cloudWorkerKey.trim()
+        if (cloudKey.isBlank() || cloudKey.equals("default", ignoreCase = true)) return cloudKey
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (aliases.optString(key).trim().equals(cloudKey, ignoreCase = true)) return key
+        }
+        return cloudKey
+    }
+
     fun clearCloudLinkedPrimaryWorker(context: Context) {
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
             .edit()
@@ -995,7 +1205,7 @@ object SyncManager {
     }
 
     fun clearPendingPhoneLinkState() {
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
     }
 
     suspend fun sendPhoneSignupOtp(
@@ -1058,6 +1268,11 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanOtp.length != 6) {
+            return PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-OTP-LEN")
+            )
+        }
         return when (val res = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "verifyPhoneSignupOtp succeeded: userId=${res.data.userId}")
@@ -1105,14 +1320,10 @@ object SyncManager {
                 AppErrorFormatter.withCode("يرجى تسجيل الدخول بحسابك السحابي أولاً قبل ربط رقم الهاتف.", "AUTH-LINK-NOT-AUTH")
             )
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        pendingPhoneLinkPhoneE164 = null
         return when (val res = transport.sendLinkPhoneOtp(context, session, cleanPhone)) {
             is TransportCallResult.Success -> {
-                pendingPhoneLinkState = PendingPhoneLinkState(
-                    phoneE164 = cleanPhone,
-                    mode = PhoneLinkMode.PHONE_CHANGE,
-                    challengeSecret = null,
-                    previousSession = session
-                )
+                pendingPhoneLinkPhoneE164 = cleanPhone
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
@@ -1128,61 +1339,15 @@ object SyncManager {
                         )
                     )
                 }
-                // Fallback: Phone already has a separate auth.users record — create a one-time server challenge
-                // tied to the caller's Email/Google profile, then prove ownership of the phone via SMS OTP.
-                val challengeRes = transport.createPhoneLinkChallenge(context, session, cleanPhone)
-                val challengeSecret = when (challengeRes) {
-                    is TransportCallResult.Success -> challengeRes.data
-                    is TransportCallResult.HttpError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر بدء ربط رقم الهاتف المسجل مسبقاً: ${friendlyAuthError(challengeRes.message)}",
-                                AppErrorFormatter.httpCode("AUTH-LINK-CHALLENGE", challengeRes.code, challengeRes.message),
-                                replaceExisting = true
-                            )
-                        )
-                    }
-                    is TransportCallResult.NetworkError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر الاتصال بالخادم أثناء تهيئة ربط الهاتف: ${challengeRes.message}",
-                                AppErrorFormatter.networkCode("AUTH-LINK-CHALLENGE", challengeRes.message)
-                            )
-                        )
-                    }
-                    TransportCallResult.NotConfigured -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                        )
-                    }
-                }
-                when (val otpRes = transport.sendPhoneOtp(context, cleanPhone, createUser = false)) {
-                    is TransportCallResult.Success -> {
-                        pendingPhoneLinkState = PendingPhoneLinkState(
-                            phoneE164 = cleanPhone,
-                            mode = PhoneLinkMode.RELINK_EXISTING_PHONE,
-                            challengeSecret = challengeSecret,
-                            previousSession = session
-                        )
-                        PhoneOtpSendResult.Sent(cleanPhone)
-                    }
-                    is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(otpRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-OTP", otpRes.code, otpRes.message),
-                            replaceExisting = true
-                        )
+                // A phone already owned by another Auth user cannot be merged safely until
+                // the server-side multi-identity contract and RPCs are deployed.
+                return PhoneOtpSendResult.Error(
+                    AppErrorFormatter.withCode(
+                        "رقم الهاتف مرتبط بحساب آخر بالفعل. لم يتم دمج الحسابين أو تغيير بياناتهما. سجّل الدخول بالحساب المرتبط بهذا الرقم أو تواصل مع الدعم.",
+                        "AUTH-LINK-PHONE-EXISTS",
+                        replaceExisting = true
                     )
-                    is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${otpRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-OTP", otpRes.message)
-                        )
-                    )
-                    TransportCallResult.NotConfigured -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
+                )
             }
             is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
                 AppErrorFormatter.withCode(
@@ -1214,86 +1379,17 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        val pending = pendingPhoneLinkState
-        val dao = db(context).syncDao()
-
-        if (pending != null &&
-            pending.mode == PhoneLinkMode.RELINK_EXISTING_PHONE &&
-            !pending.challengeSecret.isNullOrBlank()
-        ) {
-            val phoneSession = when (val verifyRes = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
-                is TransportCallResult.Success -> verifyRes.data
-                is TransportCallResult.HttpError -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(verifyRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-VERIFY", verifyRes.code, verifyRes.message),
-                            replaceExisting = true
-                        )
-                    )
-                }
-                is TransportCallResult.NetworkError -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء التحقق من الرمز: ${verifyRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-VERIFY", verifyRes.message)
-                        )
-                    )
-                }
-                TransportCallResult.NotConfigured -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
-            }
-
-            val completeRes = transport.completePhoneLinkChallenge(
-                context = context,
-                session = phoneSession,
-                challengeSecret = pending.challengeSecret
+        if (pendingPhoneLinkPhoneE164 != cleanPhone) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("ابدأ طلب ربط الهاتف وأرسل الرمز إلى الرقم نفسه قبل التحقق", "AUTH-LINK-NO-PENDING")
             )
-            return@withLock when (completeRes) {
-                is TransportCallResult.Success -> {
-                    pendingPhoneLinkState = null
-                    val updatedLocal = account0.copy(
-                        supabaseUserId = phoneSession.userId,
-                        phone = cleanPhone,
-                        contactInfo = account0.email.ifBlank { cleanPhone },
-                        isAuthenticatedUser = true,
-                        accountLinked = true
-                    )
-                    var finalAcc = applyServerStatus(context, dao, updatedLocal, completeRes.data, phoneSession)
-                    finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, phoneSession)
-                    AuthActionResult.Success(account = finalAcc)
-                }
-                is TransportCallResult.HttpError -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(completeRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-COMPLETE", completeRes.code, completeRes.message),
-                            replaceExisting = true
-                        )
-                    )
-                }
-                is TransportCallResult.NetworkError -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء ربط رقم الهاتف: ${completeRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-COMPLETE", completeRes.message)
-                        )
-                    )
-                }
-                TransportCallResult.NotConfigured -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
-            }
         }
-
+        if (cleanOtp.length != 6) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-LINK-OTP-LEN")
+            )
+        }
+        val dao = db(context).syncDao()
         val verifiedSession = when (val verifyRes = transport.verifyPhoneChangeOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> verifyRes.data
             is TransportCallResult.HttpError -> {
@@ -1320,7 +1416,7 @@ object SyncManager {
             }
         }
 
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
         val updatedLocal = account0.copy(
             supabaseUserId = verifiedSession.userId,
             phone = cleanPhone,
@@ -1612,6 +1708,7 @@ object SyncManager {
             firstInstall = dao.getFirstInstallEvent()
         )
         var syncWarning: String? = null
+        var referralProfileResolved = bootRes is TransportCallResult.Success
         var finalAcc = when (bootRes) {
             is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, finalSession)
             is TransportCallResult.HttpError -> {
@@ -1626,6 +1723,7 @@ object SyncManager {
                     actionLabel = "تم التحقق وإنشاء الحساب"
                 )) {
                     is ProfileBootstrapRecoveryResult.Recovered -> {
+                        referralProfileResolved = true
                         syncWarning = rec.warning
                         applyServerStatus(context, dao, updatedLocal, rec.status, finalSession)
                     }
@@ -1639,6 +1737,7 @@ object SyncManager {
             TransportCallResult.NotConfigured -> updatedLocal
         }
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, finalSession)
+        if (referralProfileResolved) setPendingReferralCode(context, null)
 
         val recovery = performUnifiedCloudRestore(context, finalSession, allowEmptyFoundSuccess = true)
         val recoveredSummary = (recovery as? CloudRecoveryOutcome.Success)?.summary
@@ -1732,6 +1831,7 @@ object SyncManager {
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, outboundAccount, meta, dao.getFirstInstallEvent())
                 var syncWarning: String? = null
+                var referralProfileResolved = bootRes is TransportCallResult.Success
                 var finalAcc = when (bootRes) {
                     is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                     is TransportCallResult.HttpError -> {
@@ -1747,6 +1847,7 @@ object SyncManager {
                             actionLabel = "تم إنشاء الحساب"
                         )) {
                             is ProfileBootstrapRecoveryResult.Recovered -> {
+                                referralProfileResolved = true
                                 syncWarning = rec.warning
                                 applyServerStatus(context, dao, updatedLocal, rec.status, authRes.data)
                             }
@@ -1764,6 +1865,7 @@ object SyncManager {
                 }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
+                if (referralProfileResolved) setPendingReferralCode(context, null)
                 syncNow(context)
                 AuthActionResult.Success(finalAcc, cloudSyncWarning = syncWarning)
             }
@@ -1873,11 +1975,11 @@ object SyncManager {
             TransportCallResult.NotConfigured -> Unit
         }
 
-        // 4) No profile exists yet — safely ensure/create a TRIAL profile bound to session.userId.
+        // 4) No profile exists. Never create it with a client INSERT; only the trusted bootstrap RPC may do so.
         return when (val ensureRes = transport.ensureOwnProfileFallback(context, session, account)) {
             is TransportCallResult.Success -> {
                 if (ensureRes.data.found) {
-                    Log.i(TAG_AUTH, "ensureOwnProfileFallback created/resolved profile for userId=${session.userId}")
+                    Log.i(TAG_AUTH, "ensureOwnProfileFallback confirmed existing profile for userId=${session.userId}")
                     ProfileBootstrapRecoveryResult.Recovered(ensureRes.data, null)
                 } else {
                     ProfileBootstrapRecoveryResult.Failed(
@@ -1892,7 +1994,7 @@ object SyncManager {
             is TransportCallResult.HttpError -> {
                 ProfileBootstrapRecoveryResult.Failed(
                     AppErrorFormatter.withCode(
-                        "$actionLabel لكن تعذر إنشاء ملف الحساب تلقائياً (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
+                        "$actionLabel لكن لا يوجد ملف حساب مرتبط بالجلسة، وفشل التحقق من مسار التهيئة الموثوق (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
                         AppErrorFormatter.httpCode("AUTH-PROFILE-CREATE", ensureRes.code, ensureRes.message),
                         replaceExisting = true
                     )
@@ -2368,6 +2470,7 @@ object SyncManager {
         }
 
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+        setPendingReferralCode(context, null)
         Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
         return when (val recovery = performUnifiedCloudRestore(context, session, allowEmptyFoundSuccess = true)) {
@@ -2600,6 +2703,8 @@ object SyncManager {
                 .remove("active_user")
                 .putStringSet("archived_workers", emptySet())
                 .putStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
+                .remove(KEY_CLOUD_WORKER_KEY_ALIASES)
+                .remove(KEY_PENDING_WORKER_CLOUD_DELETIONS)
                 .remove(KEY_CLOUD_LINKED_WORKER)
                 .remove(KEY_CANONICAL_PROFILE_ID)
                 .remove(KEY_CLOUD_BACKUP_OWNER_UID)
@@ -2800,6 +2905,18 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        setPendingReferralCode(context, null)
+        clearPendingPhoneLinkState()
+        val sessionToRevoke = transport.getSavedSession(context)
+        if (sessionToRevoke != null && transport.isConfigured()) {
+            when (val revoke = transport.revokeCurrentSession(context, sessionToRevoke)) {
+                is TransportCallResult.Success -> Unit
+                is TransportCallResult.HttpError -> Log.w(TAG_AUTH, "Server sign-out returned HTTP ${revoke.code}: ${revoke.message.take(180)}")
+                is TransportCallResult.NetworkError -> Log.w(TAG_AUTH, "Server sign-out network failure: ${revoke.message}")
+                TransportCallResult.NotConfigured -> Unit
+            }
+        }
+        // Always clear local credentials, even when the server is unreachable.
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
@@ -3318,7 +3435,13 @@ object SyncManager {
             }
 
         val recoveredKeys = linkedSetOf<String>()
-        val deletedKeysLower = mutableSetOf<String>()
+        val activeCloudWorkerNamesLower = cloud.workers
+            .filterNot { it.optBoolean("is_deleted", false) }
+            .map { it.optString("employee_name").trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val deletedCloudKeysLower = mutableSetOf<String>()
+        val deletedCloudAliasesToClear = mutableListOf<Pair<String, String>>()
         val defaultAliasTargets = linkedMapOf<String, String>()
 
         var txCount = 0
@@ -3346,10 +3469,11 @@ object SyncManager {
         fun normalizeWorkerKey(rawKey: String, employeeName: String = ""): String {
             val trimmedKey = rawKey.trim()
             val trimmedName = employeeName.trim()
+            // employee_name is the current display/local key; local_worker_key is a stable cloud identity.
             return when {
-                trimmedKey.equals("default", ignoreCase = true) && trimmedName.isNotBlank() -> trimmedName
+                trimmedName.isNotBlank() -> trimmedName
                 trimmedKey.isNotBlank() -> trimmedKey
-                else -> trimmedName
+                else -> ""
             }
         }
 
@@ -3381,7 +3505,21 @@ object SyncManager {
             cloud.workers.forEach { w ->
                 val rawKey = w.optString("local_worker_key").trim()
                 val rawEmpName = w.optString("employee_name").trim()
-                val key = resolveCanonicalExistingOrNew(normalizeWorkerKey(rawKey, rawEmpName))
+                val isWorkerDeleted = w.optBoolean("is_deleted", false)
+                // If this device already has the worker under its previous local name, keep that
+                // database key so unsynced local rows are not orphaned during cloud rename recovery.
+                val mappedLocalName = if (rawKey.isNotBlank()) {
+                    resolveLocalWorkerNameFromCloud(context, rawKey)
+                } else ""
+                val existingLocalName = registeredByLower[mappedLocalName.lowercase()]
+                    ?: registeredByLower[rawKey.lowercase()]
+                val localWorkerName = existingLocalName ?: normalizeWorkerKey(rawKey, rawEmpName)
+                if (!isWorkerDeleted && rawKey.isNotBlank() && localWorkerName.isNotBlank() &&
+                    !rawKey.equals(localWorkerName, ignoreCase = true)
+                ) {
+                    recordWorkerRenameAlias(context, localWorkerName, rawKey)
+                }
+                val key = resolveCanonicalExistingOrNew(localWorkerName)
                 if (key.isBlank()) return@forEach
                 if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
                     defaultAliasTargets[rawKey.lowercase()] = key
@@ -3390,14 +3528,21 @@ object SyncManager {
                     registeredByLower.remove("default")
                 }
                 val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
-                val isWorkerDeleted = w.optBoolean("is_deleted", false)
                 val isWorkerArchived = w.optBoolean("is_archived", false)
                 val archivedSet = prefs.getStringSet("archived_workers", emptySet())?.toMutableSet() ?: mutableSetOf()
                 if (isWorkerDeleted) {
-                    removeRegisteredCanonical(key)
-                    archivedSet.removeAll { it.equals(key, ignoreCase = true) }
-                    prefs.edit().putStringSet("archived_workers", archivedSet).apply()
-                    deletedKeysLower.add(key.lowercase())
+                    // A deleted historical row must not remove a newer worker that reused its display name.
+                    if (!activeCloudWorkerNamesLower.contains(key.lowercase())) {
+                        removeRegisteredCanonical(key)
+                        archivedSet.removeAll { it.equals(key, ignoreCase = true) }
+                        prefs.edit().putStringSet("archived_workers", archivedSet).apply()
+                    }
+                    if (rawKey.isNotBlank() && !rawKey.equals("default", ignoreCase = true)) {
+                        deletedCloudKeysLower.add(rawKey.lowercase())
+                    } else {
+                        deletedCloudKeysLower.add(key.lowercase())
+                    }
+                    if (rawKey.isNotBlank()) deletedCloudAliasesToClear.add(key to rawKey)
                     return@forEach
                 }
                 if (isWorkerArchived) {
@@ -3484,17 +3629,18 @@ object SyncManager {
 
             fun resolveCanonicalChildKey(rawKey: String): String {
                 val trimmed = rawKey.trim()
+                if (trimmed.isNotBlank() && deletedCloudKeysLower.contains(trimmed.lowercase())) return ""
                 if (trimmed.isBlank() || trimmed.equals("default", ignoreCase = true)) {
                     defaultAliasTargets[trimmed.lowercase()]?.let { return it }
                     defaultAliasTargets["default"]?.let { return it }
                     if (recoveredKeys.size == 1) return recoveredKeys.first()
                 }
-                return resolveCanonicalExistingOrNew(trimmed)
+                return resolveCanonicalExistingOrNew(resolveLocalWorkerNameFromCloud(context, trimmed))
             }
 
             suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
                 val key = resolveCanonicalChildKey(rawKey)
-                if (key.isBlank() || deletedKeysLower.contains(key.lowercase())) return null
+                if (key.isBlank()) return null
                 val db = AppDatabase.getDatabaseForUser(context, key)
                 if (recoveredKeys.none { it.equals(key, ignoreCase = true) }) {
                     val existingSettings = db.salaryDao().getSalarySettingsDirect()
@@ -3759,6 +3905,12 @@ object SyncManager {
                     AppErrorFormatter.exceptionCode("RECOVER-ROOM", e)
                 )
             )
+        }
+
+        // Keep aliases alive until all child tables have been mapped, then discard deleted workers' aliases.
+        deletedCloudAliasesToClear.forEach { (deletedName, cloudKey) ->
+            clearWorkerRenameAlias(context, deletedName, expectedCloudWorkerKey = cloudKey)
+            clearPendingWorkerCloudDeletion(context, deletedName, cloudKey)
         }
 
         val finalRegistered = registeredByLower.values.toList()
@@ -4523,8 +4675,13 @@ object SyncManager {
         enqueue(context, "COMPANY_SETTINGS", "company", "UPSERT", settings.toSyncPayloadJson().toString())
     }
 
-    suspend fun enqueueWorkerSettings(context: Context, user: String?, value: SalarySettings) {
-        enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value))
+    suspend fun enqueueWorkerSettings(
+        context: Context,
+        user: String?,
+        value: SalarySettings,
+        isArchived: Boolean? = null
+    ) {
+        enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value, isArchived))
     }
 
     suspend fun enqueueTransaction(
@@ -4691,6 +4848,7 @@ object SyncManager {
                     operationsUsed = d.operationsUsed,
                     operationsLimit = d.operationsLimit,
                     maxWorkers = d.maxWorkers,
+                    trialMode = d.trialMode,
                     rejectedReason = d.reason.takeIf { it.isNotBlank() }
                 )
                 Result.success(updated)
@@ -4757,7 +4915,20 @@ object SyncManager {
     private suspend fun enqueue(context: Context, type: String, user: String?, operation: String, payload: String) {
         ensureInitializedOffline(context)
         val dao = db(context).syncDao()
-        enqueueInternal(dao, type, operation, user?.trim().orEmpty().ifBlank { "default" }, payload)
+        val requestedKey = user?.trim().orEmpty().ifBlank { "default" }
+        val workerScoped = type in setOf(
+            "WORKER", "TRANSACTION", "SALARY_HISTORY", "SPENDING_HISTORY",
+            "LEAVE", "PIECE_TYPE", "CURRENCY"
+        )
+        val resolvedKey = if (workerScoped) resolveCloudWorkerKey(context, requestedKey) else requestedKey
+        val resolvedPayload = if (workerScoped) {
+            try {
+                JSONObject(payload).put("local_worker_key", resolvedKey).toString()
+            } catch (_: Exception) {
+                payload
+            }
+        } else payload
+        enqueueInternal(dao, type, operation, resolvedKey, resolvedPayload)
         SyncScheduler.scheduleOneTimeSync(context)
     }
 
@@ -4781,7 +4952,7 @@ object SyncManager {
     }
 
     fun evaluateEffectiveLocalAccess(context: Context, account: LocalAccountEntity?): String {
-        if (account == null) return AccountStatus.TRIAL
+        if (account == null) return AccountStatus.EXPIRED
         if (LicenseSecurityManager.isLicenseTampered(context, account)) {
             return AccountStatus.EXPIRED
         }
@@ -4789,7 +4960,7 @@ object SyncManager {
     }
 
     fun evaluateEffectiveLocalAccess(account: LocalAccountEntity?): String {
-        if (account == null) return AccountStatus.TRIAL
+        if (account == null) return AccountStatus.EXPIRED
         return evaluateEffectiveLocalAccessWithClock(account, wallClockProvider())
     }
 
@@ -4823,7 +4994,7 @@ object SyncManager {
     }
 
     fun canPerformWriteOperation(context: Context, account: LocalAccountEntity?): Boolean {
-        if (account == null) return true
+        if (account == null) return false
         val effective = evaluateEffectiveLocalAccess(context, account)
         return effective == AccountStatus.TRIAL || effective == AccountStatus.ACTIVE || effective == AccountStatus.GRACE_PERIOD
     }
@@ -4842,7 +5013,7 @@ object SyncManager {
         account: LocalAccountEntity?,
         existingWorkersCount: Int
     ): Boolean {
-        if (account != null && !canPerformWriteOperation(context, account)) {
+        if (account == null || !canPerformWriteOperation(context, account)) {
             return false
         }
         return existingWorkersCount < getMaxAllowedWorkers(account)
@@ -4876,8 +5047,24 @@ object SyncManager {
         return if (session.isAnonymous || session.userId.isBlank()) null else session
     }
 
+    suspend fun currentAuthPhoneLinkVerified(context: Context): Boolean? {
+        val session = getAuthenticatedOnlineSession(context) ?: return null
+        return when (val result = transport.currentAuthPhoneLinkStatus(context, session)) {
+            is TransportCallResult.Success -> result.data
+            is TransportCallResult.HttpError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status failed: HTTP ${result.code}")
+                null
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status network error: ${result.message}")
+                null
+            }
+            TransportCallResult.NotConfigured -> null
+        }
+    }
+
     fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
-        if (account == null) return DEFAULT_TRIAL_DAYS
+        if (account == null) return 0L
         val now = currentVerifiedUtcMs(context, account)
         return remainingDaysFrom(account, now)
     }
@@ -4896,9 +5083,9 @@ object SyncManager {
         return if (remaining <= 0L) 0L else (remaining + ONE_DAY_MS - 1L) / ONE_DAY_MS
     }
 
-    private fun workerPayload(user: String?, s: SalarySettings): String {
+    private fun workerPayload(user: String?, s: SalarySettings, isArchived: Boolean? = null): String {
         val key = user?.trim().orEmpty().ifBlank { s.employeeName.trim().ifBlank { "default" } }
-        return JSONObject()
+        val payload = JSONObject()
             .put("local_worker_key", key)
             .put("employee_name", s.employeeName)
             .put("work_mode", s.workMode)
@@ -4916,21 +5103,27 @@ object SyncManager {
             .put("employee_notes", s.employeeNotes)
             .put("is_deleted", false)
             .put("updated_at_ms", s.updatedAt.coerceAtLeast(wallClockProvider()))
-            .toString()
+        // Omit this field for ordinary edits so an update cannot accidentally unarchive a worker.
+        if (isArchived != null) payload.put("is_archived", isArchived)
+        return payload.toString()
     }
 
     private fun txPayload(user: String?, t: Transaction, isDeleted: Boolean = t.isDeleted): String {
         val key = user?.trim().orEmpty().ifBlank { "default" }
+        val hasStructuredPieceSnapshot = com.example.util.SalaryCalculationEngine.hasValidPieceWorkSnapshot(t)
+        val syncPieceQuantity = if (t.type == "PIECE_WORK" && !hasStructuredPieceSnapshot) 0.0 else t.pieceQuantity
+        val syncPieceUnitPrice = if (t.type == "PIECE_WORK" && !hasStructuredPieceSnapshot) 0.0
+            else MoneyUtils.roundMoney2(t.pieceUnitPrice)
         return JSONObject()
             .put("client_uuid", t.clientUuid)
             .put("local_worker_key", key)
             .put("type", t.type)
-            .put("amount", t.amount)
+            .put("amount", com.example.util.SalaryCalculationEngine.financialAmountForSync(t))
             .put("timestamp", t.timestamp)
             .put("voice_text", t.voiceText ?: JSONObject.NULL)
             .put("piece_name", t.pieceName ?: JSONObject.NULL)
-            .put("piece_quantity", t.pieceQuantity)
-            .put("piece_unit_price", t.pieceUnitPrice)
+            .put("piece_quantity", syncPieceQuantity)
+            .put("piece_unit_price", syncPieceUnitPrice)
             .put("with_spending", t.withSpending)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))

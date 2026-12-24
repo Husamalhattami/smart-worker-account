@@ -55,19 +55,19 @@ class TrialReadOnlyAndSecurityTest {
     }
 
     @Test
-    fun freshInstallDefaultsToSystemAutoThemeAndFifteenDayTrial() = runTest {
+    fun freshInstallDefaultsToSystemAutoThemeAndConfiguredFiveDayTrial() = runTest {
         val defaultSettings = SalarySettings()
         assertEquals("SYSTEM", defaultSettings.themeMode)
-        assertEquals(15L, SyncManager.DEFAULT_TRIAL_DAYS)
-        assertEquals(15, AdminTrialConfigDto().defaultTrialDays)
+        assertEquals(5L, SyncManager.DEFAULT_TRIAL_DAYS)
+        assertEquals(5, AdminTrialConfigDto().defaultTrialDays)
 
         val fakeNow = 1_760_000_000_000L
         SyncManager.setTestHooks(wallClock = { fakeNow }, elapsedClock = { 10_000L })
         val account = SyncManager.ensureInitializedOffline(context)
 
         assertEquals(AccountStatus.TRIAL, account.accountStatus)
-        assertEquals(15L * oneDayMs, account.trialEndsAt - account.trialStartedAt)
-        assertEquals(15L, SyncManager.remainingTrialOrAccessDays(context, account))
+        assertEquals(5L * oneDayMs, account.trialEndsAt - account.trialStartedAt)
+        assertEquals(5L, SyncManager.remainingTrialOrAccessDays(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
     }
 
@@ -108,7 +108,7 @@ class TrialReadOnlyAndSecurityTest {
         val savedLeave = repo.getAllLeavesDirect().first()
         val savedHist = repo.getAllSalaryHistoriesDirect().first()
 
-        // Advance past 15-day trial + 3 grace days -> expired
+        // Advance past configured 5-day trial + 5 grace days -> expired
         fakeWallMs += 20L * oneDayMs
         fakeElapsedMs += 20L * oneDayMs
         val expiredNow = SyncManager.getAccountDirect(context)!!

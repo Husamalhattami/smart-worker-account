@@ -10,6 +10,7 @@ import com.example.util.SecurePrefsHelper
 import org.json.JSONObject
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -25,6 +26,9 @@ object LicenseSecurityManager {
     private const val TAG = "LicenseSecurity"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val HMAC_KEY_ALIAS = "smart_worker_license_hmac_v1"
+    private val jvmFallbackHmacKeyLazy: SecretKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "HmacSHA256")
+    }
     private const val PREFS_SEAL = "license_integrity_seal_v1"
     private const val KEY_SEAL_PREFIX = "seal_v1_"
     private const val KEY_CLOCK_GUARD = "clock_guard_v1"
@@ -55,6 +59,10 @@ object LicenseSecurityManager {
                 .put("sig", sig)
                 .toString()
             val encrypted = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encrypted.isBlank()) {
+                Log.e(TAG, "License seal not persisted because secure encryption is unavailable")
+                return
+            }
             val sealKey = sealStorageKey(account.deviceId)
             prefs(context).edit()
                 .putString(sealKey, encrypted)
@@ -167,8 +175,13 @@ object LicenseSecurityManager {
                 .put("payload", payload)
                 .put("sig", signPayload(payload))
                 .toString()
+            val encrypted = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encrypted.isBlank()) {
+                Log.e(TAG, "Clock anchor not persisted because secure encryption is unavailable")
+                return bestWall to bestElapsed
+            }
             prefs(context).edit()
-                .putString(storageKey, SecurePrefsHelper.encryptSecret(wrapper))
+                .putString(storageKey, encrypted)
                 .apply()
         } catch (_: Exception) {
         }
@@ -305,7 +318,10 @@ object LicenseSecurityManager {
                 init(key)
                 doFinal(data)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (!SecurePrefsHelper.isJvmFallbackAllowedForRuntime()) {
+                throw IllegalStateException("AndroidKeyStore HMAC unavailable; refusing non-test HMAC fallback", t)
+            }
             val fallbackKey = getJvmFallbackHmacKey()
             Mac.getInstance("HmacSHA256").run {
                 init(fallbackKey)
@@ -331,9 +347,5 @@ object LicenseSecurityManager {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackHmacKey(): SecretKey {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest("SmartWorkerAccount::LicenseHmacFallbackV1".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(seed, "HmacSHA256")
-    }
+    private fun getJvmFallbackHmacKey(): SecretKey = jvmFallbackHmacKeyLazy
 }

@@ -243,13 +243,13 @@ class AppAuditRegressionTest {
                 if (pausedSettings?.isWorkPaused == true) return@repeat
                 delay(50)
             }
-            assertTrue(pausedSettings?.isWorkPaused == true)
+            assertTrue("Pause action did not persist work-paused state", pausedSettings?.isWorkPaused == true)
             assertNotNull(pausedSettings?.stopWorkDate)
             assertEquals("PENDING", pausedSettings?.syncState)
 
             val queued = syncDb.syncDao().getAllQueueItemsDirect()
             assertTrue(
-                "Expected a WORKER sync item queued after toggleWorkPause",
+                "Expected a WORKER sync item queued after toggleWorkPause; queued=${queued.map { it.entityType + "/" + it.operation }}",
                 queued.any { item -> item.entityType == "WORKER" && item.operation == "UPSERT" }
             )
 
@@ -274,7 +274,7 @@ class AppAuditRegressionTest {
                 .salaryDao()
                 .getSalarySettingsDirect()
             assertTrue(
-                "Expired/read-only account must not unpause work",
+                "Expired/read-only account must not unpause work; state=${stillPausedSettings?.isWorkPaused}",
                 stillPausedSettings?.isWorkPaused == true
             )
         } finally {

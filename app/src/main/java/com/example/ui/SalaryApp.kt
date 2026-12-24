@@ -2,6 +2,7 @@ package com.example.ui
 
 import com.example.BuildConfig
 import com.example.util.AbsenceUtils
+import com.example.util.AbsenceHours
 import com.example.util.LeaveUtils
 import com.example.data.LeaveRecord
 import com.example.data.PieceType
@@ -78,6 +79,7 @@ import com.example.data.Transaction
 import com.example.data.SalaryHistory
 import com.example.data.SpendingHistory
 import com.example.util.SalaryCalculationEngine
+import com.example.sync.MoneyUtils
 import android.content.ContextWrapper
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -119,6 +121,16 @@ private fun launchGoogleOAuthSheet(
 ) {
     try {
         val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
+        if (authUrl.isBlank()) {
+            viewModel.reportCloudAuthError(
+                "تعذر حفظ بيانات الحماية اللازمة لتسجيل الدخول عبر Google. أعد المحاولة بعد إعادة تشغيل التطبيق.",
+                com.example.util.AppErrorFormatter.exceptionCode(
+                    "OAUTH-PKCE",
+                    IllegalStateException("Secure verifier persistence unavailable")
+                )
+            )
+            return
+        }
         val uri = android.net.Uri.parse(authUrl)
         val isNonActivity = context !is android.app.Activity
         val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -204,6 +216,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val offerGoogleBrowserFallback by viewModel.offerGoogleBrowserFallback.collectAsStateWithLifecycle()
     val phoneOtpState by viewModel.phoneOtpState.collectAsStateWithLifecycle()
     val phoneLinkState by viewModel.phoneLinkState.collectAsStateWithLifecycle()
+    val requiresPhoneLink by viewModel.requiresPhoneLink.collectAsStateWithLifecycle()
     val passwordResetState by viewModel.passwordResetState.collectAsStateWithLifecycle()
     val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
     val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
@@ -240,9 +253,27 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     var showMainMenuDialog by remember { mutableStateOf(false) }
     var showAccountSyncDialog by remember { mutableStateOf(false) }
+    var autoOpenedPhoneLinkDialog by remember { mutableStateOf(false) }
     var showCloudAuthDialog by remember { mutableStateOf(false) }
     var showAdminDashboardDialog by remember { mutableStateOf(false) }
     val isCloudAuthOpen by rememberUpdatedState(showCloudAuthDialog)
+
+    LaunchedEffect(localAccountState?.isAuthenticatedUser, localAccountState?.supabaseUserId) {
+        viewModel.refreshPhoneLinkRequirement()
+    }
+    LaunchedEffect(requiresPhoneLink) {
+        if (requiresPhoneLink) {
+            autoOpenedPhoneLinkDialog = true
+            showAccountSyncDialog = true
+            if (phoneLinkState.step == com.example.viewmodel.PhoneLinkStep.IDLE) {
+                viewModel.startPhoneLinkFlow()
+            }
+        } else if (autoOpenedPhoneLinkDialog) {
+            autoOpenedPhoneLinkDialog = false
+            viewModel.resetPhoneLinkFlow()
+            showAccountSyncDialog = false
+        }
+    }
 
     LaunchedEffect(isAdFree) {
         AdMobManager.setAdsDisabled(isAdFree)
@@ -746,13 +777,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "🔒 وضع القراءة فقط — الاشتراك مطلوب",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "🔒 وضع القراءة فقط — الاشتراك مطلوب", "🔒 Read-only mode — subscription required", "🔒 Mode lecture seule — abonnement requis", "🔒 صرف پڑھنے کا موڈ — سبسکرپشن درکار"),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = CrimsonRed
                                 )
                                 Text(
-                                    text = com.example.sync.SyncManager.TRIAL_EXPIRED_MESSAGE,
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", com.example.sync.SyncManager.TRIAL_EXPIRED_MESSAGE, "Your trial or access period has expired. Subscribe to continue making changes.", "Votre période d’essai ou d’accès a expiré. Abonnez-vous pour continuer les modifications.", "آپ کی آزمائشی یا رسائی کی مدت ختم ہو گئی ہے۔ تبدیلیاں جاری رکھنے کے لیے سبسکرائب کریں۔"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.text
                                 )
@@ -774,7 +805,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("اشترك / جدد الاشتراك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "اشترك / جدد الاشتراك الآن", "Subscribe / renew now", "S’abonner / renouveler maintenant", "ابھی سبسکرائب / تجدید کریں"), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -810,7 +841,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     onOpenEmployees = { showWorkerAccountsDialog = true },
                     onOpenCompanySettings = { showCompanySettingsDialog = true },
                     onOpenAccounts = { showPdfOptionsDialog = true },
-                    onOpenSystemSettings = { showSettingsDialog = true }
+                    onOpenSystemSettings = { showSettingsDialog = true },
+                    appLanguage = settingsState?.appLanguage ?: "ar"
                 )
             }
 
@@ -849,13 +881,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "تنبيه: صلاحية الحساب على وشك الانتهاء",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تنبيه: صلاحية الحساب على وشك الانتهاء", "Warning: account access is about to expire", "Attention : l’accès au compte expire bientôt", "خبردار: اکاؤنٹ کی رسائی ختم ہونے والی ہے"),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = AmberOrange
                             )
                             Text(
-                                text = "متبقي $remDays يوم تقريباً. جدد اشتراكك الآن للحفاظ على المزايا دون انقطاع.",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "متبقي $remDays يوم تقريباً. جدد اشتراكك الآن للحفاظ على المزايا دون انقطاع.", "About $remDays days left. Renew now to keep your features uninterrupted.", "Environ $remDays jours restants. Renouvelez pour conserver vos fonctionnalités sans interruption.", "تقریباً $remDays دن باقی ہیں۔ خصوصیات جاری رکھنے کے لیے ابھی تجدید کریں۔"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.text
                             )
@@ -867,7 +899,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("تجديد", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تجديد", "Renew", "Renouveler", "تجدید"), color = Color.Black, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -907,14 +939,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "🏖️ العامل في فترة إجازة حالياً",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "🏖️ العامل في فترة إجازة حالياً", "🏖️ Worker is currently on leave", "🏖️ Le travailleur est actuellement en congé", "🏖️ کارکن اس وقت چھٹی پر ہے"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = LocalAppColors.current.text
                                 )
-                                val endTxt = if (activeLeave.endDate != null) "حتى ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}" else "مفتوحة حتى الآن"
+                                val endTxt = if (activeLeave.endDate != null) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "حتى ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "until ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "jusqu’au ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "${LeaveUtils.formatLeaveDate(activeLeave.endDate)} تک") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "مفتوحة حتى الآن", "open-ended", "sans date de fin", "ابھی تک کھلی ہے")
                                 Text(
-                                    text = "بدأت من: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "بدأت من: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "Started: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "Début : ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "شروع: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.textSub,
                                     fontWeight = FontWeight.SemiBold
@@ -922,7 +954,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                         }
                         Text(
-                            text = "💡 الأجر اليومي والصرفيات التلقائية متوقفة خلال الإجازة. يمكنك تسجيل السحبيات أو الحوالات أو صرفة يوم السفر بصورة طبيعية.",
+                            text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "💡 الأجر اليومي والصرفيات التلقائية متوقفة خلال الإجازة. يمكنك تسجيل السحبيات أو الحوالات أو صرفة يوم السفر بصورة طبيعية.", "💡 Daily earnings and automatic expenses are paused during leave. Advances, transfers, or travel-day expenses can still be recorded.", "💡 Les gains quotidiens et les dépenses automatiques sont suspendus pendant le congé. Les avances, transferts ou frais du jour de voyage restent enregistrables.", "💡 چھٹی کے دوران روزانہ کی آمدنی اور خودکار اخراجات رکے رہتے ہیں۔ پیشگی رقم، منتقلی یا سفر کے دن کے اخراجات درج کیے جا سکتے ہیں۔"),
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalAppColors.current.textMuted
                         )
@@ -948,7 +980,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                         .testTag("active_leave_end_button_${activeLeave.id}")
                                 ) {
                                     Text(
-                                        text = if (canWriteOperations) "إنهاء الإجازة والعودة ◀️" else "مغلق — اشترك للتعديل 🔒",
+                                        text = if (canWriteOperations) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "إنهاء الإجازة والعودة ◀️", "End leave and return ◀️", "Terminer le congé et reprendre ◀️", "چھٹی ختم کرکے واپس آئیں ◀️") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "مغلق — اشترك للتعديل 🔒", "Locked — subscribe to edit 🔒", "Verrouillé — abonnez-vous pour modifier 🔒", "مقفل — ترمیم کے لیے سبسکرائب کریں 🔒"),
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.bodySmall
@@ -963,7 +995,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                             ) {
-                                Text("إدارة الإجازات ⚙️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "إدارة الإجازات ⚙️", "Manage leave ⚙️", "Gérer les congés ⚙️", "چھٹیوں کا انتظام ⚙️"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -997,13 +1029,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "⏸️ احتساب العمل متوقف مؤقتاً",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "⏸️ احتساب العمل متوقف مؤقتاً", "⏸️ Work accrual is temporarily paused", "⏸️ Le calcul du travail est temporairement suspendu", "⏸️ کام کا حساب عارضی طور پر رکا ہوا ہے"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = "تراكم الأجر اليومي متوقف حالياً.",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تراكم الأجر اليومي متوقف حالياً.", "Daily earnings are not accruing right now.", "Les gains quotidiens ne s’accumulent pas actuellement.", "روزانہ کی آمدنی فی الحال جمع نہیں ہو رہی۔"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textSub
                             )
@@ -1021,7 +1053,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (canWriteOperations) "استئناف ◀️" else "اشترك للتعديل 🔒",
+                                text = if (canWriteOperations) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "استئناف ◀️", "Resume ◀️", "Reprendre ◀️", "دوبارہ شروع کریں ◀️") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "اشترك للتعديل 🔒", "Subscribe to edit 🔒", "Abonnez-vous pour modifier 🔒", "ترمیم کے لیے سبسکرائب کریں 🔒"),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodySmall
@@ -1037,11 +1069,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             BalanceDial(
                 metrics = metricsState,
                 currency = currentCurrency,
-                onSpeakClick = { viewModel.announceFinancialStatus() }
+                onSpeakClick = { viewModel.announceFinancialStatus() },
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             // --- CORE STATS SECTION (Color Coded Cards) ---
-            StatsSection(metrics = metricsState, currency = currentCurrency)
+            StatsSection(metrics = metricsState, currency = currentCurrency, appLanguage = settingsState?.appLanguage ?: "ar")
 
             // --- MICROPHONE VOICE RECORDER BUTTON (GIANT PULSING BTN) ---
             VoiceInputSection(
@@ -1126,7 +1159,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     } else {
                         editingTransaction = tx
                     }
-                }
+                },
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             // --- SHARE BUTTON (Reset button completely removed) ---
@@ -1138,7 +1172,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 },
                 onPrintClick = {
                     showPdfOptionsDialog = true
-                }
+                },
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             Spacer(modifier = Modifier.height(80.dp))
@@ -1391,6 +1426,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onArchiveWorker = { name -> viewModel.archiveWorker(name) },
             onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
+            onRenameWorker = { oldName, newName -> viewModel.renameWorker(oldName, newName) },
             onUpgradeEnterprise = {
                 showWorkerAccountsDialog = false
                 viewModel.openSubscriptionPaywall()
@@ -1464,7 +1500,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- SETTLE AND CLOSE PERIOD CONFIRMATION DIALOG ---
     if (showSettleConfirmDialog) {
         val cur = settingsState?.currency ?: "ريال يمني"
-        var cutOffDateMs by remember { mutableStateOf(System.currentTimeMillis()) }
+        var cutOffDateMs by remember {
+            mutableStateOf(Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis)
+        }
         var showCutoffDatePicker by remember { mutableStateOf(false) }
 
         val sdfCutoff = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
@@ -1472,6 +1516,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
         if (showCutoffDatePicker) {
             val cal = Calendar.getInstance().apply { timeInMillis = cutOffDateMs }
+            val maxSelectableCutoff = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
             android.app.DatePickerDialog(
                 context,
                 { _, yr, mo, dy ->
@@ -1486,7 +1537,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 cal.get(Calendar.YEAR),
                 cal.get(Calendar.MONTH),
                 cal.get(Calendar.DAY_OF_MONTH)
-            ).show()
+            ).apply {
+                datePicker.maxDate = maxSelectableCutoff
+            }.show()
         }
 
         AlertDialog(
@@ -1551,7 +1604,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "1. يتم تدوير المبلغ الصافي المستحق حتى تاريخ ($cutoffFormatted) ليكون رصيداً افتتاحياً جديداً للفترة التالية.",
+                                text = "1. يتم تدوير المبلغ الصافي المعتمد حتى تاريخ ($cutoffFormatted) ليكون رصيداً افتتاحياً جديداً للفترة التالية. لا يشمل اليوم الحالي المعلّق.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.text
                             )
@@ -2015,6 +2068,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onTriggerCloudBackup = { viewModel.triggerManualCloudBackup() },
             onRestoreCloudBackup = { viewModel.restoreLatestCloudBackupFromStorage() },
             phoneLinkState = phoneLinkState,
+            phoneLinkRequired = requiresPhoneLink,
             isPhoneLinkBusy = cloudAuthBusy && activeAuthMethod == "PHONE_LINK",
             phoneLinkError = cloudAuthError,
             onStartPhoneLink = { initialPhone -> viewModel.startPhoneLinkFlow(initialPhone) },
@@ -2023,8 +2077,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onConfirmPhoneLinkOtp = { otp -> viewModel.confirmPhoneLinkOtp(otp) },
             onCancelPhoneLink = { viewModel.resetPhoneLinkFlow() },
             onDismiss = {
-                viewModel.resetPhoneLinkFlow()
-                showAccountSyncDialog = false
+                if (!requiresPhoneLink) {
+                    viewModel.resetPhoneLinkFlow()
+                    showAccountSyncDialog = false
+                }
             }
         )
     }
@@ -2282,25 +2338,36 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onConfirmPrint = { cutoffDateMs, selectedWorkers ->
                 showPrintWorkersOptionsDialog = false
                 coroutineScope.launch {
-                    val balances = viewModel.getAllWorkersBalances(
-                        cutoffDateMs = cutoffDateMs,
-                        selectedWorkerNames = selectedWorkers
-                    )
-                    if (balances.isEmpty()) {
-                        Toast.makeText(
-                            context,
-                            AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        val act = context.findActivity()
-                        if (act != null) {
-                            AdMobManager.showInterstitialAd(act) {
+                    try {
+                        val balances = viewModel.getAllWorkersBalances(
+                            cutoffDateMs = cutoffDateMs,
+                            selectedWorkerNames = selectedWorkers
+                        )
+                        if (balances.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val act = context.findActivity()
+                            if (act != null) {
+                                AdMobManager.showInterstitialAd(act) {
+                                    PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
+                                }
+                            } else {
                                 PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                             }
-                        } else {
-                            PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                         }
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            context,
+                            AppErrorFormatter.withCode(
+                                "تعذر احتساب التقرير الكامل. لم تتم الطباعة حتى لا يظهر كشف ناقص.",
+                                "PDF-WORKER-CALC"
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -2318,7 +2385,13 @@ fun WelcomeSection(
     onManagePiecesClick: () -> Unit = {},
     onAddPieceWorkClick: () -> Unit = {}
 ) {
-    val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ar"))
+    val dateLocale = when (AppLanguage.fromCode(settings.appLanguage)) {
+        AppLanguage.ARABIC -> Locale("ar")
+        AppLanguage.ENGLISH -> Locale.US
+        AppLanguage.FRENCH -> Locale("fr")
+        AppLanguage.URDU -> Locale("ur")
+    }
+    val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", dateLocale)
     val dateString = sdf.format(Date())
     val isPieceMode = settings.workMode == "PIECE"
 
@@ -2364,7 +2437,7 @@ fun WelcomeSection(
                     border = BorderStroke(1.dp, (if (isPieceMode) EmeraldGreen else EarnedBlue).copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = if (isPieceMode) "🧵 بالقطعة" else "📅 بالشهر",
+                        text = if (isPieceMode) localizedDashboardLabel(settings.appLanguage, "🧵 بالقطعة", "🧵 Piece-work", "🧵 À la pièce", "🧵 پیس ورک") else localizedDashboardLabel(settings.appLanguage, "📅 بالشهر", "📅 Monthly", "📅 Mensuel", "📅 ماہانہ"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = if (isPieceMode) EmeraldGreen else EarnedBlue,
@@ -2389,7 +2462,7 @@ fun WelcomeSection(
                             .testTag("add_piece_work_button")
                     ) {
                         Text(
-                            text = "➕ تسجيل إنتاج اليوم",
+                            text = localizedDashboardLabel(settings.appLanguage, "➕ تسجيل إنتاج اليوم", "➕ Record today’s production", "➕ Enregistrer la production du jour", "➕ آج کی پیداوار درج کریں"),
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
@@ -2409,7 +2482,7 @@ fun WelcomeSection(
                             .testTag("manage_piece_prices_button")
                     ) {
                         Text(
-                            text = "✂️ أسعار القطع",
+                            text = localizedDashboardLabel(settings.appLanguage, "✂️ أسعار القطع", "✂️ Piece rates", "✂️ Tarifs à la pièce", "✂️ پیس ورک کی قیمتیں"),
                             color = EmeraldGreen,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
@@ -2430,7 +2503,7 @@ fun WelcomeSection(
                     ) {
                         Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(localizedDashboardLabel(settings.appLanguage, "سجل الإجازات 🏖️", "Leave history 🏖️", "Historique des congés 🏖️", "چھٹیوں کا ریکارڈ 🏖️"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
@@ -2482,6 +2555,7 @@ fun BalanceDial(
     metrics: SalaryMetrics,
     currency: String,
     onSpeakClick: () -> Unit,
+    appLanguage: String = "ar",
     modifier: Modifier = Modifier
 ) {
     val borderArcColor = LocalAppColors.current.border
@@ -2583,13 +2657,13 @@ fun BalanceDial(
                 else -> Color.Gray
             }
             val balanceTitle = when {
-                isPositive -> "المتبقي لك (له)"
-                isNegative -> "المطلوب عليك (سلف)"
-                else -> "الحساب مصفر"
+                isPositive -> localizedDashboardLabel(appLanguage, "المتبقي لك (له)", "Amount remaining to you", "Montant restant dû", "آپ کے لیے باقی رقم")
+                isNegative -> localizedDashboardLabel(appLanguage, "المطلوب عليك (سلف)", "Amount owed (advances)", "Montant dû (avances)", "واجب الادا رقم (پیشگی)")
+                else -> localizedDashboardLabel(appLanguage, "الحساب مصفر", "Balance settled", "Solde réglé", "حساب صاف")
             }
             val balanceValueStr = when {
-                isPositive -> "${metrics.netBalance.toInt()}"
-                isNegative -> "${Math.abs(metrics.netBalance.toInt())}-"
+                isPositive -> formatDashboardMoney(metrics.netBalance)
+                isNegative -> "${formatDashboardMoney(Math.abs(metrics.netBalance))}-"
                 else -> "0"
             }
             Text(
@@ -2621,7 +2695,7 @@ fun BalanceDial(
             ) {
                 Icon(
                     imageVector = Icons.Default.VolumeUp,
-                    contentDescription = "استمع للرصيد المالي بصوت عالي",
+                    contentDescription = localizedDashboardLabel(appLanguage, "استمع للرصيد المالي بصوت عالي", "Listen to your balance", "Écouter votre solde", "اپنا بیلنس سنیں"),
                     tint = EmeraldGreen,
                     modifier = Modifier.size(32.dp)
                 )
@@ -2630,16 +2704,43 @@ fun BalanceDial(
     }
 }
 
+// Dashboard money is rounded to cents and never truncated to an integer.
+internal fun localizedDashboardLabel(
+    appLanguage: String,
+    ar: String,
+    en: String,
+    fr: String,
+    ur: String
+): String = when (AppLanguage.fromCode(appLanguage)) {
+    AppLanguage.ARABIC -> ar
+    AppLanguage.ENGLISH -> en
+    AppLanguage.FRENCH -> fr
+    AppLanguage.URDU -> ur
+}
+
+internal fun formatDashboardMoney(value: Double): String {
+    val rounded = MoneyUtils.roundMoney2(value)
+    return if (kotlin.math.abs(rounded % 1.0) < 0.001) {
+        String.format(Locale.US, "%,d", Math.round(rounded))
+    } else {
+        String.format(Locale.US, "%,.2f", rounded)
+    }
+}
+
 @Composable
-fun StatsSection(metrics: SalaryMetrics, currency: String) {
+fun StatsSection(metrics: SalaryMetrics, currency: String, appLanguage: String = "ar") {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (metrics.openingBalance != 0.0) {
             StatCard(
-                title = "رصيد سابق / حساب مستحق لك",
-                value = "${metrics.openingBalance.toInt()}",
+                title = if (metrics.openingBalance >= 0.0) {
+                    localizedDashboardLabel(appLanguage, "رصيد سابق / حساب مستحق لك", "Previous balance / amount owed to you", "Solde précédent / montant dû", "پچھلا بیلنس / آپ کے واجب الادا")
+                } else {
+                    localizedDashboardLabel(appLanguage, "رصيد سابق / سلف عليك", "Previous debt / advances owed", "Dette précédente / avances dues", "پچھلا قرض / واجب الادا پیشگی")
+                },
+                value = formatDashboardMoney(metrics.openingBalance),
                 unit = currency,
                 color = EmeraldGreen,
                 icon = Icons.Default.AccountBalanceWallet,
@@ -2653,8 +2754,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         ) {
             if (metrics.workMode == "PIECE") {
                 StatCard(
-                    title = "المستحقات المتراكمة",
-                    value = "${metrics.accumulatedEarned.toInt()}",
+                    title = localizedDashboardLabel(appLanguage, "المستحقات المتراكمة", "Accumulated dues", "Droits accumulés", "جمع شدہ واجبات"),
+                    value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
                     icon = Icons.Default.CheckCircle,
@@ -2663,9 +2764,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                         .testTag("accumulated_dues_card")
                 )
                 StatCard(
-                    title = "مستحقات اليوم المعلّقة",
-                    value = "${metrics.todayPendingEarned.toInt()}",
-                    unit = "$currency (تُرحّل غداً)",
+                    title = localizedDashboardLabel(appLanguage, "مستحقات اليوم المعلّقة", "Today's pending dues", "Droits en attente aujourd’hui", "آج کے زیرِ التوا واجبات"),
+                    value = formatDashboardMoney(metrics.todayPendingEarned),
+                    unit = localizedDashboardLabel(appLanguage, "$currency (تُرحّل غداً)", "$currency (rolls over tomorrow)", "$currency (reporté demain)", "$currency (کل واجبات کل منتقل)"),
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
                     modifier = Modifier
@@ -2675,8 +2776,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             } else {
                 // Accumulated Earned from previous days (Blue)
                 StatCard(
-                    title = "المستحقات المتراكمة",
-                    value = "${metrics.accumulatedEarned.toInt()}",
+                    title = localizedDashboardLabel(appLanguage, "المستحقات المتراكمة", "Accumulated dues", "Droits accumulés", "جمع شدہ واجبات"),
+                    value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
                     icon = Icons.Default.CheckCircle,
@@ -2686,9 +2787,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 )
                 // Today's Pending Dues (Amber) — rolled over automatically at midnight
                 StatCard(
-                    title = "مستحقات اليوم المعلّقة",
-                    value = "${metrics.todayPendingEarned.toInt()}",
-                    unit = "$currency (تُرحّل غداً)",
+                    title = localizedDashboardLabel(appLanguage, "مستحقات اليوم المعلّقة", "Today's pending dues", "Droits en attente aujourd’hui", "آج کے زیرِ التوا واجبات"),
+                    value = formatDashboardMoney(metrics.todayPendingEarned),
+                    unit = localizedDashboardLabel(appLanguage, "$currency (تُرحّل غداً)", "$currency (rolls over tomorrow)", "$currency (reporté demain)", "$currency (کل واجبات کل منتقل)"),
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
                     modifier = Modifier
@@ -2709,9 +2810,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                     String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
                 }
                 StatCard(
-                    title = "إجمالي القطع المنتجة",
+                    title = localizedDashboardLabel(appLanguage, "إجمالي القطع المنتجة", "Total pieces produced", "Total des pièces produites", "کل تیار کردہ ٹکڑے"),
                     value = piecesStr,
-                    unit = "قطعة",
+                    unit = localizedDashboardLabel(appLanguage, "قطعة", "piece", "pièce", "ٹکڑا"),
                     color = EmeraldGreen,
                     icon = Icons.Default.ContentCut,
                     modifier = Modifier.fillMaxWidth()
@@ -2720,9 +2821,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 // Absence days (Grey)
                 val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
                 StatCard(
-                    title = "أيام الغياب",
+                    title = localizedDashboardLabel(appLanguage, "أيام الغياب", "Absence days", "Jours d’absence", "غیر حاضری کے دن"),
                     value = absenceValueStr,
-                    unit = "يوم غياب",
+                    unit = localizedDashboardLabel(appLanguage, "يوم غياب", "absence day", "jour d’absence", "غیر حاضری کا دن"),
                     color = Color.Gray,
                     icon = Icons.Default.Cancel,
                     modifier = Modifier.fillMaxWidth()
@@ -2736,8 +2837,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         ) {
             // Spendings (Red)
             StatCard(
-                title = "المصروفات اليومية",
-                value = "${metrics.totalSpendings.toInt()}",
+                title = localizedDashboardLabel(appLanguage, "المصروفات اليومية", "Daily expenses", "Dépenses quotidiennes", "روزانہ اخراجات"),
+                value = formatDashboardMoney(metrics.totalSpendings),
                 unit = currency,
                 color = CrimsonRed,
                 icon = Icons.Default.TrendingDown,
@@ -2745,8 +2846,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             )
             // Draws/Advances (Orange)
             StatCard(
-                title = "السحبيات والسلف",
-                value = "${metrics.totalDraws.toInt()}",
+                title = localizedDashboardLabel(appLanguage, "السحبيات والسلف", "Advances & draws", "Avances et retraits", "پیشگی رقم اور نکاسی"),
+                value = formatDashboardMoney(metrics.totalDraws),
                 unit = currency,
                 color = AmberOrange,
                 icon = Icons.Default.ArrowDownward,
@@ -2760,8 +2861,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 StatCard(
-                    title = "إيداعات ودفعات للحساب",
-                    value = "+${String.format(Locale.US, "%,d", metrics.totalDeposits.toInt())}",
+                    title = localizedDashboardLabel(appLanguage, "إيداعات ودفعات للحساب", "Deposits and account payments", "Dépôts et versements au compte", "اکاؤنٹ میں جمع اور ادائیگیاں"),
+                    value = "+${formatDashboardMoney(metrics.totalDeposits)}",
                     unit = currency,
                     color = DepositBlue,
                     icon = Icons.Default.Paid,
@@ -2796,7 +2897,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                             String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
                         }
                         Text(
-                            text = "🧵 تقرير الإنتاج حسب نوع القطعة",
+                            text = localizedDashboardLabel(appLanguage, "🧵 تقرير الإنتاج حسب نوع القطعة", "🧵 Production by piece type", "🧵 Production par type de pièce", "🧵 قسم کے لحاظ سے پیداوار"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen
@@ -2806,7 +2907,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "$totalPiecesFormatted قطعة",
+                                text = localizedDashboardLabel(appLanguage, "$totalPiecesFormatted قطعة", "$totalPiecesFormatted pieces", "$totalPiecesFormatted pièces", "$totalPiecesFormatted ٹکڑے"),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = EmeraldGreen,
@@ -2823,8 +2924,8 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                         } else {
                             String.format(Locale.US, "%.1f", item.totalQuantity)
                         }
-                        val priceStr = if (item.unitPrice > 0.0) "${String.format(Locale.US, "%,d", item.unitPrice.toInt())} $currency" else "-"
-                        val earnedStr = "+${String.format(Locale.US, "%,d", item.totalEarned.toInt())} $currency"
+                        val priceStr = if (item.unitPrice > 0.0) "${formatDashboardMoney(item.unitPrice)} $currency" else "-"
+                        val earnedStr = "+${formatDashboardMoney(item.totalEarned)} $currency"
                         Surface(
                             color = LocalAppColors.current.bg,
                             shape = RoundedCornerShape(10.dp),
@@ -2845,7 +2946,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "الكمية: $qtyStr قطعة × السعر: $priceStr",
+                                        text = localizedDashboardLabel(appLanguage, "الكمية: $qtyStr قطعة × السعر: $priceStr", "Quantity: $qtyStr pieces × price: $priceStr", "Quantité : $qtyStr pièces × prix : $priceStr", "مقدار: $qtyStr ٹکڑے × قیمت: $priceStr"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textSub
                                     )
@@ -3031,7 +3132,7 @@ fun QuickActionsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "إضافة سريعة بلمسة واحدة 👇",
+            text = localizedDashboardLabel(settings.appLanguage, "إضافة سريعة بلمسة واحدة 👇", "Quick add with one tap 👇", "Ajout rapide en un toucher 👇", "ایک ٹچ سے فوری اضافہ 👇"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = LocalAppColors.current.text,
@@ -3044,8 +3145,8 @@ fun QuickActionsSection(
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 QuickActionCard(
-                    title = "صرفة اليوم المعتادة",
-                    amountText = "${standardSpending.toInt()} $cur",
+                    title = localizedDashboardLabel(settings.appLanguage, "صرفة اليوم المعتادة", "Usual daily expense", "Dépense quotidienne habituelle", "معمول کا روزانہ خرچ"),
+                    amountText = "${formatDashboardMoney(standardSpending)} $cur",
                     accentColor = CrimsonRed,
                     icon = Icons.Default.ReceiptLong,
                     onClick = { onSpendingClick(standardSpending) },
@@ -3055,8 +3156,8 @@ fun QuickActionsSection(
             Box(modifier = Modifier.weight(1f)) {
                 if (isPieceMode) {
                     QuickActionCard(
-                        title = "تسجيل إنتاج قطع ✂️",
-                        amountText = "إدخال كمية",
+                        title = localizedDashboardLabel(settings.appLanguage, "تسجيل إنتاج قطع ✂️", "Record piece production ✂️", "Enregistrer la production à la pièce ✂️", "پیس ورک کی پیداوار درج کریں ✂️"),
+                        amountText = localizedDashboardLabel(settings.appLanguage, "إدخال كمية", "Enter quantity", "Saisir la quantité", "مقدار درج کریں"),
                         accentColor = EmeraldGreen,
                         icon = Icons.Default.ContentCut,
                         onClick = onPieceWorkClick,
@@ -3064,8 +3165,8 @@ fun QuickActionsSection(
                     )
                 } else {
                     QuickActionCard(
-                        title = "تسجيل غياب يوم كامل",
-                        amountText = "١٢ ساعة غياب",
+                        title = localizedDashboardLabel(settings.appLanguage, "تسجيل غياب يوم كامل", "Record full-day absence", "Enregistrer une absence d’une journée", "پورے دن کی غیر حاضری درج کریں"),
+                        amountText = localizedDashboardLabel(settings.appLanguage, "١٢ ساعة غياب", "12 hours absence", "12 heures d’absence", "۱۲ گھنٹے غیر حاضری"),
                         accentColor = Color(0xFF6B7280),
                         icon = Icons.Default.EventBusy,
                         onClick = onAbsenceClick,
@@ -3154,14 +3255,15 @@ fun TransactionsFeedSection(
     isPlayingId: Int?,
     onPlayVoice: (Transaction) -> Unit,
     onStopAudio: () -> Unit,
-    onCardClick: (Transaction) -> Unit
+    onCardClick: (Transaction) -> Unit,
+    appLanguage: String = "ar"
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "شريط العمليات الأخيرة 📜",
+            text = localizedDashboardLabel(appLanguage, "شريط العمليات الأخيرة 📜", "Recent transactions 📜", "Transactions récentes 📜", "حالیہ لین دین 📜"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = LocalAppColors.current.text,
@@ -3174,7 +3276,7 @@ fun TransactionsFeedSection(
                 colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
             ) {
                 Text(
-                    text = "لا توجد أي عمليات مسجلة حتى الآن",
+                    text = localizedDashboardLabel(appLanguage, "لا توجد أي عمليات مسجلة حتى الآن", "No transactions recorded yet", "Aucune transaction enregistrée", "ابھی تک کوئی لین دین درج نہیں"),
                     color = LocalAppColors.current.textMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -3197,7 +3299,8 @@ fun TransactionsFeedSection(
                         isPlaying = isPlayingId == tx.id,
                         onPlayVoice = { onPlayVoice(tx) },
                         onStopAudio = onStopAudio,
-                        onCardClick = { onCardClick(tx) }
+                        onCardClick = { onCardClick(tx) },
+                        appLanguage = appLanguage
                     )
                 }
             }
@@ -3212,17 +3315,25 @@ fun TransactionItem(
     isPlaying: Boolean,
     onPlayVoice: () -> Unit,
     onStopAudio: () -> Unit,
-    onCardClick: () -> Unit
+    onCardClick: () -> Unit,
+    appLanguage: String = "ar"
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val transactionDateLocale = when (AppLanguage.fromCode(appLanguage)) {
+        AppLanguage.ARABIC -> Locale("ar")
+        AppLanguage.ENGLISH -> Locale.US
+        AppLanguage.FRENCH -> Locale("fr")
+        AppLanguage.URDU -> Locale("ur")
+    }
+    val sdf = SimpleDateFormat("yyyy/MM/dd", transactionDateLocale)
     val dateStr = sdf.format(Date(transaction.timestamp))
+    val isSystemManagedTransaction = SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
 
     val color = when (transaction.type) {
-        "SPENDING" -> CrimsonRed
+        "SPENDING", "DEDUCTION" -> CrimsonRed
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
-        "PIECE_WORK" -> EmeraldGreen
+        "PIECE_WORK", "BONUS" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
@@ -3233,52 +3344,54 @@ fun TransactionItem(
         "DRAW" -> Icons.Default.AccountBalanceWallet
         "ABSENCE" -> Icons.Default.EventBusy
         "DEPOSIT" -> Icons.Default.Paid
+        "BONUS" -> Icons.Default.CardGiftcard
+        "DEDUCTION" -> Icons.Default.RemoveCircle
         "PIECE_WORK" -> Icons.Default.ContentCut
         "OPENING_BALANCE" -> Icons.Default.AccountBalance
         "SETTLEMENT" -> Icons.Default.Lock
         else -> Icons.Default.CheckCircle
     }
 
-    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
-        transaction.pieceQuantity.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-    }
+    val pieceQtyDisplay = SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity)
 
     val typeLabel = when (transaction.type) {
-        "SPENDING" -> "صرفة"
-        "DRAW" -> "سحبية"
-        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
-        "DEPOSIT" -> "إيداع للحساب"
+        "SPENDING" -> localizedDashboardLabel(appLanguage, "صرفة", "Expense", "Dépense", "خرچ")
+        "DRAW" -> localizedDashboardLabel(appLanguage, "سحبية", "Advance / withdrawal", "Avance / retrait", "پیشگی / نکاسی")
+        "ABSENCE" -> if (transaction.withSpending) localizedDashboardLabel(appLanguage, "تسجيل غياب (مع صرفية)", "Absence (with expense)", "Absence (avec dépense)", "غیر حاضری (خرچ کے ساتھ)") else localizedDashboardLabel(appLanguage, "تسجيل غياب (بدون صرفية)", "Absence (without expense)", "Absence (sans dépense)", "غیر حاضری (بغیر خرچ)")
+        "DEPOSIT" -> localizedDashboardLabel(appLanguage, "إيداع للحساب", "Deposit", "Dépôt", "جمع")
+        "BONUS" -> localizedDashboardLabel(appLanguage, "مكافأة", "Bonus", "Prime", "بونس")
+        "DEDUCTION" -> localizedDashboardLabel(appLanguage, "خصم مالي", "Deduction", "Déduction", "کٹوتی")
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
-            "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
+            localizedDashboardLabel(appLanguage, "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)", "Production: ${transaction.pieceName} ($pieceQtyDisplay pieces)", "Production : ${transaction.pieceName} ($pieceQtyDisplay pièces)", "پیداوار: ${transaction.pieceName} ($pieceQtyDisplay ٹکڑے)")
         } else {
-            "إنتاج بالقطعة"
+            localizedDashboardLabel(appLanguage, "إنتاج بالقطعة", "Piece-work production", "Production à la pièce", "پیس ورک کی پیداوار")
         }
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه سلف)"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية حساب (تدوير له)" else "تصفية حساب (تدوير عليه)"
-        else -> "عملية"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "رصيد افتتاحي (له)", "Opening balance (credit)", "Solde initial (crédit)", "ابتدائی بیلنس (کریڈٹ)") else localizedDashboardLabel(appLanguage, "رصيد افتتاحي (عليه سلف)", "Opening balance (debt)", "Solde initial (dette)", "ابتدائی بیلنس (قرض)")
+        "SETTLEMENT" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير له)", "Settlement (carryover credit)", "Règlement (crédit reporté)", "حساب بند (کریڈٹ منتقل)") else localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير عليه)", "Settlement (carryover debt)", "Règlement (dette reportée)", "حساب بند (قرض منتقل)")
+        else -> localizedDashboardLabel(appLanguage, "عملية", "Transaction", "Transaction", "لین دین")
     }
 
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
-            val hrs = transaction.amount
-            val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
-            if (transaction.withSpending) base else "$base • لا يُخصم"
+            val hrs = AbsenceHours.normalize(transaction.amount)
+            val base = when {
+                hrs >= 12.0 -> localizedDashboardLabel(appLanguage, "غياب يوم كامل", "Full-day absence", "Absence d’une journée", "پورے دن کی غیر حاضری")
+                hrs <= 0.0 -> localizedDashboardLabel(appLanguage, "غياب بصفر ساعة", "Zero-hour absence", "Absence de zéro heure", "صفر گھنٹے کی غیر حاضری")
+                else -> localizedDashboardLabel(appLanguage, "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "غیر حاضری ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}")
+            }
+            if (transaction.withSpending) base else "$base • ${localizedDashboardLabel(appLanguage, "لا يُخصم", "No deduction", "Aucune déduction", "کوئی کٹوتی نہیں")}"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING", "DRAW", "DEDUCTION" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DEPOSIT", "PIECE_WORK", "BONUS" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "-${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "${localizedDashboardLabel(appLanguage, "تدوير له", "Carryover credit", "Crédit reporté", "کریڈٹ منتقل")}: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "${localizedDashboardLabel(appLanguage, "تدوير عليه", "Carryover debt", "Dette reportée", "قرض منتقل")}: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        else -> "${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCardClick() },
+            .clickable(enabled = !isSystemManagedTransaction) { onCardClick() },
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
@@ -3376,7 +3489,8 @@ fun TransactionItem(
 @Composable
 fun ReportActionSection(
     onShareClick: () -> Unit,
-    onPrintClick: () -> Unit
+    onPrintClick: () -> Unit,
+    appLanguage: String = "ar"
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -3398,13 +3512,13 @@ fun ReportActionSection(
         ) {
             Icon(
                 imageVector = Icons.Default.Print,
-                contentDescription = "طباعة الكشف كـ PDF",
+                contentDescription = localizedDashboardLabel(appLanguage, "طباعة الكشف كـ PDF", "Print statement as PDF", "Imprimer le relevé en PDF", "اسٹیٹمنٹ PDF میں پرنٹ کریں"),
                 tint = Color.White,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "طباعة وتصدير الكشف كـ PDF",
+                text = localizedDashboardLabel(appLanguage, "طباعة وتصدير الكشف كـ PDF", "Print and export statement as PDF", "Imprimer et exporter le relevé en PDF", "اسٹیٹمنٹ PDF میں پرنٹ اور برآمد کریں"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -3427,7 +3541,7 @@ fun ReportActionSection(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "مشاركة نصية",
+                text = localizedDashboardLabel(appLanguage, "مشاركة نصية", "Share as text", "Partager en texte", "متن کے طور پر شیئر کریں"),
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
@@ -3489,6 +3603,10 @@ fun AddTransactionDialog(
             amountInput = formatSpendingAmount(effectiveSpendingForDate)
         } else if (selectedType == "DEPOSIT") {
             noteInput = "إيداع للحساب"
+        } else if (selectedType == "BONUS") {
+            noteInput = "مكافأة"
+        } else if (selectedType == "DEDUCTION") {
+            noteInput = "خصم مالي"
         } else {
             noteInput = ""
         }
@@ -3587,13 +3705,17 @@ fun AddTransactionDialog(
                     val types = if (isPieceMode) {
                         listOf(
                             Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange),
-                            Triple("PIECE_WORK", "إنتاج قطع", EmeraldGreen)
+                            Triple("PIECE_WORK", "إنتاج", EmeraldGreen)
                         )
                     } else {
                         listOf(
-                            Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
+                            Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("ABSENCE", "غياب", Color.Gray),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange)
@@ -3621,7 +3743,7 @@ fun AddTransactionDialog(
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isSelected) Color.White else color,
                                 textAlign = TextAlign.Center,
@@ -3709,7 +3831,7 @@ fun AddTransactionDialog(
                                             color = if (isSel) Color.White else LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "(${piece.unitPrice.toInt()} ${settings.currency})",
+                                            text = "(${com.example.sync.MoneyUtils.formatNumber2(piece.unitPrice)} ${settings.currency})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (isSel) Color.White.copy(alpha = 0.9f) else EmeraldGreen,
                                             fontWeight = FontWeight.SemiBold
@@ -3742,7 +3864,7 @@ fun AddTransactionDialog(
                         // Live calculation preview card
                         val activePiece = selectedPieceType
                         val parsedQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
-                        val calculatedTotal = if (activePiece != null && parsedQty > 0) parsedQty * activePiece.unitPrice else 0.0
+                        val calculatedTotal = activePiece?.let { SalaryCalculationEngine.calculatePieceWorkAmount(parsedQty, it.unitPrice) } ?: 0.0
                         if (activePiece != null) {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3757,15 +3879,15 @@ fun AddTransactionDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val qtyShow = if (parsedQty % 1.0 == 0.0) parsedQty.toInt().toString() else String.format(Locale.US, "%.1f", parsedQty)
+                                    val qtyShow = SalaryCalculationEngine.formatDecimalInput(parsedQty)
                                     Text(
-                                        text = "$qtyShow قطعة × ${activePiece.unitPrice.toInt()} ${settings.currency}",
+                                        text = "$qtyShow قطعة × ${com.example.sync.MoneyUtils.formatNumber2(activePiece.unitPrice)} ${settings.currency}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textSub,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "الإجمالي المستحق: +${calculatedTotal.toInt()} ${settings.currency}",
+                                        text = "الإجمالي المستحق: +${com.example.sync.MoneyUtils.formatNumber2(calculatedTotal)} ${settings.currency}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldGreen
@@ -3814,6 +3936,8 @@ fun AddTransactionDialog(
                         text = when (selectedType) {
                             "DRAW" -> "مبلغ السحبية / السلفة (${settings.currency}):"
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب (${settings.currency}):"
+                            "BONUS" -> "مبلغ المكافأة (${settings.currency}):"
+                            "DEDUCTION" -> "مبلغ الخصم المالي (${settings.currency}):"
                             else -> "مبلغ الصرفة (${settings.currency}):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3846,6 +3970,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 else -> Color.Gray
                             },
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -3917,6 +4043,8 @@ fun AddTransactionDialog(
                     Text(
                         text = when (selectedType) {
                             "DEPOSIT" -> "بيان وملاحظة الإيداع (اختياري - تفاصيل الدفعة):"
+                            "BONUS" -> "سبب المكافأة وملاحظاتها (اختياري):"
+                            "DEDUCTION" -> "سبب الخصم المالي (اختياري):"
                             else -> "ملاحظة وبيان العملية (اختياري - لأيش):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3931,6 +4059,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> "مثال: صرفة غداء، باص..."
                                     "DEPOSIT" -> "مثال: تسليم دفعة للعم، فوق الحساب..."
+                                    "BONUS" -> "مثال: مكافأة إنجاز، حافز..."
+                                    "DEDUCTION" -> "مثال: خصم مالي متفق عليه..."
                                     else -> "مثال: سلفة لمصاريف العيد..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -4218,8 +4348,8 @@ fun AddTransactionDialog(
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
                                 if (piece == null) {
                                     Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
-                                } else if (qty <= 0.0) {
-                                    Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                } else if (SalaryCalculationEngine.calculatePieceWorkAmount(qty, piece.unitPrice) == null) {
+                                    Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
@@ -4229,29 +4359,39 @@ fun AddTransactionDialog(
                                 val note = if (noteInput.isBlank()) {
                                     if (absenceIsFullDay) "غياب يوم كامل" else "غياب جزئي ($descText)"
                                 } else noteInput
-                                if (hrs > 0.0) {
+                                if (hrs.isFinite() && hrs > 0.0 && hrs <= 12.0) {
                                     onSave("ABSENCE", hrs, note, transactionDate, absenceWithSpending)
+                                } else {
+                                    Toast.makeText(context, "مدة الغياب يجب أن تكون أكبر من صفر ولا تتجاوز 12 ساعة", Toast.LENGTH_SHORT).show()
                                 }
                             } else {
-                                val amt = amountInput.toDoubleOrNull() ?: if (selectedType == "SPENDING") settings.standardSpendingAmount else 0.0
+                                val amt = if (amountInput.isBlank() && selectedType == "SPENDING") {
+                                    settings.standardSpendingAmount
+                                } else {
+                                    amountInput.toDoubleOrNull()
+                                }
                                 val defaultNote = when (selectedType) {
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
                                     "DEPOSIT" -> "إيداع للحساب"
+                                    "BONUS" -> "مكافأة"
+                                    "DEDUCTION" -> "خصم مالي"
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
-                                if (amt > 0.0) {
+                                if (amt != null && amt.isFinite() && amt > 0.0) {
                                     onSave(selectedType, amt, note, transactionDate, true)
+                                } else {
+                                    Toast.makeText(context, "أدخل مبلغًا صحيحًا أكبر من صفر", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = when (selectedType) {
-                                "SPENDING" -> CrimsonRed
+                                "SPENDING", "DEDUCTION" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
-                                "PIECE_WORK" -> EmeraldGreen
+                                "BONUS", "PIECE_WORK" -> EmeraldGreen
                                 else -> Color.Gray
                             }
                         ),
@@ -4700,12 +4840,13 @@ fun PdfOptionsDialog(
     // Phase 4: Default strictly to FULL statement from the very first day of work (null = no settlement truncation)
     var startDateFilter by remember { mutableStateOf<Long?>(null) }
     var endDateFilter by remember { mutableStateOf<Long?>(System.currentTimeMillis()) }
+    val isDateRangeInvalid = startDateFilter != null && endDateFilter != null && startDateFilter!! > endDateFilter!!
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
     var showTotalSummary by remember { mutableStateOf(true) }
     var balanceDisplayMode by remember { mutableStateOf("AFTER_EACH_TX") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
-    var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
+    var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "BONUS", "DEDUCTION", "ABSENCE", "DEPOSIT", "PIECE_WORK", "SETTLEMENT"
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -4865,6 +5006,15 @@ fun PdfOptionsDialog(
                     }
                 }
 
+                if (isDateRangeInvalid) {
+                    Text(
+                        text = "تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // 2. Transaction Type Filter Selection
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
 
@@ -4879,6 +5029,8 @@ fun PdfOptionsDialog(
                     listOf(
                         "ALL" to "📋 جميع العمليات (شامل)",
                         "PIECE_WORK" to "🧵 إنتاج وأجور القطع فقط",
+                        "BONUS" to "🎁 المكافآت المالية فقط",
+                        "DEDUCTION" to "➖ الخصومات المالية فقط",
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
@@ -4890,6 +5042,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت المالية فقط",
+                        "DEDUCTION" to "➖ الخصومات المالية فقط",
                         "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
@@ -5019,6 +5173,7 @@ fun PdfOptionsDialog(
                 // Action Buttons
                 if (onPreview != null) {
                     OutlinedButton(
+                        enabled = !isDateRangeInvalid,
                         onClick = {
                             onPreview(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
                         },
@@ -5047,6 +5202,7 @@ fun PdfOptionsDialog(
                     }
 
                     Button(
+                        enabled = !isDateRangeInvalid,
                         onClick = {
                             onPrint(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
                         },
@@ -5080,6 +5236,7 @@ fun PdfOptionsDialog(
             calendar.get(Calendar.MONTH),
             calendar.get(Calendar.DAY_OF_MONTH)
         ).apply {
+            endDateFilter?.let { datePicker.maxDate = it }
             setOnCancelListener { showStartDatePicker = false }
             show()
         }
@@ -5102,6 +5259,7 @@ fun PdfOptionsDialog(
             calendar.get(Calendar.MONTH),
             calendar.get(Calendar.DAY_OF_MONTH)
         ).apply {
+            startDateFilter?.let { datePicker.minDate = it }
             setOnCancelListener { showEndDatePicker = false }
             show()
         }
@@ -6306,13 +6464,15 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
-    var amountInput by remember {
+    val context = LocalContext.current
+    val isSystemManagedTransaction = SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
+    var amountInput by remember(transaction.id) {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
                 if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
                 else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
-                transaction.amount.toInt().toString()
+                SalaryCalculationEngine.formatDecimalInput(transaction.amount)
             }
         )
     }
@@ -6322,18 +6482,12 @@ fun EditTransactionDialog(
     var editAbsenceWithSpending by remember(transaction.id) {
         mutableStateOf(transaction.withSpending)
     }
-    val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
-    var pieceQtyInput by remember {
-        mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-        )
+    val isStructuredPieceTx = transaction.type == "PIECE_WORK" && transaction.pieceQuantity > 0.0 && transaction.pieceUnitPrice > 0.0
+    var pieceQtyInput by remember(transaction.id) {
+        mutableStateOf(SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity))
     }
-    var piecePriceInput by remember {
-        mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
-        )
+    var piecePriceInput by remember(transaction.id) {
+        mutableStateOf(SalaryCalculationEngine.formatDecimalInput(transaction.pieceUnitPrice))
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -6346,6 +6500,8 @@ fun EditTransactionDialog(
         "DRAW" -> "سحبية / سلفة"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع / دفعة للحساب"
+        "BONUS" -> "مكافأة مالية"
+        "DEDUCTION" -> "خصم مالي"
         "PIECE_WORK" -> "إنتاج بالقطعة (${transaction.pieceName ?: ""})"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية وإقفال حساب (تدوير له)" else "تصفية وإقفال حساب (تدوير عليه)"
@@ -6353,11 +6509,11 @@ fun EditTransactionDialog(
     }
 
     val typeColor = when (transaction.type) {
-        "SPENDING" -> CrimsonRed
+        "SPENDING", "DEDUCTION" -> CrimsonRed
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
-        "PIECE_WORK" -> EmeraldGreen
+        "BONUS", "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
@@ -6377,7 +6533,7 @@ fun EditTransactionDialog(
             },
             text = {
                 Text(
-                    text = "هل أنت متأكد من رغبتك في حذف هذه العملية نهائياً؟ لا يمكن استرجاع البيانات بعد الحذف.",
+                    text = "سيتم إخفاء العملية من كشف الحساب مع الاحتفاظ بسجلها للمزامنة والمراجعة.",
                     color = LocalAppColors.current.textSub,
                     textAlign = TextAlign.Right,
                     modifier = Modifier.fillMaxWidth()
@@ -6601,6 +6757,8 @@ fun EditTransactionDialog(
                         // Input label
                         val inputLabel = when (transaction.type) {
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                            "BONUS" -> "مبلغ المكافأة ($currency):"
+                            "DEDUCTION" -> "مبلغ الخصم المالي ($currency):"
                             else -> "المبلغ ($currency):"
                         }
 
@@ -6661,29 +6819,53 @@ fun EditTransactionDialog(
                 Button(
                     onClick = {
                         val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            val newQty = pieceQtyInput.toDoubleOrNull()
+                            val newPrice = piecePriceInput.toDoubleOrNull()
+                            if (newQty == null || newPrice == null || !newQty.isFinite() || !newPrice.isFinite() ||
+                                newQty <= 0.0 || newPrice <= 0.0 || !(newQty * newPrice).isFinite()
+                            ) {
+                                Toast.makeText(context, "أدخل كمية وسعرًا صالحين للقطعة", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            val normalizedPrice = com.example.sync.MoneyUtils.roundMoney2(newPrice)
+                            val newAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, normalizedPrice)
+                            if (newAmount == null) {
+                                Toast.makeText(context, "إجمالي الإنتاج غير صالح", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             transaction.copy(
-                                amount = newQty * newPrice,
+                                amount = newAmount,
                                 pieceQuantity = newQty,
-                                pieceUnitPrice = newPrice,
+                                pieceUnitPrice = normalizedPrice,
                                 voiceText = voiceTextInput.ifBlank { null }
                             )
                         } else {
                             val parsedVal = if (transaction.type == "ABSENCE") {
                                 if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
                             } else {
-                                amountInput.toDoubleOrNull() ?: transaction.amount
+                                amountInput.toDoubleOrNull()
+                            }
+                            if (parsedVal == null || !parsedVal.isFinite() ||
+                                (transaction.type == "ABSENCE" && (parsedVal <= 0.0 || parsedVal > 12.0)) ||
+                                (transaction.type !in setOf("ABSENCE", "OPENING_BALANCE", "SETTLEMENT") && parsedVal <= 0.0)
+                            ) {
+                                Toast.makeText(context, "أدخل مبلغًا أو مدة صحيحة", Toast.LENGTH_SHORT).show()
+                                return@Button
                             }
                             transaction.copy(
-                                amount = if (transaction.type == "ABSENCE" && parsedVal <= 0.0) transaction.amount else parsedVal,
+                                amount = if (transaction.type == "ABSENCE") parsedVal else com.example.sync.MoneyUtils.roundMoney2(parsedVal),
                                 voiceText = voiceTextInput.ifBlank { null },
                                 withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
                             )
                         }
+                        if (!SalaryCalculationEngine.isValidFinancialTransaction(updatedTx)) {
+                            Toast.makeText(context, "بيانات العملية غير صالحة", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
                         onSave(updatedTx)
                         onDismiss()
                     },
+                    enabled = !isSystemManagedTransaction,
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -6693,6 +6875,7 @@ fun EditTransactionDialog(
                 // Delete Button
                 Button(
                     onClick = { showDeleteConfirm = true },
+                    enabled = !isSystemManagedTransaction,
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -6973,6 +7156,7 @@ fun WorkerAccountsDialog(
     onRequireSubscription: () -> Unit = {},
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
+    onRenameWorker: (String, String) -> Unit = { _, _ -> },
     onUpgradeEnterprise: () -> Unit = {},
     nextEmployeeNumber: Int = com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER,
     employeeNumbers: Map<String, Int> = emptyMap(),
@@ -6984,6 +7168,17 @@ fun WorkerAccountsDialog(
     val canAddMoreWorkers = canWriteOperations && activeWorkersList.size < maxAllowedWorkers
     var showCreateForm by remember { mutableStateOf(canWriteOperations && registeredUsers.isEmpty()) }
     var userToDelete by remember { mutableStateOf<String?>(null) }
+    var workerToRename by remember { mutableStateOf<String?>(null) }
+    var renameWorkerInput by remember { mutableStateOf("") }
+    var workerSearchQuery by remember { mutableStateOf("") }
+    val filteredActiveWorkers = activeWorkersList.filter { worker ->
+        worker.contains(workerSearchQuery.trim(), ignoreCase = true) ||
+            employeeNumbers[worker]?.toString()?.contains(workerSearchQuery.trim()) == true
+    }
+    val filteredArchivedWorkers = archivedWorkersList.filter { worker ->
+        worker.contains(workerSearchQuery.trim(), ignoreCase = true) ||
+            employeeNumbers[worker]?.toString()?.contains(workerSearchQuery.trim()) == true
+    }
 
     var nameInput by remember { mutableStateOf("") }
     var employeeNumberInput by remember(nextEmployeeNumber) { mutableStateOf(nextEmployeeNumber.toString()) }
@@ -7042,6 +7237,44 @@ fun WorkerAccountsDialog(
         ) {
             DatePicker(state = datePickerState)
         }
+    }
+
+    if (workerToRename != null) {
+        AlertDialog(
+            onDismissRequest = { workerToRename = null },
+            title = { Text("تعديل اسم العامل", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameWorkerInput,
+                    onValueChange = { renameWorkerInput = it },
+                    singleLine = true,
+                    label = { Text("اسم العامل الجديد") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val oldName = workerToRename!!
+                        val newName = renameWorkerInput.trim()
+                        if (newName.isBlank()) {
+                            Toast.makeText(context, "أدخل اسم العامل الجديد", Toast.LENGTH_SHORT).show()
+                        } else if (!canWriteOperations) {
+                            workerToRename = null
+                            onRequireSubscription()
+                        } else {
+                            workerToRename = null
+                            onRenameWorker(oldName, newName)
+                        }
+                    }
+                ) { Text("حفظ", color = EmeraldGreen, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { workerToRename = null }) {
+                    Text("إلغاء", color = LocalAppColors.current.textSub)
+                }
+            }
+        )
     }
 
     if (userToDelete != null) {
@@ -7343,7 +7576,22 @@ fun WorkerAccountsDialog(
                             color = LocalAppColors.current.text
                         )
 
-                        activeWorkersList.forEach { user ->
+                        OutlinedTextField(
+                            value = workerSearchQuery,
+                            onValueChange = { workerSearchQuery = it },
+                            modifier = Modifier.fillMaxWidth().testTag("worker_search_input"),
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            placeholder = { Text("ابحث باسم العامل أو رقمه الوظيفي") }
+                        )
+                        if (filteredActiveWorkers.isEmpty() && filteredArchivedWorkers.isEmpty()) {
+                            Text(
+                                text = "لا توجد حسابات تطابق البحث.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                        filteredActiveWorkers.forEach { user ->
                             val isActive = (user == currentActiveUser)
                             val isLockedForSwitch = isIndividualSwitchLocked &&
                                 !cloudLinkedWorker.isNullOrBlank() &&
@@ -7391,6 +7639,13 @@ fun WorkerAccountsDialog(
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isLockedForSwitch) LocalAppColors.current.textSub else LocalAppColors.current.text
                                             )
+                                            employeeNumbers[user]?.let { number ->
+                                                Text(
+                                                    text = "رقم الموظف: $number",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LocalAppColors.current.textSub
+                                                )
+                                            }
                                             if (isActive) {
                                                 Text(
                                                     text = "💚 مفعل الآن",
@@ -7432,6 +7687,14 @@ fun WorkerAccountsDialog(
                                             }
                                         }
 
+                                        if (!isLockedForSwitch) {
+                                            IconButton(onClick = {
+                                                renameWorkerInput = user
+                                                workerToRename = user
+                                            }) {
+                                                Icon(imageVector = Icons.Default.Edit, contentDescription = "تعديل اسم العامل", tint = EarnedBlue)
+                                            }
+                                        }
                                         if (activeWorkersList.size > 1 && !isLockedForSwitch) {
                                             IconButton(onClick = {
                                                 if (!canWriteOperations) onRequireSubscription() else onArchiveWorker(user)
@@ -7440,10 +7703,18 @@ fun WorkerAccountsDialog(
                                             }
                                         }
 
-                                        IconButton(onClick = {
-                                            if (!canWriteOperations) onRequireSubscription() else userToDelete = user
-                                        }) {
-                                            Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        IconButton(
+                                            onClick = {
+                                                if (isLockedForSwitch) return@IconButton
+                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = user
+                                            },
+                                            enabled = !isLockedForSwitch
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "حذف العامل",
+                                                tint = if (isLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                            )
                                         }
                                     }
                                 }
@@ -7457,7 +7728,10 @@ fun WorkerAccountsDialog(
                                 fontWeight = FontWeight.Bold,
                                 color = AmberOrange
                             )
-                            archivedWorkersList.forEach { archivedUser ->
+                            filteredArchivedWorkers.forEach { archivedUser ->
+                                val isArchivedLockedForSwitch = isIndividualSwitchLocked &&
+                                    !cloudLinkedWorker.isNullOrBlank() &&
+                                    !archivedUser.equals(cloudLinkedWorker, ignoreCase = true)
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg.copy(alpha = 0.45f)),
@@ -7471,22 +7745,58 @@ fun WorkerAccountsDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = archivedUser,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = LocalAppColors.current.textSub,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
-                                            }) {
-                                                Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = archivedUser,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = LocalAppColors.current.textSub
+                                            )
+                                            employeeNumbers[archivedUser]?.let { number ->
+                                                Text(
+                                                    text = "رقم الموظف: $number",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LocalAppColors.current.textSub
+                                                )
                                             }
-                                            IconButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
-                                            }) {
-                                                Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            IconButton(
+                                                onClick = {
+                                                    renameWorkerInput = archivedUser
+                                                    workerToRename = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = "تعديل اسم العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EarnedBlue
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Text(
+                                                    if (isArchivedLockedForSwitch) "مقفل" else "استعادة",
+                                                    color = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EmeraldGreen,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isArchivedLockedForSwitch) return@IconButton
+                                                    if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "حذف العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                                )
                                             }
                                         }
                                     }
@@ -7945,7 +8255,16 @@ fun WorkerAccountsDialog(
                                     val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                                     val opBal = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
-                                    val parsedEmpNum = employeeNumberInput.trim().toIntOrNull()
+                                    val rawEmployeeNumber = employeeNumberInput.trim()
+                                    val parsedEmpNum = rawEmployeeNumber.toIntOrNull()
+                                    if (rawEmployeeNumber.isNotBlank() && parsedEmpNum == null) {
+                                        Toast.makeText(context, "رقم الموظف غير صالح أو أكبر من الحد المسموح", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (parsedEmpNum != null && parsedEmpNum < com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                                        Toast.makeText(context, "يجب أن يبدأ رقم الموظف من 101", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
                                     if (onRegisterWithDetails != null) {
                                         onRegisterWithDetails(
                                             nameInput.trim(),
@@ -9348,6 +9667,12 @@ fun MainMenuDialog(
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
+    fun menuText(ar: String, en: String, fr: String, ur: String): String = when (appLang) {
+        AppLanguage.ARABIC -> ar
+        AppLanguage.ENGLISH -> en
+        AppLanguage.FRENCH -> fr
+        AppLanguage.URDU -> ur
+    }
 
     var isVisible by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -9451,13 +9776,13 @@ fun MainMenuDialog(
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "القائمة الرئيسية",
+                                        text = menuText("القائمة الرئيسية", "Main Menu", "Menu principal", "مین مینو"),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "إدارة إعدادات وتفضيلات الحساب",
+                                        text = menuText("إدارة إعدادات وتفضيلات الحساب", "Manage account settings and preferences", "Gérer les paramètres et préférences du compte", "اکاؤنٹ کی ترتیبات اور ترجیحات"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textMuted
                                     )
@@ -9480,18 +9805,18 @@ fun MainMenuDialog(
                         HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.6f), thickness = 1.dp)
 
                         // Section 0: Cloud Account, Sync & Subscription
-                        MenuSectionGroup(title = "الحساب المركزي والمزامنة والاشتراك") {
+                        MenuSectionGroup(title = menuText("الحساب المركزي والمزامنة والاشتراك", "Cloud account, sync & subscription", "Compte cloud, synchronisation et abonnement", "کلاؤڈ اکاؤنٹ، ہم وقت سازی اور سبسکرپشن")) {
                             MenuOptionCard(
-                                title = "☁️ الحساب السحابي والمزامنة",
-                                subtitle = "حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة",
+                                title = menuText("☁️ الحساب السحابي والمزامنة", "☁️ Cloud account & sync", "☁️ Compte cloud et synchronisation", "☁️ کلاؤڈ اکاؤنٹ اور ہم وقت سازی"),
+                                subtitle = menuText("حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة", "Account status, automatic backups, and cross-device recovery", "État du compte, sauvegardes automatiques et restauration multi-appareils", "اکاؤنٹ کی حالت، خودکار بیک اپ اور آلات کے درمیان بحالی"),
                                 icon = Icons.Default.CloudSync,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenAccountSync() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "💳 الباقات والاشتراك",
-                                subtitle = "عرض حالة التجربة المجانية والترقية للباقات الشهرية والسنوية",
+                                title = menuText("💳 الباقات والاشتراك", "💳 Plans & subscription", "💳 Offres et abonnement", "💳 پیکجز اور سبسکرپشن"),
+                                subtitle = menuText("عرض حالة التجربة المجانية والترقية للباقات الشهرية والسنوية", "View free trial status and upgrade to monthly or yearly plans", "Voir l’essai gratuit et passer aux offres mensuelles ou annuelles", "مفت آزمائش کی حالت دیکھیں اور ماہانہ یا سالانہ پیکج لیں"),
                                 icon = Icons.Default.WorkspacePremium,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onOpenSubscription() }
@@ -9499,11 +9824,26 @@ fun MainMenuDialog(
                             if (isAdmin) {
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                                 MenuOptionCard(
-                                    title = if (adminPendingPaymentsCount > 0) "إدارة النظام (🔔 $adminPendingPaymentsCount طلب جديد)" else "إدارة النظام",
+                                    title = menuText(
+                                        if (adminPendingPaymentsCount > 0) "إدارة النظام (🔔 $adminPendingPaymentsCount طلب جديد)" else "إدارة النظام",
+                                        if (adminPendingPaymentsCount > 0) "System administration (🔔 $adminPendingPaymentsCount new requests)" else "System administration",
+                                        if (adminPendingPaymentsCount > 0) "Administration (🔔 $adminPendingPaymentsCount nouvelles demandes)" else "Administration",
+                                        if (adminPendingPaymentsCount > 0) "سسٹم انتظامیہ (🔔 $adminPendingPaymentsCount نئی درخواستیں)" else "سسٹم انتظامیہ"
+                                    ),
                                     subtitle = if (adminPendingPaymentsCount > 0) {
-                                        "لديك $adminPendingPaymentsCount طلبات اشتراك بانتظار المراجعة • المستخدمون والباقات"
+                                        menuText(
+                                            "لديك $adminPendingPaymentsCount طلبات اشتراك بانتظار المراجعة • المستخدمون والباقات",
+                                            "$adminPendingPaymentsCount subscription requests await review • users and plans",
+                                            "$adminPendingPaymentsCount demandes d’abonnement à examiner • utilisateurs et offres",
+                                            "$adminPendingPaymentsCount سبسکرپشن درخواستیں زیرِ جائزہ • صارفین اور پیکجز"
+                                        )
                                     } else {
-                                        "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات"
+                                        menuText(
+                                            "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات",
+                                            "Admin dashboard: users, plans, trials, payment review, and audit log",
+                                            "Tableau admin : utilisateurs, offres, essais, paiements et journal d’audit",
+                                            "ایڈمن ڈیش بورڈ: صارفین، پیکجز، ٹرائل، ادائیگیوں کا جائزہ اور آڈٹ لاگ"
+                                        )
                                     },
                                     icon = Icons.Default.AdminPanelSettings,
                                     color = if (adminPendingPaymentsCount > 0) CrimsonRed else EmeraldGreen,
@@ -9514,34 +9854,34 @@ fun MainMenuDialog(
                         }
 
                         // Section 1: Settings & Customization
-                        MenuSectionGroup(title = "إعدادات التطبيق والحساب") {
+                        MenuSectionGroup(title = menuText("إعدادات التطبيق والحساب", "App and account settings", "Paramètres de l’application et du compte", "ایپ اور اکاؤنٹ کی ترتیبات")) {
                             MenuOptionCard(
-                                title = "إعدادات التطبيق",
-                                subtitle = "الأمان، العملة، والإشعارات التلقائية",
+                                title = menuText("إعدادات التطبيق", "App settings", "Paramètres de l’application", "ایپ کی ترتیبات"),
+                                subtitle = menuText("الأمان، العملة، والإشعارات التلقائية", "Security, currency, and automatic notifications", "Sécurité, devise et notifications automatiques", "سیکیورٹی، کرنسی اور خودکار اطلاعات"),
                                 icon = Icons.Default.Settings,
                                 color = EmeraldGreen,
                                 onClick = { dismissWithAnimation(); onOpenAppSettings() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "إعدادات الموظف",
-                                subtitle = "بيانات الموظف، الراتب الشهري، وساعات العمل",
+                                title = menuText("إعدادات الموظف", "Employee settings", "Paramètres de l’employé", "ملازم کی ترتیبات"),
+                                subtitle = menuText("بيانات الموظف، الراتب الشهري، وساعات العمل", "Employee details, monthly salary, and working hours", "Détails de l’employé, salaire mensuel et horaires", "ملازم کی تفصیلات، ماہانہ تنخواہ اور اوقات کار"),
                                 icon = Icons.Default.Person,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenUserSettings() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "👥 حسابات العمال (تبديل العامل)",
-                                subtitle = "التبديل بين حسابات العمال أو إضافة عامل جديد",
+                                title = menuText("👥 حسابات العمال (تبديل العامل)", "👥 Worker accounts (switch worker)", "👥 Comptes des travailleurs (changer)", "👥 کارکن اکاؤنٹس (کارکن تبدیل کریں)"),
+                                subtitle = menuText("التبديل بين حسابات العمال أو إضافة عامل جديد", "Switch between workers or add a new worker", "Changer de travailleur ou en ajouter un", "کارکنوں کے درمیان تبدیل کریں یا نیا کارکن شامل کریں"),
                                 icon = Icons.Default.Group,
                                 color = Color(0xFF00897B),
                                 onClick = { dismissWithAnimation(); onSwitchWorker() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "🏖️ إدارة وسجل الإجازات",
-                                subtitle = "تسجيل إجازة مفتوحة أو محددة وإيقاف المستحقات والصرفيات",
+                                title = menuText("🏖️ إدارة وسجل الإجازات", "🏖️ Leave management & history", "🏖️ Gestion et historique des congés", "🏖️ چھٹیوں کا انتظام اور ریکارڈ"),
+                                subtitle = menuText("تسجيل إجازة مفتوحة أو محددة وإيقاف المستحقات والصرفيات", "Record an open or scheduled leave and pause dues and expenses", "Enregistrer un congé et suspendre les droits et dépenses", "کھلی یا مقررہ چھٹی درج کریں اور واجبات و اخراجات روکیں"),
                                 icon = Icons.Default.BeachAccess,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onManageLeaves() }
@@ -9549,8 +9889,8 @@ fun MainMenuDialog(
                             if (workMode.equals("PIECE", ignoreCase = true)) {
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                                 MenuOptionCard(
-                                    title = "✂️ أصناف وأسعار القطع",
-                                    subtitle = "إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة",
+                                    title = menuText("✂️ أصناف وأسعار القطع", "✂️ Piece types & prices", "✂️ Types et prix des pièces", "✂️ کام کے ٹکڑوں کی اقسام اور قیمتیں"),
+                                    subtitle = menuText("إضافة وتعديل أسعار القطع لنظام الشغل بالقطعة", "Add or edit piece rates for piece-work mode", "Ajouter ou modifier les tarifs à la pièce", "پیس ورک کی قیمتیں شامل یا تبدیل کریں"),
                                     icon = Icons.Default.ContentCut,
                                     color = EmeraldGreen,
                                     onClick = { dismissWithAnimation(); onOpenPieceTypes() }
@@ -9558,8 +9898,8 @@ fun MainMenuDialog(
                             }
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "🔒 تصفية وإقفال حساب الفترة الحالية",
-                                subtitle = "تدوير الصافي المتبقي كرصيد افتتاحي وتصفير العدادات للفترة القادمة",
+                                title = menuText("🔒 تصفية وإقفال حساب الفترة الحالية", "🔒 Settle and close current period", "🔒 Régler et clôturer la période actuelle", "🔒 موجودہ مدت کا حساب بند کریں"),
+                                subtitle = menuText("تدوير الصافي المتبقي كرصيد افتتاحي وتصفير العدادات للفترة القادمة", "Carry the remaining balance forward and reset counters for the next period", "Reporter le solde restant et réinitialiser les compteurs", "باقی بیلنس اگلی مدت میں منتقل کریں اور کاؤنٹر صفر کریں"),
                                 icon = Icons.Default.Lock,
                                 color = CrimsonRed,
                                 onClick = { dismissWithAnimation(); onSettleAccount() }
@@ -9567,26 +9907,26 @@ fun MainMenuDialog(
                         }
 
                         // Section 2: Data & Updates
-                        MenuSectionGroup(title = "البيانات والتقارير والتحديثات") {
+                        MenuSectionGroup(title = menuText("البيانات والتقارير والتحديثات", "Data, reports & updates", "Données, rapports et mises à jour", "ڈیٹا، رپورٹس اور اپ ڈیٹس")) {
                             MenuOptionCard(
-                                title = "📄 طباعة كشف أرصدة جميع العمال (PDF)",
-                                subtitle = "تصدير كشف شامل لجميع العمال المسجلين وأرصدتهم الحالية",
+                                title = menuText("📄 طباعة كشف أرصدة جميع العمال (PDF)", "📄 Print all workers’ balances (PDF)", "📄 Imprimer les soldes de tous les travailleurs (PDF)", "📄 تمام کارکنوں کے بیلنس کی رپورٹ (PDF)"),
+                                subtitle = menuText("تصدير كشف شامل لجميع العمال المسجلين وأرصدتهم الحالية", "Export a report of all registered workers and current balances", "Exporter un rapport des travailleurs inscrits et de leurs soldes", "تمام رجسٹرڈ کارکنوں اور موجودہ بیلنس کی رپورٹ برآمد کریں"),
                                 icon = Icons.Default.Print,
                                 color = EmeraldGreen,
                                 onClick = { dismissWithAnimation(); onPrintBalancesReport() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "النسخ الاحتياطي والاستعادة",
-                                subtitle = "حفظ واسترجاع ملف قاعدة البيانات بأمان",
+                                title = menuText("النسخ الاحتياطي والاستعادة", "Backup & restore", "Sauvegarde et restauration", "بیک اپ اور بحالی"),
+                                subtitle = menuText("حفظ واسترجاع ملف قاعدة البيانات بأمان", "Safely save and restore the database file", "Enregistrer et restaurer la base de données en toute sécurité", "ڈیٹا بیس فائل کو محفوظ طریقے سے محفوظ اور بحال کریں"),
                                 icon = Icons.Default.Share,
                                 color = Color(0xFF8E24AA),
                                 onClick = { dismissWithAnimation(); onOpenBackup() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "تحديثات التطبيق",
-                                subtitle = "التحقق من أحدث الإصدارات والمميزات الجديدة",
+                                title = menuText("تحديثات التطبيق", "App updates", "Mises à jour de l’application", "ایپ اپ ڈیٹس"),
+                                subtitle = menuText("التحقق من أحدث الإصدارات والمميزات الجديدة", "Check for the latest versions and new features", "Vérifier les dernières versions et nouveautés", "تازہ ترین ورژن اور نئی خصوصیات چیک کریں"),
                                 icon = Icons.Default.Refresh,
                                 color = Color(0xFF00ACC1),
                                 onClick = { dismissWithAnimation(); onCheckUpdate() }
@@ -9594,18 +9934,18 @@ fun MainMenuDialog(
                         }
 
                         // Section 3: Help & About
-                        MenuSectionGroup(title = "المساعدة والمعلومات") {
+                        MenuSectionGroup(title = menuText("المساعدة والمعلومات", "Help & information", "Aide et informations", "مدد اور معلومات")) {
                             MenuOptionCard(
-                                title = "لمحة ودليل الاستخدام",
-                                subtitle = "شرح طريقة عمل الحسابات والتقارير المالية",
+                                title = menuText("لمحة ودليل الاستخدام", "Overview & user guide", "Présentation et guide d’utilisation", "جائزہ اور استعمال کی رہنمائی"),
+                                subtitle = menuText("شرح طريقة عمل الحسابات والتقارير المالية", "Learn how accounts and financial reports work", "Comprendre les comptes et rapports financiers", "اکاؤنٹس اور مالی رپورٹس کے طریقہ کار کو سمجھیں"),
                                 icon = Icons.Default.Book,
                                 color = Color(0xFFFF9800),
                                 onClick = { dismissWithAnimation(); onOpenGuide() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(
-                                title = "معلومات المطور",
-                                subtitle = "تواصل مع مبرمج ومطور التطبيق للدعم والمقترحات",
+                                title = menuText("معلومات المطور", "Developer information", "Informations sur le développeur", "ڈویلپر کی معلومات"),
+                                subtitle = menuText("تواصل مع مبرمج ومطور التطبيق للدعم والمقترحات", "Contact the app developer for support and suggestions", "Contacter le développeur pour l’assistance et les suggestions", "مدد اور تجاویز کے لیے ایپ ڈویلپر سے رابطہ کریں"),
                                 icon = Icons.Default.Info,
                                 color = AmberOrange,
                                 onClick = { dismissWithAnimation(); onOpenDeveloperInfo() }

@@ -4,6 +4,7 @@ import com.example.data.LeaveRecord
 import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.util.LocalArabicParser
 import com.example.util.PdfPrintHelper
 import com.example.util.SalaryCalculationEngine
 import org.junit.Assert.*
@@ -27,6 +28,174 @@ class SalaryCalculationEngineTest {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+
+    @Test
+    fun settlementMarkerMakesAllEarlierFinancialDatesImmutable() {
+        val cutoff = dayAt(2026, Calendar.MAY, 10, hour = 23)
+        val marker = Transaction(type = "SETTLEMENT", amount = 2500.0, timestamp = cutoff)
+        val txs = listOf(marker)
+        assertTrue(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 10), txs))
+        assertTrue(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 1), txs))
+        assertFalse(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 11), txs))
+        assertFalse(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 10), listOf(marker.copy(isDeleted = true))))
+    }
+
+    @Test
+    fun financialLedgerRejectsInvalidAmountsAndIncompletePieceSnapshots() {
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "DRAW", amount = Double.NaN)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "SPENDING", amount = 0.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "BONUS", amount = Double.POSITIVE_INFINITY)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "DEDUCTION", amount = -1.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 100.0, pieceQuantity = -2.0, pieceUnitPrice = 10.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = Double.NaN, pieceQuantity = 2.0, pieceUnitPrice = 10.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "ABSENCE", amount = 13.0)
+        ))
+        val legacyPiece = Transaction(type = "PIECE_WORK", amount = 100.0, pieceQuantity = 2.0, pieceUnitPrice = 0.0)
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(legacyPiece))
+        assertEquals(100.0, SalaryCalculationEngine.resolvePieceWorkAmount(legacyPiece), 0.001)
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "OPENING_BALANCE", amount = -250.0)
+        ))
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "SETTLEMENT", amount = -125.50)
+        ))
+    }
+
+    @Test
+    fun legacyPieceRowsKeepStoredAmountAndOnlyCompleteSnapshotsAreSyncedAsStructured() {
+        val legacy = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 0.0
+        )
+        assertFalse(SalaryCalculationEngine.hasValidPieceWorkSnapshot(legacy))
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(legacy))
+        assertEquals(125.0, SalaryCalculationEngine.resolvePieceWorkAmount(legacy), 0.001)
+
+        val subCentPrice = legacy.copy(pieceQuantity = 1.0, pieceUnitPrice = 0.004)
+        assertFalse(SalaryCalculationEngine.hasValidPieceWorkSnapshot(subCentPrice))
+        assertEquals(125.0, SalaryCalculationEngine.resolvePieceWorkAmount(subCentPrice), 0.001)
+
+        val structured = legacy.copy(pieceQuantity = 2.0, pieceUnitPrice = 1.005, amount = 2.02)
+        assertTrue(SalaryCalculationEngine.hasValidPieceWorkSnapshot(structured))
+        assertEquals(2.02, SalaryCalculationEngine.resolvePieceWorkAmount(structured), 0.001)
+    }
+
+    @Test
+    fun financialSyncAmountRecomputesStructuredPieceWorkAndRoundsLegacyValues() {
+        val structured = Transaction(
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1.005
+        )
+        assertEquals(2.02, SalaryCalculationEngine.financialAmountForSync(structured), 0.001)
+
+        val legacy = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.004,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 0.0
+        )
+        assertEquals(125.0, SalaryCalculationEngine.financialAmountForSync(legacy), 0.001)
+
+        val regular = Transaction(type = "BONUS", amount = 25.006)
+        assertEquals(25.01, SalaryCalculationEngine.financialAmountForSync(regular), 0.001)
+    }
+
+    @Test
+    fun pieceWorkAmountRejectsInvalidInputsAndRoundsToLedgerPrecision() {
+        assertEquals(1234.58, SalaryCalculationEngine.calculatePieceWorkAmount(1.5, 823.05)!!, 0.001)
+        assertEquals(4000.0, SalaryCalculationEngine.calculatePieceWorkAmount(4.0, 1000.0)!!, 0.001)
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(-1.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.NaN, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.POSITIVE_INFINITY, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.NaN))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.POSITIVE_INFINITY))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0e308, 1.0e308))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0001, 0.0001))
+    }
+
+    @Test
+    fun pieceInputFormattingPreservesFractionalPrecisionForUnchangedEdits() {
+        assertEquals("1.25", SalaryCalculationEngine.formatDecimalInput(1.25))
+        assertEquals("12.345", SalaryCalculationEngine.formatDecimalInput(12.345))
+        assertEquals("1000", SalaryCalculationEngine.formatDecimalInput(1000.0))
+        assertEquals("", SalaryCalculationEngine.formatDecimalInput(Double.NaN))
+    }
+
+    @Test
+    fun structuredPieceWorkUsesQuantityAndPriceInsteadOfStaleStoredAmount() {
+        val tx = Transaction(
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1500.0
+        )
+        assertEquals(3000.0, SalaryCalculationEngine.resolvePieceWorkAmount(tx), 0.001)
+        assertEquals("1.25", SalaryCalculationEngine.formatDecimalInput(1.25))
+        assertEquals("1000", SalaryCalculationEngine.formatDecimalInput(1000.0))
+    }
+
+    @Test
+    fun bonusesAndDirectDeductionsFlowIntoBalanceAndSettlement() {
+        val day1 = dayAt(2026, Calendar.APRIL, 1)
+        val day2 = dayAt(2026, Calendar.APRIL, 2, hour = 15)
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = 30_000.0,
+            startWorkDate = day1,
+            currency = "ريال يمني"
+        )
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "bonus-1", type = "BONUS", amount = 500.0, timestamp = day1),
+            Transaction(id = 2, clientUuid = "deduction-1", type = "DEDUCTION", amount = 200.0, timestamp = day1),
+            Transaction(id = 3, clientUuid = "future-bonus", type = "BONUS", amount = 900.0, timestamp = dayAt(2026, Calendar.APRIL, 3))
+        )
+
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = txs,
+            nowMs = day2
+        )
+        assertEquals(500.0, metrics.totalBonuses, 0.001)
+        assertEquals(200.0, metrics.totalOtherDeductions, 0.001)
+        assertEquals(1000.0, metrics.accumulatedEarned, 0.001)
+        assertEquals(1300.0, metrics.netBalance, 0.001)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            cutoffDateMs = day2,
+            nowMs = day2
+        )
+        assertEquals(1300.0, breakdown.netBalance, 0.001)
+        assertEquals(200.0, breakdown.totalDeductions, 0.001) // direct deduction plus no other debit
+        val settlement = SalaryCalculationEngine.computeSettlementPlan(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            cutOffDateMs = day1
+        )
+        assertEquals(1300.0, settlement.settlementAmount, 0.001)
     }
 
     @Test
@@ -124,6 +293,74 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pdfStatementPreservesTwoDecimalPieceQuantities() {
+        val day = dayAt(2026, Calendar.APRIL, 1)
+        val now = dayAt(2026, Calendar.APRIL, 1, hour = 18)
+        val settings = SalarySettings(
+            id = 1,
+            workMode = "PIECE",
+            startWorkDate = day,
+            currency = "ريال يمني"
+        )
+        val pieceTx = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.0,
+            timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 10),
+            pieceName = "ثوب",
+            pieceQuantity = 1.25,
+            pieceUnitPrice = 100.0
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = listOf(pieceTx),
+            nowMs = now
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = listOf(pieceTx),
+            metrics = metrics,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            nowMs = now
+        )
+        assertTrue(html.contains("1.25 قطعة"))
+        assertFalse(html.contains("1.3 قطعة"))
+    }
+
+    @Test
+    fun pdfSummarySeparatesBonusAndDeductionTotals() {
+        val start = dayAt(2026, Calendar.APRIL, 1)
+        val now = dayAt(2026, Calendar.APRIL, 2, hour = 18)
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = 30_000.0,
+            startWorkDate = start,
+            currency = "ريال يمني"
+        )
+        val transactions = listOf(
+            Transaction(type = "BONUS", amount = 500.0, timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 10)),
+            Transaction(type = "DEDUCTION", amount = 200.0, timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 11))
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = transactions,
+            nowMs = now
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = transactions,
+            metrics = metrics,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            nowMs = now
+        )
+        assertTrue(html.contains("إجمالي المكافآت"))
+        assertTrue(html.contains("إجمالي الخصومات"))
+        assertTrue(html.contains("+500"))
+        assertTrue(html.contains("-200"))
+    }
+
+    @Test
     fun stopWorkDatePreventsAccrualAfterStopInBothLiveAndWorkerBreakdown() {
         val day1 = dayAt(2026, Calendar.APRIL, 1)
         val day4 = dayAt(2026, Calendar.APRIL, 4)
@@ -181,6 +418,84 @@ class SalaryCalculationEngineTest {
         assertEquals(4000.0, metrics.earnedSalary, 0.01)
         assertEquals(4000.0, metrics.netBalance, 0.01)
         assertEquals(4.0, metrics.totalPiecesProduced, 0.01)
+    }
+
+    @Test
+    fun systemManagedLedgerRowsCannotBeEditedOrDeletedAndClosedDatesCannotBeTargeted() {
+        val closedThrough = dayAt(2026, Calendar.MAY, 10, hour = 23)
+        val settlement = Transaction(
+            clientUuid = "closed-marker",
+            type = "SETTLEMENT",
+            amount = 500.0,
+            timestamp = closedThrough
+        )
+        val opening = Transaction(
+            clientUuid = "opening-marker",
+            type = "OPENING_BALANCE",
+            amount = 250.0,
+            timestamp = dayAt(2026, Calendar.MAY, 1)
+        )
+        val openTransaction = Transaction(
+            clientUuid = "open-draw",
+            type = "DRAW",
+            amount = 50.0,
+            timestamp = dayAt(2026, Calendar.MAY, 12)
+        )
+        val all = listOf(settlement, opening, openTransaction)
+
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(opening))
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.canDeleteFinancialTransaction(opening, all))
+        assertFalse(SalaryCalculationEngine.canDeleteFinancialTransaction(settlement, all))
+        assertTrue(SalaryCalculationEngine.canDeleteFinancialTransaction(openTransaction, all))
+
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            opening,
+            opening.copy(amount = 300.0),
+            all
+        ))
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(timestamp = dayAt(2026, Calendar.MAY, 8)),
+            all
+        ))
+        assertTrue(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(amount = 75.25, timestamp = dayAt(2026, Calendar.MAY, 13)),
+            all
+        ))
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(amount = Double.NaN),
+            all
+        ))
+    }
+
+    @Test
+    fun manualFinancialValidationRejectsRoundedZeroAndUnsupportedTypes() {
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("BONUS", 1.25))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 0.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.004))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SETTLEMENT", 100.0))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SETTLEMENT", amount = 100.0)
+        ))
+    }
+
+    @Test
+    fun localVoiceParserRecognizesBonusDeductionAndFullDayAbsence() {
+        val bonus = LocalArabicParser.parse("أعط العامل مكافأة 500 ريال لإنجاز الطلبية")
+        assertEquals("BONUS", bonus.type)
+        assertEquals(500.0, bonus.amount, 0.001)
+
+        val deduction = LocalArabicParser.parse("خصم 200 ريال بسبب تلف الخامة")
+        assertEquals("DEDUCTION", deduction.type)
+        assertEquals(200.0, deduction.amount, 0.001)
+
+        val absence = LocalArabicParser.parse("اليوم غايب بسبب المرض")
+        assertEquals("ABSENCE", absence.type)
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction(absence.type, absence.amount))
     }
 
     @Test

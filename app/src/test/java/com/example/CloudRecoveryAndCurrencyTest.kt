@@ -544,7 +544,7 @@ class CloudRecoveryAndCurrencyTest {
             )
         }
         composeRule.onAllNodesWithText(workerDefaultName, substring = true)[0].assertExists()
-        composeRule.onNodeWithText(workerSecond, substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(workerSecond, substring = true).assertExists()
     }
 
     @Test

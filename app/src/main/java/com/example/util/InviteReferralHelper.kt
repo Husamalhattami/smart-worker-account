@@ -152,10 +152,32 @@ object InviteReferralHelper {
         const val CANCELLED = "CANCELLED"
     }
 
+    fun isValidYemeniSmsPhone(rawPhone: String?): Boolean {
+        // Match the database RPC's ASCII-only normalization exactly.
+        val digits = rawPhone.orEmpty().filter { it in '0'..'9' }
+        return digits.matches(Regex("^(?:967)?7[0-9]{8}$"))
+    }
+
+    fun resolveSmsRetryPhone(
+        storedPhone: String?,
+        rewardTarget: String,
+        referrerPhone: String?,
+        invitedPhone: String?
+    ): String {
+        if (isValidYemeniSmsPhone(storedPhone)) return storedPhone.orEmpty()
+        val currentBeneficiaryPhone = if (rewardTarget.trim().equals(RewardTarget.INVITED, ignoreCase = true)) {
+            invitedPhone
+        } else {
+            referrerPhone
+        }
+        return currentBeneficiaryPhone.orEmpty().takeIf(::isValidYemeniSmsPhone).orEmpty()
+    }
+
     fun canRetrySms(
         status: String,
         isAuthorized: Boolean,
         sourceApp: String,
+        phone: String,
         retryCount: Int,
         maxRetries: Int
     ): Boolean {
@@ -165,8 +187,21 @@ object InviteReferralHelper {
         return normStatus == SmsRequestStatus.FAILED &&
             isAuthorized &&
             normSource == SOURCE_APP_SMART_WORKER &&
+            isValidYemeniSmsPhone(phone) &&
             underLimit
     }
+
+    fun isRewardSmsRequestQueued(status: String): Boolean =
+        status.trim().uppercase(Locale.US) in setOf(
+            SmsRequestStatus.PENDING,
+            SmsRequestStatus.PROCESSING,
+            SmsRequestStatus.SENDING,
+            SmsRequestStatus.SENT,
+            SmsRequestStatus.FAILED,
+            SmsRequestStatus.RETRY,
+            SmsRequestStatus.REJECTED,
+            SmsRequestStatus.CANCELLED
+        )
 
     fun statusArabic(status: String): String = when (status.uppercase(Locale.US)) {
         ReferralStatus.GRANTED -> "تم منح المكافأة"

@@ -143,11 +143,11 @@ class Stage1RemediationTest {
         assertEquals(1000.0, metrics.todayAbsenceDeduction, 0.01)
         assertEquals(1000.0, metrics.netBalance, 0.01)
 
-        // Piece rounding check (10.334 + 20.334 = 30.668 -> 30.67)
+        // Piece rounding check with valid two-decimal price snapshots (10.33 + 20.34 = 30.67)
         val pieceSettings = settings.copy(workMode = "PIECE", monthlySalary = 0.0)
         val pieceTxs = listOf(
-            Transaction(id = 2, clientUuid = "pw1", type = "PIECE_WORK", amount = 10.334, pieceName = "قميص", pieceQuantity = 1.0, pieceUnitPrice = 10.334, timestamp = day1),
-            Transaction(id = 3, clientUuid = "pw2", type = "PIECE_WORK", amount = 20.334, pieceName = "قميص", pieceQuantity = 2.0, pieceUnitPrice = 10.167, timestamp = day1)
+            Transaction(id = 2, clientUuid = "pw1", type = "PIECE_WORK", amount = 10.33, pieceName = "قميص", pieceQuantity = 1.0, pieceUnitPrice = 10.33, timestamp = day1),
+            Transaction(id = 3, clientUuid = "pw2", type = "PIECE_WORK", amount = 20.34, pieceName = "قميص", pieceQuantity = 2.0, pieceUnitPrice = 10.17, timestamp = day1)
         )
         val pieceMetrics = SalaryCalculationEngine.calculateSalaryMetrics(pieceSettings, pieceTxs, nowMs = day2Now)
         assertEquals(30.67, pieceMetrics.pieceTypeSummaries.single().totalEarned, 0.001)

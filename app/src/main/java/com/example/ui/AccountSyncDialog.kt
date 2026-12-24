@@ -83,6 +83,7 @@ fun AccountSyncDialog(
     onTriggerCloudBackup: () -> Unit = {},
     onRestoreCloudBackup: () -> Unit = {},
     phoneLinkState: PhoneLinkUiState = PhoneLinkUiState(),
+    phoneLinkRequired: Boolean = false,
     isPhoneLinkBusy: Boolean = false,
     phoneLinkError: String? = null,
     onStartPhoneLink: (initialPhone: String) -> Unit = {},
@@ -133,8 +134,8 @@ fun AccountSyncDialog(
         account?.phone.orEmpty().trim()
     }
     val isPhoneActuallyEmail = rawPhoneValue.contains("@")
-    val linkedPhone = remember(rawPhoneValue, isPhoneActuallyEmail) {
-        if (isPhoneActuallyEmail) "" else rawPhoneValue
+    val linkedPhone = remember(rawPhoneValue, isPhoneActuallyEmail, phoneLinkRequired) {
+        if (phoneLinkRequired || isPhoneActuallyEmail) "" else rawPhoneValue
     }
     val secondaryEmail = remember(rawPhoneValue, isPhoneActuallyEmail, primaryEmail) {
         if (isPhoneActuallyEmail && !rawPhoneValue.equals(primaryEmail, ignoreCase = true)) {
@@ -442,7 +443,11 @@ fun AccountSyncDialog(
                                         )
                                     } else {
                                         Text(
-                                            text = "غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول).",
+                                            text = if (phoneLinkRequired) {
+                                                "مطلوب توثيق رقم هاتف يمني +967 قبل متابعة استخدام الحساب."
+                                            } else {
+                                                "غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول)."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textMuted
                                         )
@@ -451,6 +456,14 @@ fun AccountSyncDialog(
                             }
 
                             if (account.isAuthenticatedUser) {
+                                if (phoneLinkRequired) {
+                                    Text(
+                                        text = "لحماية الحساب واستعادة الوصول إليه، يلزم إثبات ملكية رقم الهاتف قبل المتابعة.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CrimsonRed,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 PhoneLinkingSection(
                                     currentPhone = linkedPhone,
                                     phoneLinkState = phoneLinkState,

@@ -76,9 +76,9 @@ data class ServerAccountStatus(
     val trialStartedAt: Long = 0L,
     val trialEndsAt: Long = 0L,
     val accessUntil: Long = 0L,
-    val graceDays: Int = 3,
+    val graceDays: Int = 5,
     val graceUntil: Long? = null,
-    val trialOperationsLimit: Int = 150,
+    val trialOperationsLimit: Int = 20,
     val trialOperationsUsed: Int = 0,
     val adminNote: String = "",
     val supportContact: String = "",
@@ -102,10 +102,10 @@ data class ServerAccountStatus(
 
 data class AdminTrialConfigDto(
     val trialMode: String = "BOTH_FIRST_EXPIRES",
-    val defaultTrialDays: Int = 15,
-    val defaultOperationsLimit: Int = 150,
-    val startTrigger: String = "REGISTRATION",
-    val defaultGraceDays: Int = 3,
+    val defaultTrialDays: Int = 5,
+    val defaultOperationsLimit: Int = 20,
+    val startTrigger: String = "FIRST_USAGE",
+    val defaultGraceDays: Int = 5,
     val supportContact: String = "",
     val adminWhatsappNumber: String = "967778383570",
     val transferInstructions: String = ""
@@ -131,7 +131,7 @@ data class AdminUserDto(
     val accessUntilMs: Long? = null,
     val trialOperationsUsed: Int = 0,
     val trialOperationsLimit: Int? = null,
-    val graceDays: Int = 3,
+    val graceDays: Int = 5,
     val adminNote: String = "",
     val appVersion: String = "",
     val lastSyncAtMs: Long? = null,
@@ -411,6 +411,7 @@ data class GuestTrialServerDecision(
     val operationsUsed: Int,
     val operationsLimit: Int,
     val maxWorkers: Int,
+    val trialMode: String = "BOTH_FIRST_EXPIRES",
     val reason: String = ""
 )
 
@@ -425,6 +426,10 @@ interface SupabaseTransport {
     fun isConfigured(): Boolean
     fun getSavedSession(context: Context): SupabaseSession?
     fun clearSession(context: Context)
+    suspend fun revokeCurrentSession(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
 
     suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession>
     suspend fun signUpWithCredentials(
@@ -494,17 +499,10 @@ interface SupabaseTransport {
         session: SupabaseSession
     ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
 
-    suspend fun createPhoneLinkChallenge(
+    suspend fun currentAuthPhoneLinkStatus(
         context: Context,
-        session: SupabaseSession,
-        phoneE164: String
-    ): TransportCallResult<String> = TransportCallResult.NotConfigured
-
-    suspend fun completePhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        challengeSecret: String
-    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
 
     suspend fun sendPasswordResetEmail(
         context: Context,
@@ -843,10 +841,18 @@ object SupabaseClient : SupabaseTransport {
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
         )
         val encVerifier = SecurePrefsHelper.encryptSecret(codeVerifier)
-        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        if (encVerifier.isBlank()) {
+            Log.e(TAG_AUTH, "Google OAuth aborted: secure PKCE verifier storage is unavailable")
+            return ""
+        }
+        val saved = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
             .commit()
+        if (!saved) {
+            Log.e(TAG_AUTH, "Google OAuth aborted: PKCE verifier could not be persisted")
+            return ""
+        }
         val base = baseUrl()
         val encodedRedirect = android.net.Uri.encode(redirectUri)
         return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect" +
@@ -888,6 +894,14 @@ object SupabaseClient : SupabaseTransport {
         val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
         val rawToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
         val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+        if (!SecurePrefsHelper.isJvmFallbackAllowedForRuntime() &&
+            (SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawToken) ||
+                SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawRefresh))
+        ) {
+            Log.w(TAG_AUTH, "Discarding legacy session encrypted with the bundled fallback key; re-authentication is required")
+            clearSession(context)
+            return null
+        }
         val token = SecurePrefsHelper.decryptSecret(rawToken).trim()
         val refresh = SecurePrefsHelper.decryptSecret(rawRefresh).trim()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim()
@@ -896,10 +910,14 @@ object SupabaseClient : SupabaseTransport {
         val exp = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val isAnon = prefs.getBoolean(KEY_IS_ANON, true)
         if (!rawToken.isNullOrBlank() && token.isBlank()) {
-            Log.e(TAG_AUTH, "getSavedSession: access_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawToken)}) but failed to decrypt")
+            Log.e(TAG_AUTH, "getSavedSession: access_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawToken)}) but failed to decrypt; clearing unusable session")
+            clearSession(context)
+            return null
         }
         if (!rawRefresh.isNullOrBlank() && refresh.isBlank()) {
-            Log.w(TAG_AUTH, "getSavedSession: refresh_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawRefresh)}) but failed to decrypt")
+            Log.w(TAG_AUTH, "getSavedSession: refresh_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawRefresh)}) but failed to decrypt; clearing unusable session")
+            clearSession(context)
+            return null
         }
         if (token.isBlank() || userId.isNullOrBlank()) return null
         if (refresh.isBlank() && isAnon) return null
@@ -928,6 +946,11 @@ object SupabaseClient : SupabaseTransport {
             .ifBlank { claims?.optString("phone", "")?.trim().orEmpty() }
         val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
         val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
+        if (encAccess.isBlank() || (session.refreshToken.isNotBlank() && encRefresh.isBlank())) {
+            Log.e(TAG_AUTH, "Session persistence skipped because Android Keystore encryption is unavailable")
+            clearSession(context)
+            return
+        }
         val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCESS_TOKEN, encAccess)
             .putString(KEY_REFRESH_TOKEN, encRefresh)
@@ -946,6 +969,39 @@ object SupabaseClient : SupabaseTransport {
 
     override fun clearSession(context: Context) {
         context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    override suspend fun revokeCurrentSession(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (session.accessToken.isBlank()) {
+            return TransportCallResult.HttpError(401, "Missing access token", false)
+        }
+        return try {
+            val request = Request.Builder()
+                .url("${baseUrl()}/auth/v1/logout?scope=local")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    TransportCallResult.Success(true)
+                } else {
+                    TransportCallResult.HttpError(
+                        response.code,
+                        body.ifBlank { "Supabase sign-out failed" },
+                        response.code >= 500 || response.code == 429
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
     }
 
     fun normalizeDigitsAndStripBidi(input: String): String {
@@ -967,16 +1023,24 @@ object SupabaseClient : SupabaseTransport {
         return lower.endsWith(PHONE_ALIAS_DOMAIN) || lower.endsWith(LEGACY_PHONE_ALIAS_DOMAIN)
     }
 
+    fun isValidEmailAddress(email: String): Boolean {
+        val cleaned = normalizeDigitsAndStripBidi(email).trim()
+        if (cleaned.isBlank() || cleaned.length > 254 || cleaned.any { it.isWhitespace() }) return false
+        if (isSyntheticPhoneEmail(cleaned)) return false
+        if (cleaned.contains("..")) return false
+        return Regex("""^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$""")
+            .matches(cleaned)
+    }
+
+    fun isValidYemeniE164Phone(phone: String): Boolean =
+        Regex("""^\+967(70|71|73|77|78)[0-9]{7}$""").matches(normalizeDigitsAndStripBidi(phone).trim())
+
     fun isValidAuthContact(emailOrPhone: String): Boolean {
         val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
-        return if (cleaned.contains("@")) {
-            val compactEmail = cleaned.replace(" ", "")
-            Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(compactEmail)
-        } else {
-            val hasLetters = cleaned.any { it.isLetter() }
-            val digitsCount = cleaned.replace(Regex("[^0-9]"), "").length
-            !hasLetters && digitsCount in 7..15
-        }
+        return isValidEmailAddress(cleaned) || (
+            !cleaned.any { it.isLetter() } &&
+                cleaned.replace(Regex("[^0-9]"), "").length in 7..15
+            )
     }
 
     fun normalizeAuthEmail(emailOrPhone: String): Pair<String, String> {
@@ -1207,14 +1271,27 @@ object SupabaseClient : SupabaseTransport {
         referredByCode: String
     ): TransportCallResult<SupabaseSession> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
-        if (!isValidAuthContact(emailOrPhone)) {
+        val signupContact = normalizeDigitsAndStripBidi(emailOrPhone).trim()
+        if (signupContact.contains("@")) {
+            if (!isValidEmailAddress(signupContact)) {
+                return TransportCallResult.HttpError(
+                    code = 400,
+                    message = "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح",
+                    isRetryable = false
+                )
+            }
+        } else {
+            val (_, canonicalSignupPhone) = normalizeAuthEmail(signupContact)
+            if (!isValidYemeniE164Phone(canonicalSignupPhone)) {
+                return TransportCallResult.HttpError(
+                    code = 400,
+                    message = "INVALID_PHONE_FORMAT: رقم الهاتف اليمني غير صحيح؛ استخدم التسجيل عبر OTP",
+                    isRetryable = false
+                )
+            }
             return TransportCallResult.HttpError(
                 code = 400,
-                message = if (emailOrPhone.contains("@")) {
-                    "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح"
-                } else {
-                    "INVALID_PHONE_FORMAT: يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)"
-                },
+                message = "PHONE_OTP_REQUIRED: التسجيل برقم الهاتف يجب أن يتم عبر التحقق من OTP",
                 isRetryable = false
             )
         }
@@ -1403,8 +1480,8 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        if (cleanPhone.isBlank()) {
-            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        if (!isValidYemeniE164Phone(cleanPhone)) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يجب استخدام رقم يمني صحيح بصيغة +967", false)
         }
         return try {
             val payload = JSONObject()
@@ -1442,7 +1519,7 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+        if (!isValidYemeniE164Phone(cleanPhone) || cleanOtp.length != 6) {
             return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
         }
         return try {
@@ -1537,8 +1614,8 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        if (cleanPhone.isBlank()) {
-            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        if (!isValidYemeniE164Phone(cleanPhone)) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يجب استخدام رقم يمني صحيح بصيغة +967", false)
         }
         return try {
             val payload = JSONObject()
@@ -1575,7 +1652,7 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+        if (!isValidYemeniE164Phone(cleanPhone) || cleanOtp.length != 6) {
             return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
         }
         return try {
@@ -1630,38 +1707,13 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
-    override suspend fun createPhoneLinkChallenge(
+    override suspend fun currentAuthPhoneLinkStatus(
         context: Context,
-        session: SupabaseSession,
-        phoneE164: String
-    ): TransportCallResult<String> {
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
-        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        val params = JSONObject().put("p_phone", cleanPhone)
-        return when (val res = callRpc(session, "create_phone_link_challenge", params)) {
-            is TransportCallResult.Success -> {
-                val secret = res.data.optString("challenge_secret", "").trim()
-                if (secret.isBlank()) {
-                    TransportCallResult.HttpError(500, "Missing challenge_secret from create_phone_link_challenge", false)
-                } else {
-                    TransportCallResult.Success(secret)
-                }
-            }
-            is TransportCallResult.HttpError -> res
-            is TransportCallResult.NetworkError -> res
-            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
-        }
-    }
-
-    override suspend fun completePhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        challengeSecret: String
-    ): TransportCallResult<ServerAccountStatus> {
-        if (!isConfigured()) return TransportCallResult.NotConfigured
-        val params = JSONObject().put("p_challenge_secret", challengeSecret.trim())
-        return when (val res = callRpc(session, "complete_phone_link_challenge", params)) {
-            is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
+        return when (val res = callRpc(session, "current_auth_phone_link_status", JSONObject())) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("verified", false))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
@@ -2063,7 +2115,9 @@ object SupabaseClient : SupabaseTransport {
             startedAtMs = startedMs,
             endsAtMs = endsMs,
             operationsUsed = obj.optInt("operations_used", 0).coerceAtLeast(0),
-            operationsLimit = obj.optInt("operations_limit", 150).coerceAtLeast(1),
+            operationsLimit = obj.optInt("operations_limit", 20).coerceAtLeast(0),
+            trialMode = obj.optString("trial_mode", "BOTH_FIRST_EXPIRES").uppercase()
+                .takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") } ?: "BOTH_FIRST_EXPIRES",
             maxWorkers = obj.optInt("max_workers", if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) 3 else 1).coerceAtLeast(1),
             reason = obj.optString("reason", "").trim()
         )
@@ -2219,9 +2273,9 @@ object SupabaseClient : SupabaseTransport {
             trialStartedAt = obj.optLong("trial_started_at", 0L),
             trialEndsAt = obj.optLong("trial_ends_at", obj.optLong("access_until", 0L)),
             accessUntil = obj.optLong("access_until", 0L),
-            graceDays = obj.optInt("grace_days", 3),
+            graceDays = obj.optInt("grace_days", 5),
             graceUntil = if (obj.isNull("grace_until")) null else obj.optLong("grace_until"),
-            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 150),
+            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 20),
             trialOperationsUsed = obj.optInt("trial_operations_used", 0),
             adminNote = obj.optString("admin_note", ""),
             supportContact = obj.optString("support_contact", ""),
@@ -2776,8 +2830,8 @@ object SupabaseClient : SupabaseTransport {
         val accessUntil = parseIsoOrEpochMs(row.opt("access_until")) ?: 0L
         val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
         val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
-        val graceDays = row.optInt("grace_days", 3)
-        val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
+        val graceDays = row.optInt("grace_days", 5)
+        val opsLimit = if (row.isNull("trial_operations_limit")) 0 else row.optInt("trial_operations_limit", 20)
         val opsUsed = row.optInt("trial_operations_used", 0)
         val now = System.currentTimeMillis()
         val canWrite = when (rawStatus) {
@@ -2870,97 +2924,27 @@ object SupabaseClient : SupabaseTransport {
         if (session.userId.isBlank()) {
             return TransportCallResult.HttpError(401, "Missing session userId", false)
         }
-        val cleanEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !isSyntheticPhoneEmail(it) }
-            .orEmpty()
-            .ifBlank { account.email.trim().lowercase().takeIf { !isSyntheticPhoneEmail(it) }.orEmpty() }
-        val cleanPhone = account.phone.trim()
 
-        // 1) Try SECURITY DEFINER RPC ensure_current_profile first (handles linking & trial defaults server-side).
-        val rpcParams = JSONObject()
-            .put("p_display_name", account.displayName.trim())
-            .put("p_phone", cleanPhone)
-            .put("p_email", cleanEmail)
-        val rpcRes = callRpc(session, "ensure_current_profile", rpcParams)
-        if (rpcRes is TransportCallResult.Success) {
-            val status = parseAccountStatus(rpcRes.data)
-            if (status.found) {
-                return TransportCallResult.Success(status)
-            }
-        } else if (rpcRes is TransportCallResult.HttpError) {
-            Log.w(TAG_AUTH, "ensure_current_profile HttpError: code=${rpcRes.code}, msg=${sanitizeAuthBodyForLog(rpcRes.message)}")
-        }
-
-        // 2) Re-check fetchOwnProfileFallback in case a trigger created the row concurrently.
-        val existingFetch = fetchOwnProfileFallback(context, session)
-        if (existingFetch is TransportCallResult.Success && existingFetch.data.found) {
-            return existingFetch
-        } else if (existingFetch is TransportCallResult.HttpError) {
-            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles HttpError: code=${existingFetch.code}, msg=${sanitizeAuthBodyForLog(existingFetch.message)}")
-        } else if (existingFetch is TransportCallResult.NetworkError) {
-            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles NetworkError: ${existingFetch.message}")
-        }
-
-        // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
-        return try {
-            val nowMs = System.currentTimeMillis()
-            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
-            val insertBody = JSONObject()
-                .put("auth_user_id", session.userId)
-                .put("local_user_id", java.util.UUID.randomUUID().toString())
-                .put("display_name", account.displayName.trim())
-                .put("phone", cleanPhone)
-                .put("email", cleanEmail)
-                .put("account_status", AccountStatus.TRIAL)
-                .put("is_admin", false)
-                .put("trial_started_at", isoUtc(nowMs))
-                .put("trial_ends_at", isoUtc(trialEndMs))
-                .put("access_until", isoUtc(trialEndMs))
-                .put("app_version", account.appVersion.ifBlank { "1.3.3" })
-                .toString()
-                .toRequestBody(jsonMediaType)
-            val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles")
-                .addHeader("apikey", publishableKey())
-                .addHeader("Authorization", "Bearer ${session.accessToken}")
-                .addHeader("Prefer", "return=representation")
-                .addHeader("Content-Type", "application/json")
-                .post(insertBody)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty().trim()
-                if (resp.isSuccessful) {
-                    val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
-                    val row = arr.optJSONObject(0)
-                    if (row != null) {
-                        return TransportCallResult.Success(parseProfileRowToAccountStatus(row, session))
-                    }
-                    return fetchOwnProfileFallback(context, session)
-                }
-                if (resp.code == 409) {
-                    return fetchOwnProfileFallback(context, session)
-                }
-                val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
-                    "priorRpc=${rpcRes.code}/${AppErrorFormatter.extractServerCode(rpcRes.message).orEmpty()}"
-                } else {
-                    "priorRpc=${rpcRes::class.simpleName}"
-                }
-                Log.e(
-                    TAG_AUTH,
-                    "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, $rpcNote, detail=${sanitizeAuthBodyForLog(text)}"
-                )
-                resolveEnsureProfileFallbackError(
-                    rpcRes = rpcRes,
-                    restStatusCode = resp.code,
-                    restBody = text
+        // Profile creation belongs exclusively to bootstrap_offline_account.
+        // Never call a missing RPC or attempt a direct profiles INSERT from the client.
+        return when (val existing = fetchOwnProfileFallback(context, session)) {
+            is TransportCallResult.Success -> if (existing.data.found) {
+                existing
+            } else {
+                TransportCallResult.HttpError(
+                    409,
+                    "PROFILE_BOOTSTRAP_REQUIRED: لا يوجد ملف حساب مرتبط بهذه الجلسة؛ أعد تنفيذ تهيئة الحساب الموثوقة",
+                    false
                 )
             }
-        } catch (e: Exception) {
-            Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
-            TransportCallResult.NetworkError(e.message ?: "Network error")
+            is TransportCallResult.HttpError -> existing
+            is TransportCallResult.NetworkError -> existing
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
         }
     }
 
+    // Kept as a pure compatibility/error-mapping helper for legacy regression tests.
+    // The active ensureOwnProfileFallback path is read-only and never performs a client INSERT.
     internal fun resolveEnsureProfileFallbackError(
         rpcRes: TransportCallResult<JSONObject>,
         restStatusCode: Int,
@@ -2968,14 +2952,8 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult.HttpError {
         val cleanRestBody = restBody.trim()
         val restRetryable = restStatusCode >= 500 || restStatusCode == 429
-        // Never mask the actual POST /rest/v1/profiles failure (e.g. 403/42501 or 400/PGRST204)
-        // behind an earlier ensure_current_profile RPC error (e.g. 404/PGRST202).
         if (cleanRestBody.isNotBlank()) {
-            return TransportCallResult.HttpError(
-                restStatusCode,
-                cleanRestBody,
-                restRetryable
-            )
+            return TransportCallResult.HttpError(restStatusCode, cleanRestBody, restRetryable)
         }
         val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
             val detail = AppErrorFormatter.extractServerCode(rpcRes.message)
@@ -2983,7 +2961,8 @@ object SupabaseClient : SupabaseTransport {
         } else {
             null
         }
-        val msg = listOfNotNull("POST /profiles failed (HTTP $restStatusCode)", rpcNote).joinToString(" | ")
+        val msg = listOfNotNull("POST /profiles failed (HTTP $restStatusCode)", rpcNote)
+            .joinToString(" | ")
         return TransportCallResult.HttpError(restStatusCode, msg, restRetryable)
     }
 
@@ -3044,10 +3023,10 @@ object SupabaseClient : SupabaseTransport {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
-            defaultTrialDays = tcObj.optInt("default_trial_days", 15),
-            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
-            startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
-            defaultGraceDays = tcObj.optInt("default_grace_days", 3),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 5),
+            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 20),
+            startTrigger = tcObj.optString("start_trigger", "FIRST_USAGE"),
+            defaultGraceDays = tcObj.optInt("default_grace_days", 5),
             supportContact = tcObj.optString("support_contact", ""),
             adminWhatsappNumber = tcObj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
             transferInstructions = tcObj.optString("transfer_instructions", "")
@@ -3122,7 +3101,7 @@ object SupabaseClient : SupabaseTransport {
                         accessUntilMs = parseIsoOrEpochMs(u.opt("access_until")),
                         trialOperationsUsed = u.optInt("trial_operations_used", 0),
                         trialOperationsLimit = if (u.isNull("trial_operations_limit")) null else u.optInt("trial_operations_limit"),
-                        graceDays = u.optInt("grace_days", 3),
+                        graceDays = u.optInt("grace_days", 5),
                         adminNote = u.optString("admin_note", ""),
                         appVersion = u.optString("app_version", ""),
                         lastSyncAtMs = parseIsoOrEpochMs(u.opt("last_sync_at")),
@@ -3677,7 +3656,7 @@ object SupabaseClient : SupabaseTransport {
         return when (val res = callRpc(session, "grant_referral_reward", params)) {
             is TransportCallResult.Success -> {
                 val body = res.data
-                val succeeded = body.optBoolean("success", true)
+                val succeeded = body.optBoolean("success", false)
                 val alreadyGranted = body.optBoolean("already_granted", false)
                 if (!succeeded || alreadyGranted) {
                     val serverMessage = body.optString("message", "").trim().ifBlank {
@@ -3713,7 +3692,19 @@ object SupabaseClient : SupabaseTransport {
             .put("p_sms_request_id", smsRequestId.trim())
             .put("p_reason", reason.trim().ifBlank { "إعادة محاولة إرسال رسالة المكافأة" })
         return when (val res = callRpc(session, "admin_retry_reward_sms", params)) {
-            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.Success -> {
+                if (res.data.optBoolean("success", false)) {
+                    TransportCallResult.Success(true)
+                } else {
+                    val message = res.data.optString("message", "").trim()
+                        .ifBlank { "تعذر إعادة محاولة إرسال رسالة المكافأة." }
+                    TransportCallResult.HttpError(
+                        code = if (res.data.optBoolean("invalid_phone", false)) 400 else 409,
+                        message = message,
+                        isRetryable = false
+                    )
+                }
+            }
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured

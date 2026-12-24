@@ -384,7 +384,8 @@ fun EnterpriseHubSection(
     onOpenEmployees: () -> Unit,
     onOpenCompanySettings: () -> Unit,
     onOpenAccounts: () -> Unit,
-    onOpenSystemSettings: () -> Unit
+    onOpenSystemSettings: () -> Unit,
+    appLanguage: String = "ar"
 ) {
     val colors = LocalAppColors.current
     Card(
@@ -417,7 +418,7 @@ fun EnterpriseHubSection(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = companySettings.companyName.ifBlank { "لوحة المؤسسة" },
+                        text = companySettings.companyName.ifBlank { localizedDashboardLabel(appLanguage, "لوحة المؤسسة", "Company dashboard", "Tableau de l’entreprise", "کمپنی ڈیش بورڈ") },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = colors.text
@@ -428,7 +429,7 @@ fun EnterpriseHubSection(
                     color = EarnedBlue.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = "$workersCount / $maxWorkers موظف",
+                        text = localizedDashboardLabel(appLanguage, "$workersCount / $maxWorkers موظف", "$workersCount / $maxWorkers employees", "$workersCount / $maxWorkers employés", "$workersCount / $maxWorkers ملازمین"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = EarnedBlue,
@@ -439,8 +440,8 @@ fun EnterpriseHubSection(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EnterpriseHubTile(
-                    title = "الموظفون",
-                    subtitle = "الترقيم والملفات",
+                    title = localizedDashboardLabel(appLanguage, "الموظفون", "Employees", "Employés", "ملازمین"),
+                    subtitle = localizedDashboardLabel(appLanguage, "الترقيم والملفات", "Numbering & profiles", "Numérotation et profils", "نمبرنگ اور پروفائلز"),
                     icon = Icons.Default.Groups,
                     accent = EmeraldGreen,
                     testTag = "enterprise_hub_employees",
@@ -448,8 +449,8 @@ fun EnterpriseHubSection(
                     onClick = onOpenEmployees
                 )
                 EnterpriseHubTile(
-                    title = "إعدادات الشركة",
-                    subtitle = "الدوام والتواصل",
+                    title = localizedDashboardLabel(appLanguage, "إعدادات الشركة", "Company settings", "Paramètres de l’entreprise", "کمپنی کی ترتیبات"),
+                    subtitle = localizedDashboardLabel(appLanguage, "الدوام والتواصل", "Work hours & contact", "Horaires et contact", "اوقات کار اور رابطہ"),
                     icon = Icons.Default.Domain,
                     accent = EarnedBlue,
                     testTag = "enterprise_hub_company",
@@ -459,8 +460,8 @@ fun EnterpriseHubSection(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EnterpriseHubTile(
-                    title = "الحسابات",
-                    subtitle = "كشوف وتقارير PDF",
+                    title = localizedDashboardLabel(appLanguage, "الحسابات", "Accounts", "Comptes", "اکاؤنٹس"),
+                    subtitle = localizedDashboardLabel(appLanguage, "كشوف وتقارير PDF", "Statements & PDF reports", "Relevés et rapports PDF", "اسٹیٹمنٹس اور PDF رپورٹس"),
                     icon = Icons.Default.Assessment,
                     accent = AmberOrange,
                     testTag = "enterprise_hub_accounts",
@@ -468,8 +469,8 @@ fun EnterpriseHubSection(
                     onClick = onOpenAccounts
                 )
                 EnterpriseHubTile(
-                    title = "إعدادات النظام",
-                    subtitle = "المظهر والمزامنة",
+                    title = localizedDashboardLabel(appLanguage, "إعدادات النظام", "System settings", "Paramètres système", "سسٹم کی ترتیبات"),
+                    subtitle = localizedDashboardLabel(appLanguage, "المظهر والمزامنة", "Appearance & sync", "Apparence et synchronisation", "ظاہری شکل اور ہم وقت سازی"),
                     icon = Icons.Default.Settings,
                     accent = Color(0xFF7C3AED),
                     testTag = "enterprise_hub_system",

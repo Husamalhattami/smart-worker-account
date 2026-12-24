@@ -38,6 +38,11 @@ interface SyncDao {
     @Query("SELECT COUNT(*) FROM sync_queue WHERE status != 'SYNCED'")
     suspend fun getPendingCountDirect(): Int
 
+    // Deferred-access rows are intentionally held until the server grants write access.
+    // Only PENDING / FAILED_RETRYABLE rows should cause WorkManager to retry.
+    @Query("SELECT COUNT(*) FROM sync_queue WHERE status IN ('PENDING', 'FAILED_RETRYABLE')")
+    suspend fun getRetryablePendingCountDirect(): Int
+
     @Query("SELECT COUNT(*) FROM sync_queue WHERE status = 'SYNCED'")
     suspend fun getSyncedCountDirect(): Int
 
