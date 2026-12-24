@@ -9537,11 +9537,26 @@ fun MainMenuDialog(
                             if (isAdmin) {
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                                 MenuOptionCard(
-                                    title = if (adminPendingPaymentsCount > 0) "إدارة النظام (🔔 $adminPendingPaymentsCount طلب جديد)" else "إدارة النظام",
+                                    title = menuText(
+                                        if (adminPendingPaymentsCount > 0) "إدارة النظام (🔔 $adminPendingPaymentsCount طلب جديد)" else "إدارة النظام",
+                                        if (adminPendingPaymentsCount > 0) "System administration (🔔 $adminPendingPaymentsCount new requests)" else "System administration",
+                                        if (adminPendingPaymentsCount > 0) "Administration (🔔 $adminPendingPaymentsCount nouvelles demandes)" else "Administration",
+                                        if (adminPendingPaymentsCount > 0) "سسٹم انتظامیہ (🔔 $adminPendingPaymentsCount نئی درخواستیں)" else "سسٹم انتظامیہ"
+                                    ),
                                     subtitle = if (adminPendingPaymentsCount > 0) {
-                                        "لديك $adminPendingPaymentsCount طلبات اشتراك بانتظار المراجعة • المستخدمون والباقات"
+                                        menuText(
+                                            "لديك $adminPendingPaymentsCount طلبات اشتراك بانتظار المراجعة • المستخدمون والباقات",
+                                            "$adminPendingPaymentsCount subscription requests await review • users and plans",
+                                            "$adminPendingPaymentsCount demandes d’abonnement à examiner • utilisateurs et offres",
+                                            "$adminPendingPaymentsCount سبسکرپشن درخواستیں زیرِ جائزہ • صارفین اور پیکجز"
+                                        )
                                     } else {
-                                        "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات"
+                                        menuText(
+                                            "لوحة الأدمن: المستخدمون، الباقات، التجربة، مراجعة الحوالات، وسجل الإجراءات",
+                                            "Admin dashboard: users, plans, trials, payment review, and audit log",
+                                            "Tableau admin : utilisateurs, offres, essais, paiements et journal d’audit",
+                                            "ایڈمن ڈیش بورڈ: صارفین، پیکجز، ٹرائل، ادائیگیوں کا جائزہ اور آڈٹ لاگ"
+                                        )
                                     },
                                     icon = Icons.Default.AdminPanelSettings,
                                     color = if (adminPendingPaymentsCount > 0) CrimsonRed else EmeraldGreen,
