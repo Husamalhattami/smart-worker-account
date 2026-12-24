@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextClearance
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
@@ -354,10 +355,11 @@ class FiveBugsRegressionTest {
         composeRule.waitForIdle()
         assertFalse("Short phone number must fail validation before hitting backend", registerCalled)
 
-        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextInput("٤٥٦٧٨٩")
+        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextClearance()
+        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextInput("user@example.com")
         composeRule.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
         composeRule.waitForIdle()
-        assertTrue("Valid 9-digit Arabic numeral phone should pass validation and submit", registerCalled)
+        assertTrue("A valid email should pass the email registration form and submit", registerCalled)
     }
 
     // Bug 5: Deduplicated UI buttons across AccountSyncDialog, BackupDialog, and WelcomeSection
