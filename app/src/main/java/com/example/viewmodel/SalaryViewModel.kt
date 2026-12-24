@@ -504,7 +504,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.leaveDao(),
             userDb.pieceTypeDao(),
             userDb.spendingHistoryDao(),
-            userDb
+            userDb,
+            userDb.dailyReportApprovalDao()
         )
     }
 
