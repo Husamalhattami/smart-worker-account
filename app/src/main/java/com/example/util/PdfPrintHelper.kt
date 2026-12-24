@@ -245,6 +245,8 @@ object PdfPrintHelper {
             when (transactionTypeFilter) {
                 "SPENDING" -> tx.type == "SPENDING"
                 "DRAW" -> tx.type == "DRAW"
+                "BONUS" -> tx.type == "BONUS"
+                "DEDUCTION" -> tx.type == "DEDUCTION"
                 "ABSENCE" -> tx.type == "ABSENCE"
                 "DEPOSIT" -> tx.type == "DEPOSIT"
                 "PIECE_WORK" -> tx.type == "PIECE_WORK"
@@ -257,6 +259,8 @@ object PdfPrintHelper {
         val typeFilterTitle = when (transactionTypeFilter) {
             "SPENDING" -> "كشف الصرفيات والمصروفات اليومية"
             "DRAW" -> "كشف السحبيات والسلف المالية"
+            "BONUS" -> "كشف المكافآت المالية"
+            "DEDUCTION" -> "كشف الخصومات المالية"
             "ABSENCE" -> "كشف سجل الغيابات وخصم الساعات"
             "DEPOSIT" -> "كشف الإيداعات والدفعات للحساب"
             "PIECE_WORK" -> "كشف إنتاج وأجور القطع"
@@ -301,6 +305,8 @@ object PdfPrintHelper {
             val priorSpendings = priorTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorSpendingsAmount else 0.0)
             val priorDraws = priorTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + (if (priorSettlement == null) settings.priorDrawsAmount else 0.0)
             val priorDeposits = priorTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+            val priorBonuses = priorTxs.filter { it.type == "BONUS" }.sumOf { it.amount }
+            val priorOtherDeductions = priorTxs.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
             val priorAbsenceTx = priorTxs.filter { it.type == "ABSENCE" }
             
             var priorEarnedSalary = 0.0
@@ -342,9 +348,9 @@ object PdfPrintHelper {
             val cappedPriorAbsence = if (isPieceMode) 0.0 else minOf(MoneyUtils.roundMoney2(priorAbsenceDeduction), MoneyUtils.roundMoney2(priorEarnedSalary))
             val computedOpening = MoneyUtils.roundMoney2(
                 if (settings.isSpendingDeductedFromSalary) {
-                    baseOpening + priorEarnedSalary + priorDeposits - priorSpendings - priorDraws - cappedPriorAbsence
+                    baseOpening + priorEarnedSalary + priorDeposits + priorBonuses - priorSpendings - priorDraws - priorOtherDeductions - cappedPriorAbsence
                 } else {
-                    baseOpening + priorEarnedSalary + priorDeposits - priorDraws - cappedPriorAbsence
+                    baseOpening + priorEarnedSalary + priorDeposits + priorBonuses - priorDraws - priorOtherDeductions - cappedPriorAbsence
                 }
             )
             Pair(computedOpening, startSdf.format(Date(startCal.timeInMillis)))
@@ -376,6 +382,8 @@ object PdfPrintHelper {
         var periodSpendings = 0.0
         var periodDraws = 0.0
         var periodDeposits = 0.0
+        var periodBonuses = 0.0
+        var periodOtherDeductions = 0.0
         var absenceHoursTotal = 0.0
         var absenceDeduction = 0.0
         var todayAbsenceDeduction = 0.0
@@ -418,6 +426,8 @@ object PdfPrintHelper {
                     "SPENDING" -> periodSpendings += tx.amount
                     "DRAW" -> periodDraws += tx.amount
                     "DEPOSIT" -> periodDeposits += tx.amount
+                    "BONUS" -> periodBonuses += tx.amount
+                    "DEDUCTION" -> periodOtherDeductions += tx.amount
                     "PIECE_WORK" -> {
                         if (isTodayDay) {
                             todayPendingEarnedInPeriod += tx.amount
@@ -455,6 +465,8 @@ object PdfPrintHelper {
         periodSpendings = MoneyUtils.roundMoney2(periodSpendings)
         periodDraws = MoneyUtils.roundMoney2(periodDraws)
         periodDeposits = MoneyUtils.roundMoney2(periodDeposits)
+        periodBonuses = MoneyUtils.roundMoney2(periodBonuses)
+        periodOtherDeductions = MoneyUtils.roundMoney2(periodOtherDeductions)
         absenceDeduction = if (isPieceMode) 0.0 else minOf(MoneyUtils.roundMoney2(absenceDeduction), totalEarnedSalaryInPeriod)
 
         val totalPiecesDisplay = fmtQty(totalPiecesInPeriod)
@@ -463,13 +475,13 @@ object PdfPrintHelper {
         val hasOpeningOrSettlementTxPeriod = periodTransactions.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
         val openingCreditToAdd = if (reportOpeningBalance > 0.0 && !hasOpeningOrSettlementTxPeriod) reportOpeningBalance else 0.0
         val openingDebtToAdd = if (reportOpeningBalance < -0.001 && !hasOpeningOrSettlementTxPeriod) kotlin.math.abs(reportOpeningBalance) else 0.0
-        val totalPeriodEntitlements = MoneyUtils.roundMoney2(totalEarnedSalaryInPeriod + periodDeposits + openingCreditToAdd)
-        val totalPeriodDrawsWithOpening = MoneyUtils.roundMoney2(periodDraws + openingDebtToAdd)
+        val totalPeriodEntitlements = MoneyUtils.roundMoney2(totalEarnedSalaryInPeriod + periodDeposits + periodBonuses + openingCreditToAdd)
+        val totalPeriodDrawsWithOpening = MoneyUtils.roundMoney2(periodDraws + periodOtherDeductions + openingDebtToAdd)
         val finalNetBalance = MoneyUtils.roundMoney2(
             if (settings.isSpendingDeductedFromSalary) {
-                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodSpendings - periodDraws - absenceDeduction
+                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits + periodBonuses - periodSpendings - periodDraws - periodOtherDeductions - absenceDeduction
             } else {
-                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits - periodDraws - absenceDeduction
+                reportOpeningBalance + totalEarnedSalaryInPeriod + periodDeposits + periodBonuses - periodDraws - periodOtherDeductions - absenceDeduction
             }
         )
         val isSummaryOnly = balanceDisplayMode == "SUMMARY_ONLY"
@@ -1050,6 +1062,8 @@ object PdfPrintHelper {
                         val matchesFilter = transactionTypeFilter == "ALL" || when (transactionTypeFilter) {
                             "SPENDING" -> tx.type == "SPENDING"
                             "DRAW" -> tx.type == "DRAW"
+                            "BONUS" -> tx.type == "BONUS"
+                            "DEDUCTION" -> tx.type == "DEDUCTION"
                             "ABSENCE" -> tx.type == "ABSENCE"
                             "DEPOSIT" -> tx.type == "DEPOSIT"
                             "PIECE_WORK" -> tx.type == "PIECE_WORK"
@@ -1068,6 +1082,14 @@ object PdfPrintHelper {
                             "DEPOSIT" -> {
                                 if (matchesFilter) sMonthEarned += tx.amount
                                 runningBalance += tx.amount
+                            }
+                            "BONUS" -> {
+                                if (matchesFilter) sMonthEarned += tx.amount
+                                runningBalance += tx.amount
+                            }
+                            "DEDUCTION" -> {
+                                if (matchesFilter) sMonthSpendings += tx.amount
+                                runningBalance -= tx.amount
                             }
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
@@ -1314,6 +1336,18 @@ object PdfPrintHelper {
                                     runningBalance = tx.amount
                                     dailyWageCredited = true
                                 }
+                                "BONUS" -> {
+                                    noteLabel = if (noteText.isNotBlank()) noteText else "مكافأة مالية"
+                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                                    monthEarned += tx.amount
+                                    runningBalance += tx.amount
+                                }
+                                "DEDUCTION" -> {
+                                    noteLabel = if (noteText.isNotBlank()) noteText else "خصم مالي"
+                                    spendingCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(tx.amount)} $currencyHtml</span>"
+                                    monthSpendings += tx.amount
+                                    runningBalance -= tx.amount
+                                }
                                 "DEPOSIT" -> {
                                     noteLabel = if (inLeave) {
                                         "🏖️ أثناء الإجازة: " + (if (noteText.isNotBlank()) noteText else "إيداع / دفعة للحساب")
@@ -1534,7 +1568,8 @@ object PdfPrintHelper {
                         when (tx.type) {
                             "SPENDING" -> if (settings.isSpendingDeductedFromSalary) runningBalance -= tx.amount
                             "DRAW" -> runningBalance -= tx.amount
-                            "DEPOSIT" -> runningBalance += tx.amount
+                            "DEPOSIT", "BONUS" -> runningBalance += tx.amount
+                            "DEDUCTION" -> runningBalance -= tx.amount
                             "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += tx.amount
                             "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
@@ -1549,6 +1584,8 @@ object PdfPrintHelper {
                         val isMatch = when (transactionTypeFilter) {
                             "SPENDING" -> tx.type == "SPENDING"
                             "DRAW" -> tx.type == "DRAW"
+                            "BONUS" -> tx.type == "BONUS"
+                            "DEDUCTION" -> tx.type == "DEDUCTION"
                             "ABSENCE" -> tx.type == "ABSENCE"
                             "DEPOSIT" -> tx.type == "DEPOSIT"
                             "PIECE_WORK" -> tx.type == "PIECE_WORK"
@@ -1585,6 +1622,14 @@ object PdfPrintHelper {
                             "DEPOSIT" -> {
                                 noteLabel = if (noteText.isNotBlank()) noteText else "إيداع / دفعة للحساب"
                                 earnedCell = "<span style='color: #0284c7; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            "BONUS" -> {
+                                noteLabel = if (noteText.isNotBlank()) noteText else "مكافأة مالية"
+                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                            }
+                            "DEDUCTION" -> {
+                                noteLabel = if (noteText.isNotBlank()) noteText else "خصم مالي"
+                                spendingCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(tx.amount)} $currencyHtml</span>"
                             }
                             "PIECE_WORK" -> {
                                 val qtyDisplay = fmtQty(tx.pieceQuantity)
