@@ -74,24 +74,26 @@ class ComprehensiveAuditAndRedesignTest {
     @Test
     fun retryEligibilityStrictlyBlocksProcessingSendingUnauthorizedWrongSourceAndExhausted() {
         val src = InviteReferralHelper.SOURCE_APP_SMART_WORKER
-        // Allowed ONLY when FAILED + authorized + approved source + under max_retries
-        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 0, 3))
-        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 2, 3))
+        val validPhone = "+967770315173"
+        // Allowed ONLY when FAILED + authorized + approved source + valid Yemeni phone + under max_retries
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 0, 3))
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 2, 3))
 
         // Strictly blocked in all other states
-        assertFalse(InviteReferralHelper.canRetrySms("PROCESSING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("SENDING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("SENT", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("PENDING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("RETRY", true, src, 1, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("REJECTED", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("CANCELLED", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("PROCESSING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENDING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENT", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("PENDING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("RETRY", true, src, validPhone, 1, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("REJECTED", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("CANCELLED", true, src, validPhone, 0, 3))
 
-        // Strictly blocked if unauthorized, wrong source_app, or max retries reached
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", false, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "OTHER_APP", 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "", 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, 3, 3))
+        // Strictly blocked if unauthorized, wrong source_app, invalid phone, or max retries reached
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", false, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "OTHER_APP", validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "", validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, "user@example.com", 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 3, 3))
     }
 
     @Test
