@@ -8111,7 +8111,16 @@ fun WorkerAccountsDialog(
                                     val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                                     val opBal = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
-                                    val parsedEmpNum = employeeNumberInput.trim().toIntOrNull()
+                                    val rawEmployeeNumber = employeeNumberInput.trim()
+                                    val parsedEmpNum = rawEmployeeNumber.toIntOrNull()
+                                    if (rawEmployeeNumber.isNotBlank() && parsedEmpNum == null) {
+                                        Toast.makeText(context, "رقم الموظف غير صالح أو أكبر من الحد المسموح", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (parsedEmpNum != null && parsedEmpNum < com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                                        Toast.makeText(context, "يجب أن يبدأ رقم الموظف من 101", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
                                     if (onRegisterWithDetails != null) {
                                         onRegisterWithDetails(
                                             nameInput.trim(),
