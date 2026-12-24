@@ -4038,6 +4038,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⏸️ تم إيقاف احتساب العمل والتراكم اليومي مؤقتاً (وضع الإجازة)")
                 speakOutText("تم إيقاف احتساب العمل مؤقتاً")
             } else {
+                if (hasApprovedReportInRange(1L, null)) {
+                    _userNotice.tryEmit("🔒 لا يمكن استئناف العمل بتغيير تاريخ بداية الفترة بعد اعتماد تقارير يومية. أغلق الفترة المالية أولاً.")
+                    return@launch
+                }
                 val pauseStart = currentSettings.stopWorkDate
                 val newStartWorkDate = if (pauseStart != null && now > pauseStart) {
                     val pausedDuration = now - pauseStart
@@ -4267,14 +4271,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val changesApprovedHistory = approvedReportsExist && (
                 resolvedWorkMode != current.workMode ||
                     startDate != current.startWorkDate ||
+                    (salary.isFinite() && current.monthlySalary.isFinite() &&
+                        kotlin.math.abs(roundedSalaryInput - MoneyUtils.roundMoney2(current.monthlySalary)) > 0.01) ||
+                    (standardSpending.isFinite() && current.standardSpendingAmount.isFinite() &&
+                        kotlin.math.abs(roundedStandardSpending - MoneyUtils.roundMoney2(current.standardSpendingAmount)) > 0.01) ||
                     (openingBalance.isFinite() && current.openingBalance.isFinite() &&
                         kotlin.math.abs(MoneyUtils.roundMoney2(openingBalance) - MoneyUtils.roundMoney2(current.openingBalance)) > 0.01) ||
                     priorAbsences != current.priorAbsenceCount ||
                     kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
-                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01
+                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01 ||
+                    isSpendingDeductedFromSalary != current.isSpendingDeductedFromSalary
                 )
             if (changesApprovedHistory) {
-                _userNotice.tryEmit("🔒 توجد تقارير يومية معتمدة. لا يمكن تغيير نمط العمل أو تاريخ البداية أو الأرصدة السابقة بما يؤثر على سجلها.")
+                _userNotice.tryEmit("🔒 توجد تقارير يومية معتمدة. لا يمكن تغيير الراتب أو الصرفية أو نمط العمل أو تاريخ البداية أو إعدادات الأرصدة التي تؤثر في الحساب التاريخي.")
                 return@launch
             }
             val financialInputsValid =
