@@ -86,9 +86,9 @@ object SyncManager {
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
-    const val DEFAULT_TRIAL_DAYS = 15L
-    const val DEFAULT_TRIAL_OPS_LIMIT = 150
-    const val DEFAULT_GRACE_DAYS = 3
+    const val DEFAULT_TRIAL_DAYS = 5L
+    const val DEFAULT_TRIAL_OPS_LIMIT = 20
+    const val DEFAULT_GRACE_DAYS = 5
     const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
     const val TRIAL_EXPIRED_MESSAGE =
         "انتهت الفترة التجريبية المجانية.\nللاستمرار في استخدام جميع وظائف التطبيق، يرجى الاشتراك وتفعيل حسابك."
@@ -1612,6 +1612,7 @@ object SyncManager {
             firstInstall = dao.getFirstInstallEvent()
         )
         var syncWarning: String? = null
+        var referralProfileResolved = bootRes is TransportCallResult.Success
         var finalAcc = when (bootRes) {
             is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, finalSession)
             is TransportCallResult.HttpError -> {
@@ -1626,6 +1627,7 @@ object SyncManager {
                     actionLabel = "تم التحقق وإنشاء الحساب"
                 )) {
                     is ProfileBootstrapRecoveryResult.Recovered -> {
+                        referralProfileResolved = true
                         syncWarning = rec.warning
                         applyServerStatus(context, dao, updatedLocal, rec.status, finalSession)
                     }
@@ -1639,6 +1641,7 @@ object SyncManager {
             TransportCallResult.NotConfigured -> updatedLocal
         }
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, finalSession)
+        if (referralProfileResolved) setPendingReferralCode(context, null)
 
         val recovery = performUnifiedCloudRestore(context, finalSession, allowEmptyFoundSuccess = true)
         val recoveredSummary = (recovery as? CloudRecoveryOutcome.Success)?.summary
@@ -1732,6 +1735,7 @@ object SyncManager {
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, outboundAccount, meta, dao.getFirstInstallEvent())
                 var syncWarning: String? = null
+                var referralProfileResolved = bootRes is TransportCallResult.Success
                 var finalAcc = when (bootRes) {
                     is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                     is TransportCallResult.HttpError -> {
@@ -1747,6 +1751,7 @@ object SyncManager {
                             actionLabel = "تم إنشاء الحساب"
                         )) {
                             is ProfileBootstrapRecoveryResult.Recovered -> {
+                                referralProfileResolved = true
                                 syncWarning = rec.warning
                                 applyServerStatus(context, dao, updatedLocal, rec.status, authRes.data)
                             }
@@ -1764,6 +1769,7 @@ object SyncManager {
                 }
 
                 finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, authRes.data)
+                if (referralProfileResolved) setPendingReferralCode(context, null)
                 syncNow(context)
                 AuthActionResult.Success(finalAcc, cloudSyncWarning = syncWarning)
             }
@@ -2368,6 +2374,7 @@ object SyncManager {
         }
 
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+        setPendingReferralCode(context, null)
         Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
         return when (val recovery = performUnifiedCloudRestore(context, session, allowEmptyFoundSuccess = true)) {
@@ -2800,6 +2807,7 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        setPendingReferralCode(context, null)
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
@@ -4691,6 +4699,7 @@ object SyncManager {
                     operationsUsed = d.operationsUsed,
                     operationsLimit = d.operationsLimit,
                     maxWorkers = d.maxWorkers,
+                    trialMode = d.trialMode,
                     rejectedReason = d.reason.takeIf { it.isNotBlank() }
                 )
                 Result.success(updated)
@@ -4781,7 +4790,7 @@ object SyncManager {
     }
 
     fun evaluateEffectiveLocalAccess(context: Context, account: LocalAccountEntity?): String {
-        if (account == null) return AccountStatus.TRIAL
+        if (account == null) return AccountStatus.EXPIRED
         if (LicenseSecurityManager.isLicenseTampered(context, account)) {
             return AccountStatus.EXPIRED
         }
@@ -4789,7 +4798,7 @@ object SyncManager {
     }
 
     fun evaluateEffectiveLocalAccess(account: LocalAccountEntity?): String {
-        if (account == null) return AccountStatus.TRIAL
+        if (account == null) return AccountStatus.EXPIRED
         return evaluateEffectiveLocalAccessWithClock(account, wallClockProvider())
     }
 
@@ -4823,7 +4832,7 @@ object SyncManager {
     }
 
     fun canPerformWriteOperation(context: Context, account: LocalAccountEntity?): Boolean {
-        if (account == null) return true
+        if (account == null) return false
         val effective = evaluateEffectiveLocalAccess(context, account)
         return effective == AccountStatus.TRIAL || effective == AccountStatus.ACTIVE || effective == AccountStatus.GRACE_PERIOD
     }
@@ -4842,7 +4851,7 @@ object SyncManager {
         account: LocalAccountEntity?,
         existingWorkersCount: Int
     ): Boolean {
-        if (account != null && !canPerformWriteOperation(context, account)) {
+        if (account == null || !canPerformWriteOperation(context, account)) {
             return false
         }
         return existingWorkersCount < getMaxAllowedWorkers(account)
@@ -4877,7 +4886,7 @@ object SyncManager {
     }
 
     fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
-        if (account == null) return DEFAULT_TRIAL_DAYS
+        if (account == null) return 0L
         val now = currentVerifiedUtcMs(context, account)
         return remainingDaysFrom(account, now)
     }

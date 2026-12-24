@@ -74,24 +74,26 @@ class ComprehensiveAuditAndRedesignTest {
     @Test
     fun retryEligibilityStrictlyBlocksProcessingSendingUnauthorizedWrongSourceAndExhausted() {
         val src = InviteReferralHelper.SOURCE_APP_SMART_WORKER
-        // Allowed ONLY when FAILED + authorized + approved source + under max_retries
-        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 0, 3))
-        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, 2, 3))
+        val validPhone = "+967770315173"
+        // Allowed ONLY when FAILED + authorized + approved source + valid Yemeni phone + under max_retries
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 0, 3))
+        assertTrue(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 2, 3))
 
         // Strictly blocked in all other states
-        assertFalse(InviteReferralHelper.canRetrySms("PROCESSING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("SENDING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("SENT", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("PENDING", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("RETRY", true, src, 1, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("REJECTED", true, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("CANCELLED", true, src, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("PROCESSING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENDING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("SENT", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("PENDING", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("RETRY", true, src, validPhone, 1, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("REJECTED", true, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("CANCELLED", true, src, validPhone, 0, 3))
 
-        // Strictly blocked if unauthorized, wrong source_app, or max retries reached
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", false, src, 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "OTHER_APP", 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "", 0, 3))
-        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, 3, 3))
+        // Strictly blocked if unauthorized, wrong source_app, invalid phone, or max retries reached
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", false, src, validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "OTHER_APP", validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, "", validPhone, 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, "user@example.com", 0, 3))
+        assertFalse(InviteReferralHelper.canRetrySms("FAILED", true, src, validPhone, 3, 3))
     }
 
     @Test
@@ -631,12 +633,10 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val candidates = listOf(
-            File(".github/workflows/build-debug-apk.yml"),
-            File("../.github/workflows/build-debug-apk.yml")
-        )
-        val workflowFile = candidates.firstOrNull { it.exists() }
-            ?: error("Missing .github/workflows/build-debug-apk.yml")
+        val repoRoot = generateSequence(File(System.getProperty("user.dir")).canonicalFile) { it.parentFile }
+            .firstOrNull { File(it, ".github/workflows/build-debug-apk.yml").isFile }
+            ?: error("Missing repository root containing .github/workflows/build-debug-apk.yml")
+        val workflowFile = File(repoRoot, ".github/workflows/build-debug-apk.yml")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
@@ -649,7 +649,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(yml.contains("if: steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue(yml.contains("if: success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'"))
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))

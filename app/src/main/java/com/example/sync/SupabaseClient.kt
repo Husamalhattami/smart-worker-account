@@ -76,9 +76,9 @@ data class ServerAccountStatus(
     val trialStartedAt: Long = 0L,
     val trialEndsAt: Long = 0L,
     val accessUntil: Long = 0L,
-    val graceDays: Int = 3,
+    val graceDays: Int = 5,
     val graceUntil: Long? = null,
-    val trialOperationsLimit: Int = 150,
+    val trialOperationsLimit: Int = 20,
     val trialOperationsUsed: Int = 0,
     val adminNote: String = "",
     val supportContact: String = "",
@@ -102,10 +102,10 @@ data class ServerAccountStatus(
 
 data class AdminTrialConfigDto(
     val trialMode: String = "BOTH_FIRST_EXPIRES",
-    val defaultTrialDays: Int = 15,
-    val defaultOperationsLimit: Int = 150,
-    val startTrigger: String = "REGISTRATION",
-    val defaultGraceDays: Int = 3,
+    val defaultTrialDays: Int = 5,
+    val defaultOperationsLimit: Int = 20,
+    val startTrigger: String = "FIRST_USAGE",
+    val defaultGraceDays: Int = 5,
     val supportContact: String = "",
     val adminWhatsappNumber: String = "967778383570",
     val transferInstructions: String = ""
@@ -131,7 +131,7 @@ data class AdminUserDto(
     val accessUntilMs: Long? = null,
     val trialOperationsUsed: Int = 0,
     val trialOperationsLimit: Int? = null,
-    val graceDays: Int = 3,
+    val graceDays: Int = 5,
     val adminNote: String = "",
     val appVersion: String = "",
     val lastSyncAtMs: Long? = null,
@@ -411,6 +411,7 @@ data class GuestTrialServerDecision(
     val operationsUsed: Int,
     val operationsLimit: Int,
     val maxWorkers: Int,
+    val trialMode: String = "BOTH_FIRST_EXPIRES",
     val reason: String = ""
 )
 
@@ -2063,7 +2064,9 @@ object SupabaseClient : SupabaseTransport {
             startedAtMs = startedMs,
             endsAtMs = endsMs,
             operationsUsed = obj.optInt("operations_used", 0).coerceAtLeast(0),
-            operationsLimit = obj.optInt("operations_limit", 150).coerceAtLeast(1),
+            operationsLimit = obj.optInt("operations_limit", 20).coerceAtLeast(0),
+            trialMode = obj.optString("trial_mode", "BOTH_FIRST_EXPIRES").uppercase()
+                .takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") } ?: "BOTH_FIRST_EXPIRES",
             maxWorkers = obj.optInt("max_workers", if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) 3 else 1).coerceAtLeast(1),
             reason = obj.optString("reason", "").trim()
         )
@@ -2219,9 +2222,9 @@ object SupabaseClient : SupabaseTransport {
             trialStartedAt = obj.optLong("trial_started_at", 0L),
             trialEndsAt = obj.optLong("trial_ends_at", obj.optLong("access_until", 0L)),
             accessUntil = obj.optLong("access_until", 0L),
-            graceDays = obj.optInt("grace_days", 3),
+            graceDays = obj.optInt("grace_days", 5),
             graceUntil = if (obj.isNull("grace_until")) null else obj.optLong("grace_until"),
-            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 150),
+            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 20),
             trialOperationsUsed = obj.optInt("trial_operations_used", 0),
             adminNote = obj.optString("admin_note", ""),
             supportContact = obj.optString("support_contact", ""),
@@ -2776,8 +2779,8 @@ object SupabaseClient : SupabaseTransport {
         val accessUntil = parseIsoOrEpochMs(row.opt("access_until")) ?: 0L
         val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
         val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
-        val graceDays = row.optInt("grace_days", 3)
-        val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
+        val graceDays = row.optInt("grace_days", 5)
+        val opsLimit = if (row.isNull("trial_operations_limit")) 0 else row.optInt("trial_operations_limit", 20)
         val opsUsed = row.optInt("trial_operations_used", 0)
         val now = System.currentTimeMillis()
         val canWrite = when (rawStatus) {
@@ -2902,9 +2905,48 @@ object SupabaseClient : SupabaseTransport {
         }
 
         // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
+        // Read the current server policy first: never invent a trial duration/limit on the client.
         return try {
             val nowMs = System.currentTimeMillis()
-            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
+            val configRequest = Request.Builder()
+                .url("${baseUrl()}/rest/v1/trial_config?select=default_trial_days,default_operations_limit,default_grace_days,trial_mode,start_trigger&limit=1")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .get()
+                .build()
+            val configResponse = httpClient.newCall(configRequest).execute()
+            val configText = configResponse.use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return TransportCallResult.HttpError(
+                        response.code,
+                        "TRIAL_CONFIG_READ_FAILED: ${sanitizeAuthBodyForLog(body)}",
+                        response.code >= 500 || response.code == 429
+                    )
+                }
+                body
+            }
+            val trialConfig = JSONArray(configText).optJSONObject(0)
+                ?: return TransportCallResult.HttpError(503, "TRIAL_CONFIG_UNAVAILABLE: تعذر قراءة سياسة التجربة من الخادم.", true)
+            val trialDays = trialConfig.optInt("default_trial_days", 5).coerceIn(1, 3650)
+            val operationsLimit = trialConfig.optInt("default_operations_limit", 20).coerceIn(1, 1_000_000)
+            val graceDays = trialConfig.optInt("default_grace_days", 5).coerceIn(0, 365)
+            val trialMode = trialConfig.optString("trial_mode", "BOTH_FIRST_EXPIRES")
+                .uppercase().takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") }
+                ?: "BOTH_FIRST_EXPIRES"
+            val startTrigger = trialConfig.optString("start_trigger", "FIRST_USAGE")
+                .uppercase().takeIf { it in setOf("REGISTRATION", "FIRST_USAGE") }
+                ?: "FIRST_USAGE"
+            val trialStartedAtMs = if (startTrigger == "FIRST_USAGE") {
+                account.createdAt.takeIf { it > 0L } ?: nowMs
+            } else {
+                nowMs
+            }
+            val trialEndMs = trialStartedAtMs + trialDays.toLong() * 24L * 60L * 60L * 1000L
+            val graceUntilMs = if (graceDays > 0) {
+                trialEndMs + graceDays.toLong() * 24L * 60L * 60L * 1000L
+            } else null
+            val operationLimitValue: Any = if (trialMode == "DAYS") JSONObject.NULL else operationsLimit
             val insertBody = JSONObject()
                 .put("auth_user_id", session.userId)
                 .put("local_user_id", java.util.UUID.randomUUID().toString())
@@ -2912,10 +2954,16 @@ object SupabaseClient : SupabaseTransport {
                 .put("phone", cleanPhone)
                 .put("email", cleanEmail)
                 .put("account_status", AccountStatus.TRIAL)
+                .put("account_tier", account.accountTier)
                 .put("is_admin", false)
-                .put("trial_started_at", isoUtc(nowMs))
+                .put("trial_started_at", isoUtc(trialStartedAtMs))
                 .put("trial_ends_at", isoUtc(trialEndMs))
                 .put("access_until", isoUtc(trialEndMs))
+                .put("trial_operations_limit", operationLimitValue)
+                .put("trial_operations_used", 0)
+                .put("grace_days", graceDays)
+                .put("grace_until", graceUntilMs?.let { isoUtc(it) } ?: JSONObject.NULL)
+                .put("first_active_at", isoUtc(trialStartedAtMs))
                 .put("app_version", account.appVersion.ifBlank { "1.3.3" })
                 .toString()
                 .toRequestBody(jsonMediaType)
@@ -3044,10 +3092,10 @@ object SupabaseClient : SupabaseTransport {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
-            defaultTrialDays = tcObj.optInt("default_trial_days", 15),
-            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
-            startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
-            defaultGraceDays = tcObj.optInt("default_grace_days", 3),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 5),
+            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 20),
+            startTrigger = tcObj.optString("start_trigger", "FIRST_USAGE"),
+            defaultGraceDays = tcObj.optInt("default_grace_days", 5),
             supportContact = tcObj.optString("support_contact", ""),
             adminWhatsappNumber = tcObj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
             transferInstructions = tcObj.optString("transfer_instructions", "")
@@ -3122,7 +3170,7 @@ object SupabaseClient : SupabaseTransport {
                         accessUntilMs = parseIsoOrEpochMs(u.opt("access_until")),
                         trialOperationsUsed = u.optInt("trial_operations_used", 0),
                         trialOperationsLimit = if (u.isNull("trial_operations_limit")) null else u.optInt("trial_operations_limit"),
-                        graceDays = u.optInt("grace_days", 3),
+                        graceDays = u.optInt("grace_days", 5),
                         adminNote = u.optString("admin_note", ""),
                         appVersion = u.optString("app_version", ""),
                         lastSyncAtMs = parseIsoOrEpochMs(u.opt("last_sync_at")),
@@ -3677,7 +3725,7 @@ object SupabaseClient : SupabaseTransport {
         return when (val res = callRpc(session, "grant_referral_reward", params)) {
             is TransportCallResult.Success -> {
                 val body = res.data
-                val succeeded = body.optBoolean("success", true)
+                val succeeded = body.optBoolean("success", false)
                 val alreadyGranted = body.optBoolean("already_granted", false)
                 if (!succeeded || alreadyGranted) {
                     val serverMessage = body.optString("message", "").trim().ifBlank {
@@ -3713,7 +3761,19 @@ object SupabaseClient : SupabaseTransport {
             .put("p_sms_request_id", smsRequestId.trim())
             .put("p_reason", reason.trim().ifBlank { "إعادة محاولة إرسال رسالة المكافأة" })
         return when (val res = callRpc(session, "admin_retry_reward_sms", params)) {
-            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.Success -> {
+                if (res.data.optBoolean("success", false)) {
+                    TransportCallResult.Success(true)
+                } else {
+                    val message = res.data.optString("message", "").trim()
+                        .ifBlank { "تعذر إعادة محاولة إرسال رسالة المكافأة." }
+                    TransportCallResult.HttpError(
+                        code = if (res.data.optBoolean("invalid_phone", false)) 400 else 409,
+                        message = message,
+                        isRetryable = false
+                    )
+                }
+            }
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured

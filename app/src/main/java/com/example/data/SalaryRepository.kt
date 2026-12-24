@@ -76,8 +76,10 @@ class SalaryRepository(
             }
             return
         }
-        val ctx = appContextRef.get() ?: return
-        val acc = SyncDatabase.getInstance(ctx).syncDao().getAccountDirect() ?: return
+        val ctx = appContextRef.get()
+            ?: throw WriteAccessBlockedException("تعذر التحقق من حالة الاشتراك. يرجى إعادة فتح التطبيق والمحاولة مجدداً.")
+        val acc = SyncDatabase.getInstance(ctx).syncDao().getAccountDirect()
+            ?: throw WriteAccessBlockedException("تعذر العثور على حساب الاشتراك المحلي. يرجى مزامنة الحساب قبل إجراء التعديلات.")
         if (!SyncManager.canPerformWriteOperation(ctx, acc)) {
             throw WriteAccessBlockedException(SyncManager.TRIAL_EXPIRED_MESSAGE)
         }

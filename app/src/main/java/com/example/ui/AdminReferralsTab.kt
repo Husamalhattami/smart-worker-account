@@ -449,6 +449,12 @@ internal fun AdminReferralsTab(
                                 status = ref.smsStatus,
                                 isAuthorized = ref.smsIsAuthorized,
                                 sourceApp = ref.smsSourceApp,
+                                phone = InviteReferralHelper.resolveSmsRetryPhone(
+                                    storedPhone = ref.smsRecipientPhone,
+                                    rewardTarget = ref.rewardTarget,
+                                    referrerPhone = ref.referrerPhone,
+                                    invitedPhone = ref.invitedPhone
+                                ),
                                 retryCount = ref.smsAttempts,
                                 maxRetries = ref.smsMaxRetries
                             )
@@ -469,9 +475,15 @@ internal fun AdminReferralsTab(
                                         color = colors.textMuted
                                     )
                                 }
-                                if (ref.smsRecipientPhone.isNotBlank()) {
+                                val currentSmsPhone = InviteReferralHelper.resolveSmsRetryPhone(
+                                    storedPhone = ref.smsRecipientPhone,
+                                    rewardTarget = ref.rewardTarget,
+                                    referrerPhone = ref.referrerPhone,
+                                    invitedPhone = ref.invitedPhone
+                                )
+                                if (currentSmsPhone.isNotBlank()) {
                                     Text(
-                                        text = "هاتف الإشعار: ${ref.smsRecipientPhone}",
+                                        text = "هاتف الإشعار: $currentSmsPhone",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textMuted
                                     )

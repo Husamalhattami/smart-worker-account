@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.example.sync.SyncManager
 import com.example.util.InMemoryMessageDeduplicationStore
 import com.example.util.InviteReferralHelper
 import com.example.util.MessageChannel
@@ -221,6 +223,91 @@ class MessageTemplateAndReferralTest {
         assertEquals(MessageDeliveryStatus.FAILED, logEntry.status)
         assertFalse(logEntry.failureReason.contains("987654"))
         assertFalse(logEntry.failureReason.contains("secretToken123"))
+    }
+
+    @Test
+    fun rewardSmsRetryRequiresAuthorizedSourceValidYemeniPhoneAndRemainingAttempts() {
+        assertTrue(InviteReferralHelper.isValidYemeniSmsPhone("+967770315173"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("٧٧٠٣١٥١٧٣")) // DB RPC requires canonical ASCII digits
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("husam@example.com"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("77031517"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("00967770315173"))
+
+        fun canRetry(status: String = "FAILED", authorized: Boolean = true, source: String = "SMART_WORKER_ACCOUNT",
+                     phone: String = "+967770315173", attempts: Int = 0, max: Int = 3) =
+            InviteReferralHelper.canRetrySms(status, authorized, source, phone, attempts, max)
+
+        assertTrue(canRetry())
+        assertFalse(canRetry(phone = "husam@example.com"))
+        assertFalse(canRetry(phone = ""))
+        assertFalse(canRetry(authorized = false))
+        assertFalse(canRetry(source = "OTHER_APP"))
+        assertFalse(canRetry(status = "RETRY"))
+        assertFalse(canRetry(attempts = 3, max = 3))
+        assertTrue(canRetry(max = 0))
+    }
+
+    @Test
+    fun rewardSmsRetryUsesCurrentBeneficiaryPhoneWhenStoredRequestPhoneIsStale() {
+        assertEquals(
+            "+967770000001",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "user@example.com",
+                rewardTarget = "INVITED",
+                referrerPhone = "+967770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+        assertEquals(
+            "770000002",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "not-a-phone",
+                rewardTarget = "REFERRER",
+                referrerPhone = "770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+        assertEquals(
+            "",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "user@example.com",
+                rewardTarget = "INVITED",
+                referrerPhone = "",
+                invitedPhone = "not-a-phone"
+            )
+        )
+        assertEquals(
+            "770000003",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "770000003",
+                rewardTarget = "INVITED",
+                referrerPhone = "+967770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+    }
+
+    @Test
+    fun rewardSmsQueueStatusDoesNotTreatSkippedRequestsAsQueued() {
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("PENDING"))
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("FAILED"))
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("SENT"))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued(""))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued("SKIPPED_INVALID_PHONE"))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued("SKIPPED_NO_PHONE"))
+    }
+
+    @Test
+    fun pendingReferralCodeCanBeClearedAfterProfileBootstrapOrSignOut() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().remove("pending_referred_by_code").commit()
+
+        SyncManager.setPendingReferralCode(context, "sw-abcdef")
+        assertEquals("SW-ABCDEF", SyncManager.getPendingReferralCode(context))
+
+        SyncManager.setPendingReferralCode(context, null)
+        assertEquals(null, SyncManager.getPendingReferralCode(context))
     }
 
     @Test

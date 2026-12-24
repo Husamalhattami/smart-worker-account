@@ -813,7 +813,7 @@ fun SubscriptionPaywallDialog(
         AccountStatus.TRIAL -> Triple(
             EarnedBlue,
             "الفترة التجريبية المجانية نشطة",
-            "متبقي $remainingDays يوم • العمليات: ${account?.trialOperationsUsed ?: 0}/${account?.trialOperationsLimit ?: 150}"
+            "متبقي $remainingDays يوم • العمليات: ${account?.trialOperationsUsed ?: 0}/${account?.trialOperationsLimit ?: 20}"
         )
         AccountStatus.GRACE_PERIOD -> Triple(
             AmberOrange,
