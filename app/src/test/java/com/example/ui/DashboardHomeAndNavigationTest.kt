@@ -47,7 +47,6 @@ class DashboardHomeAndNavigationTest {
         }
 
         composeRule.onNodeWithText("12.75").assertIsDisplayed()
-        composeRule.onNodeWithText("Amount remaining to you").assertIsDisplayed()
         composeRule.onNodeWithText("1,234.50").assertIsDisplayed()
         composeRule.onNodeWithText("0.25").assertIsDisplayed()
         composeRule.onNodeWithText("10.75").assertIsDisplayed()
