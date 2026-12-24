@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.example.data.SalarySettings
 import com.example.data.Transaction
 import com.example.sync.AccountStatus
 import com.example.sync.AccountTier
@@ -56,6 +57,26 @@ class Phase345ReviewFixesTest {
     @After
     fun tearDown() {
         SyncManager.resetTestHooks()
+    }
+
+    @Test
+    fun workerArchiveState_isIncludedOnlyWhenExplicitlyChangedInSyncPayload() = runBlocking {
+        val syncDb = SyncDatabase.getInstance(context)
+        syncDb.syncDao().clearAllSyncQueue()
+        val settings = SalarySettings(employeeName = "عامل اختبار")
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = true)
+        val archivePayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertTrue(archivePayload.getBoolean("is_archived"))
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = null)
+        val ordinaryEditPayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertFalse("Ordinary worker edits must not implicitly unarchive the employee", ordinaryEditPayload.has("is_archived"))
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = false)
+        val restorePayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertTrue(restorePayload.has("is_archived"))
+        assertFalse(restorePayload.getBoolean("is_archived"))
     }
 
     // -------------------------------------------------------------------------
