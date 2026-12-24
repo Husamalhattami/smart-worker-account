@@ -11,6 +11,8 @@ data class SalarySettings(
     val monthlySalary: Double = 150000.0,
     val startWorkDate: Long = System.currentTimeMillis(),
     val stopWorkDate: Long? = null,
+    /** First local day governed by daily report approval; null only for legacy databases awaiting activation. */
+    val dailyApprovalStartDate: Long? = null,
     val currency: String = "ريال يمني",
     val standardSpendingAmount: Double = 2000.0,
     val priorAbsenceCount: Int = 0,
