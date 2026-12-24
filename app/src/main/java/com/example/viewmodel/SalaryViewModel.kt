@@ -3465,6 +3465,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
                 val existingSettlement = repository.getTransactionByClientUuid(settlementClientUuid)
                 if (existingSettlement != null && currentSettings.startWorkDate >= nextPeriodStartMs) {
+                    // Re-enqueue idempotently so a previous interruption cannot strand the closure offline.
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, currentSettings)
                     _userNotice.tryEmit("ℹ️ هذا اليوم مُقفل ومُرحّل مسبقاً. لم يتم إنشاء ترحيل مكرر.")
                     return@withLock
                 }
@@ -3504,9 +3507,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                if (existingSettlement == null) {
-                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, insertedOrExisting)
-                }
+                // Enqueue on both first execution and recovery. Server upsert is keyed by client UUID.
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, insertedOrExisting)
 
                 // Recover safely if the process stopped after writing the closure marker.
                 val updated = currentSettings.copy(
