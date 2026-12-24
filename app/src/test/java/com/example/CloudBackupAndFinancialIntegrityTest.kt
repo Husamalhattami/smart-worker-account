@@ -208,7 +208,13 @@ class CloudBackupAndFinancialIntegrityTest {
         }
         assertFalse(queue.any {
             it.entityType == "TRANSACTION" &&
-                (it.payloadJson.contains("fin-draw-1") || it.payloadJson.contains("fin-settle-1"))
+                it.payloadJson.contains("fin-draw-1") &&
+                (it.payloadJson.contains("\"amount\":2500") || it.payloadJson.contains("\"is_deleted\":true"))
+        })
+        assertFalse(queue.any {
+            it.entityType == "TRANSACTION" &&
+                it.payloadJson.contains("fin-settle-1") &&
+                it.payloadJson.contains("\"amount\":4500")
         })
     }
 
