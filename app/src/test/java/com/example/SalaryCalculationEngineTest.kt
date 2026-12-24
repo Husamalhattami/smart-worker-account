@@ -184,6 +184,20 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pieceWorkAmountRejectsInvalidInputsAndRoundsToTwoDecimals() {
+        assertEquals(1234.57, SalaryCalculationEngine.calculatePieceWorkAmount(1.5, 823.045)!!, 0.001)
+        assertEquals(4000.0, SalaryCalculationEngine.calculatePieceWorkAmount(4.0, 1000.0)!!, 0.001)
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(-1.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.NaN, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.POSITIVE_INFINITY, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.NaN))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.POSITIVE_INFINITY))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0e308, 1.0e308))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0001, 0.0001))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
