@@ -21,6 +21,12 @@ data class WorkerBalanceBreakdownResult(
     val todayPendingEarned: Double = 0.0
 )
 
+private data class DailyApprovalAwareEarnings(
+    val grossEarned: Double,
+    val absenceDeductions: Double,
+    val netEarned: Double
+)
+
 data class SettlementComputation(
     val effectiveCutoffMs: Long,
     val nextPeriodStartMs: Long,
@@ -269,7 +275,7 @@ object SalaryCalculationEngine {
      * Earnings before that activation boundary retain the legacy calculation so existing balances
      * are not silently erased. Today's work remains pending and is never included here.
      */
-    private fun applyDailyApprovalGate(
+    private fun calculateDailyApprovalAwareEarnings(
         legacyAutoAccrued: Double,
         isPieceMode: Boolean,
         startDateMs: Long,
@@ -282,17 +288,24 @@ object SalaryCalculationEngine {
         absenceTransactions: List<Transaction>,
         priorGrossEarned: Double,
         priorAbsenceDeduction: Double
-    ): Double {
+    ): DailyApprovalAwareEarnings {
         val firstApprovalDate = dailyReportApprovals.asSequence()
             .map { startOfDayMs(it.reportDate) }
             .filter { it >= startOfDayMs(startDateMs) && it < accrualEndExclusiveMs }
-            .minOrNull() ?: return legacyAutoAccrued
+            .minOrNull() ?: return DailyApprovalAwareEarnings(
+                grossEarned = if (isPieceMode) legacyAutoAccrued else priorGrossEarned,
+                absenceDeductions = if (isPieceMode) 0.0 else priorAbsenceDeduction,
+                netEarned = legacyAutoAccrued
+            )
         val boundary = maxOf(startOfDayMs(startDateMs), firstApprovalDate)
 
-        val legacyBeforeBoundary = if (isPieceMode) {
-            pieceWorkTransactions.asSequence()
+        val legacyGrossBeforeBoundary: Double
+        val legacyAbsenceBeforeBoundary: Double
+        if (isPieceMode) {
+            legacyGrossBeforeBoundary = pieceWorkTransactions.asSequence()
                 .filter { startOfDayMs(it.timestamp) < boundary }
                 .sumOf(::resolvePieceWorkAmount)
+            legacyAbsenceBeforeBoundary = 0.0
         } else {
             var grossAfterBoundary = 0.0
             val dayCal = Calendar.getInstance().apply { timeInMillis = boundary }
@@ -313,18 +326,45 @@ object SalaryCalculationEngine {
                     AbsenceHours.normalize(tx.amount) *
                         (resolveDailyRateForDay(day, settings, salaryHistories) / 12.0)
                 }
-            maxOf(0.0, priorGrossEarned - priorAbsenceDeduction - grossAfterBoundary + absenceAfterBoundary)
+            legacyGrossBeforeBoundary = maxOf(0.0, priorGrossEarned - grossAfterBoundary)
+            legacyAbsenceBeforeBoundary = maxOf(0.0, priorAbsenceDeduction - absenceAfterBoundary)
         }
 
-        val approvedAfterBoundary = dailyReportApprovals.asSequence()
-            .filter {
-                val day = startOfDayMs(it.reportDate)
-                day >= boundary && day < accrualEndExclusiveMs
-            }
-            .sumOf { approval -> safeNonNegativeAmount(approval.netEarned) }
+        val approved = dailyReportApprovals.filter {
+            val day = startOfDayMs(it.reportDate)
+            day >= boundary && day < accrualEndExclusiveMs
+        }
+        val approvedGross = approved.sumOf { safeNonNegativeAmount(it.grossEarned) }
+        val approvedDeductions = approved.sumOf { safeNonNegativeAmount(it.deductions) }
+        val approvedNet = approved.sumOf { safeNonNegativeAmount(it.netEarned) }
+        val legacyNet = if (isPieceMode) legacyGrossBeforeBoundary
+            else maxOf(0.0, legacyGrossBeforeBoundary - legacyAbsenceBeforeBoundary)
 
-        return MoneyUtils.roundMoney2(legacyBeforeBoundary + approvedAfterBoundary)
+        return DailyApprovalAwareEarnings(
+            grossEarned = MoneyUtils.roundMoney2(legacyGrossBeforeBoundary + approvedGross),
+            absenceDeductions = MoneyUtils.roundMoney2(legacyAbsenceBeforeBoundary + approvedDeductions),
+            netEarned = MoneyUtils.roundMoney2(legacyNet + approvedNet)
+        )
     }
+
+    private fun applyDailyApprovalGate(
+        legacyAutoAccrued: Double,
+        isPieceMode: Boolean,
+        startDateMs: Long,
+        accrualEndExclusiveMs: Long,
+        dailyReportApprovals: List<DailyReportApproval>,
+        settings: SalarySettings,
+        salaryHistories: List<SalaryHistory>,
+        leaves: List<LeaveRecord>,
+        pieceWorkTransactions: List<Transaction>,
+        absenceTransactions: List<Transaction>,
+        priorGrossEarned: Double,
+        priorAbsenceDeduction: Double
+    ): Double = calculateDailyApprovalAwareEarnings(
+        legacyAutoAccrued, isPieceMode, startDateMs, accrualEndExclusiveMs,
+        dailyReportApprovals, settings, salaryHistories, leaves,
+        pieceWorkTransactions, absenceTransactions, priorGrossEarned, priorAbsenceDeduction
+    ).netEarned
 
     fun calculateSalaryMetrics(
         settings: SalarySettings,
@@ -649,7 +689,7 @@ object SalaryCalculationEngine {
         val absenceTransactions = activeTxs.filter { tx ->
             tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
         }
-        val accumulatedEarned = applyDailyApprovalGate(
+        val accrualBreakdown = calculateDailyApprovalAwareEarnings(
             legacyAutoAccrued = automaticPriorAccrued,
             isPieceMode = isPieceMode,
             startDateMs = baseStartMs,
@@ -663,6 +703,7 @@ object SalaryCalculationEngine {
             priorGrossEarned = priorEarned,
             priorAbsenceDeduction = priorAbsenceDeduction
         )
+        val accumulatedEarned = accrualBreakdown.netEarned
         val todayPendingEarned = if (settings.workMode == "PIECE") {
             todayEarned
         } else {
@@ -670,8 +711,9 @@ object SalaryCalculationEngine {
         }
         val effectiveSpendings = if (settings.isSpendingDeductedFromSalary) totalSpendings else 0.0
         val netBalance = baseOpening + accumulatedEarned + totalDeposits + totalBonuses - effectiveSpendings - totalDraws - totalOtherDeductions
-        val totalCreditSide = priorEarned + totalDeposits + totalBonuses + (if (baseOpening > 0) baseOpening else 0.0)
-        val effectiveAbsenceDed = minOf(priorAbsenceDeduction, priorEarned)
+        val totalCreditSide = accrualBreakdown.grossEarned + totalDeposits + totalBonuses +
+            (if (baseOpening > 0) baseOpening else 0.0)
+        val effectiveAbsenceDed = minOf(accrualBreakdown.absenceDeductions, accrualBreakdown.grossEarned)
         val totalDebitSide = effectiveSpendings + totalDraws + totalOtherDeductions + effectiveAbsenceDed +
             (if (baseOpening < 0) kotlin.math.abs(baseOpening) else 0.0)
 
