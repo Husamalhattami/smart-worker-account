@@ -3713,7 +3713,19 @@ object SupabaseClient : SupabaseTransport {
             .put("p_sms_request_id", smsRequestId.trim())
             .put("p_reason", reason.trim().ifBlank { "إعادة محاولة إرسال رسالة المكافأة" })
         return when (val res = callRpc(session, "admin_retry_reward_sms", params)) {
-            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("success", true))
+            is TransportCallResult.Success -> {
+                if (res.data.optBoolean("success", true)) {
+                    TransportCallResult.Success(true)
+                } else {
+                    val message = res.data.optString("message", "").trim()
+                        .ifBlank { "تعذر إعادة محاولة إرسال رسالة المكافأة." }
+                    TransportCallResult.HttpError(
+                        code = if (res.data.optBoolean("invalid_phone", false)) 400 else 409,
+                        message = message,
+                        isRetryable = false
+                    )
+                }
+            }
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
