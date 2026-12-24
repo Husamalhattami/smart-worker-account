@@ -86,9 +86,9 @@ object SyncManager {
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
-    const val DEFAULT_TRIAL_DAYS = 15L
-    const val DEFAULT_TRIAL_OPS_LIMIT = 150
-    const val DEFAULT_GRACE_DAYS = 3
+    const val DEFAULT_TRIAL_DAYS = 5L
+    const val DEFAULT_TRIAL_OPS_LIMIT = 20
+    const val DEFAULT_GRACE_DAYS = 5
     const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
     const val TRIAL_EXPIRED_MESSAGE =
         "انتهت الفترة التجريبية المجانية.\nللاستمرار في استخدام جميع وظائف التطبيق، يرجى الاشتراك وتفعيل حسابك."
