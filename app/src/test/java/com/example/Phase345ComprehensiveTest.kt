@@ -29,6 +29,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.Calendar
 
 @RunWith(RobolectricTestRunner::class)
@@ -89,6 +91,27 @@ class Phase345ComprehensiveTest {
             assertEquals(5, decision.totalLinkedRecords)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun offlineEmployeeNumberAllocation_isSerializedAcrossConcurrentRegistrations() {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val executor = Executors.newFixedThreadPool(8)
+        try {
+            val tasks = (1..24).map { index ->
+                Callable {
+                    EmployeeRegistryManager.allocateOrGetLockedNumber(
+                        prefs = prefs,
+                        workerName = "عامل متزامن $index"
+                    ).getOrThrow()
+                }
+            }
+            val allocated = executor.invokeAll(tasks).map { it.get() }
+            assertEquals("Concurrent local allocations must never issue duplicate employee numbers", 24, allocated.toSet().size)
+            assertEquals((101..124).toSet(), allocated.toSet())
+        } finally {
+            executor.shutdownNow()
         }
     }
 
