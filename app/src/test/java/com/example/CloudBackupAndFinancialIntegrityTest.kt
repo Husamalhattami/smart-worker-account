@@ -139,7 +139,7 @@ class CloudBackupAndFinancialIntegrityTest {
     }
 
     @Test
-    fun viewModelUpdateAndDeleteBeforeSettlementRepairsBalancesAndEnqueuesSyncEvents() {
+    fun viewModelBlocksEditingAndDeletingTransactionsInsideClosedPeriods() {
         val cal = Calendar.getInstance().apply {
             set(2026, Calendar.JANUARY, 1, 0, 0, 0)
             set(Calendar.MILLISECOND, 0)
@@ -186,45 +186,30 @@ class CloudBackupAndFinancialIntegrityTest {
             vm.activeUser.value == "محمود المالي" && vm.transactions.value.size == 3
         }
 
-        // Update pre-settlement draw from 1000 to 2500 -> settlement must auto-repair from 6000 to 4500
+        // The settlement marker is the immutable boundary. Both edit and delete must be rejected locally.
         val drawTx = vm.transactions.value.first { it.clientUuid == "fin-draw-1" }
         vm.updateTransaction(drawTx.copy(amount = 2500.0))
+        composeRule.waitForIdle()
+        Thread.sleep(300)
 
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            val settlementAmt = vm.transactions.value.firstOrNull { it.clientUuid == "fin-settle-1" }?.amount
-            settlementAmt != null && kotlin.math.abs(settlementAmt - 4500.0) < 0.05 &&
-                kotlin.math.abs((vm.settings.value?.openingBalance ?: 0.0) - 4500.0) < 0.05
-        }
+        assertEquals(1000.0, vm.transactions.value.first { it.clientUuid == "fin-draw-1" }.amount, 0.01)
+        assertEquals(6000.0, vm.transactions.value.first { it.clientUuid == "fin-settle-1" }.amount, 0.01)
+        assertEquals(6000.0, vm.settings.value?.openingBalance ?: 0.0, 0.01)
 
-        // Verify repaired SETTLEMENT and WORKER settings were enqueued into sync_queue
-        val queueAfterUpdate = runBlocking(Dispatchers.IO) {
+        vm.deleteTransaction(drawTx)
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+
+        assertTrue(vm.transactions.value.any { it.clientUuid == "fin-draw-1" && !it.isDeleted })
+        assertEquals(6000.0, vm.settings.value?.openingBalance ?: 0.0, 0.01)
+
+        val queue = runBlocking(Dispatchers.IO) {
             SyncDatabase.getInstance(context).syncDao().getAllQueueItemsDirect()
         }
-        assertTrue(queueAfterUpdate.any { it.entityType == "TRANSACTION" && it.payloadJson.contains("fin-settle-1") })
-        assertTrue(queueAfterUpdate.any { it.entityType == "WORKER" })
-
-        // Now soft-delete that draw -> settlement must auto-repair back to 7000 (5000 earned + 2000 opening)
-        val updatedDraw = vm.transactions.value.first { it.clientUuid == "fin-draw-1" }
-        vm.deleteTransaction(updatedDraw)
-
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            val settlementAmt = vm.transactions.value.firstOrNull { it.clientUuid == "fin-settle-1" }?.amount
-            settlementAmt != null && kotlin.math.abs(settlementAmt - 7000.0) < 0.05 &&
-                kotlin.math.abs((vm.settings.value?.openingBalance ?: 0.0) - 7000.0) < 0.05
-        }
-
-        val checkRepair = runBlocking(Dispatchers.IO) {
-            val db = AppDatabase.getDatabaseForUser(context, "محمود المالي")
-            SalaryCalculationEngine.computeSettlementRepairs(
-                settings = db.salaryDao().getSalarySettingsDirect()!!,
-                txList = db.transactionDao().getAllTransactionsDirect(),
-                salaryHistories = db.salaryHistoryDao().getAllSalaryHistoriesDirect(),
-                leaves = db.leaveDao().getAllLeavesDirect()
-            )
-        }
-        assertFalse("After automatic repair, computeSettlementRepairs should be idempotent", checkRepair.changed)
+        assertFalse(queue.any {
+            it.entityType == "TRANSACTION" &&
+                (it.payloadJson.contains("fin-draw-1") || it.payloadJson.contains("fin-settle-1"))
+        })
     }
 
     @Test
