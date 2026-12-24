@@ -13,7 +13,6 @@ import com.example.BuildConfig
 import com.example.backup.*
 import com.example.data.*
 import com.example.sync.*
-import com.example.util.AbsenceHours
 import com.example.util.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
