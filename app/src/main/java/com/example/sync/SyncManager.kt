@@ -104,6 +104,7 @@ object SyncManager {
     const val KEY_CLOUD_OWNER_EMAIL = "cloud_owner_email"
     const val KEY_CLOUD_OWNED_WORKERS = "cloud_owned_workers"
     private const val KEY_CLOUD_WORKER_KEY_ALIASES = "cloud_worker_key_aliases"
+    private const val KEY_PENDING_WORKER_CLOUD_DELETIONS = "pending_worker_cloud_deletions"
     const val KEY_CANONICAL_PROFILE_ID = "cloud_canonical_profile_id"
     const val KEY_CLOUD_BACKUP_OWNER_UID = "cloud_backup_owner_uid"
     const val KEY_KNOWN_PROFILE_AUTH_UIDS = "cloud_known_profile_auth_uids"
@@ -476,6 +477,7 @@ object SyncManager {
         val account0 = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         dao.resetInFlightToPending()
+        retryPendingWorkerCloudDeletions(context, dao)
 
         if (!transport.isConfigured()) {
             val pending = dao.getPendingCountDirect()
@@ -984,6 +986,106 @@ object SyncManager {
      * New workers receive an opaque stable cloud key, separate from their editable display name.
      * This prevents deleting and recreating a same-named worker from resurrecting an old cloud row.
      */
+    @Synchronized
+    fun markPendingWorkerCloudDeletion(
+        context: Context,
+        localWorkerName: String,
+        cloudWorkerKey: String
+    ): Boolean {
+        val localName = localWorkerName.trim()
+        val cloudKey = cloudWorkerKey.trim()
+        if (localName.isBlank() || cloudKey.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        pending.put(localName, cloudKey)
+        return prefs.edit().putString(KEY_PENDING_WORKER_CLOUD_DELETIONS, pending.toString()).commit()
+    }
+
+    @Synchronized
+    fun isPendingWorkerCloudDeletion(context: Context, localWorkerName: String): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            if (keys.next().equals(localName, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    @Synchronized
+    private fun clearPendingWorkerCloudDeletion(
+        context: Context,
+        localWorkerName: String,
+        expectedCloudWorkerKey: String? = null
+    ): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val mapped = pending.optString(key).trim()
+            if (key.equals(localName, ignoreCase = true) &&
+                (expectedCloudWorkerKey.isNullOrBlank() || mapped.equals(expectedCloudWorkerKey.trim(), ignoreCase = true))
+            ) keysToRemove.add(key)
+        }
+        keysToRemove.forEach { pending.remove(it) }
+        return prefs.edit().putString(KEY_PENDING_WORKER_CLOUD_DELETIONS, pending.toString()).commit()
+    }
+
+    private suspend fun retryPendingWorkerCloudDeletions(context: Context, dao: SyncDao) {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val pending = try {
+            JSONObject(prefs.getString(KEY_PENDING_WORKER_CLOUD_DELETIONS, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val entries = mutableListOf<Pair<String, String>>()
+        val keys = pending.keys()
+        while (keys.hasNext()) {
+            val localName = keys.next()
+            val cloudKey = pending.optString(localName).trim()
+            if (localName.isNotBlank() && cloudKey.isNotBlank()) entries.add(localName to cloudKey)
+        }
+        entries.forEach { (localName, cloudKey) ->
+            try {
+                val payload = JSONObject()
+                    .put("local_worker_key", cloudKey)
+                    .put("employee_name", localName)
+                    .put("is_deleted", true)
+                    .put("updated_at_ms", wallClockProvider())
+                    .toString()
+                enqueueInternal(
+                    dao = dao,
+                    entityType = "WORKER",
+                    operation = "DELETE",
+                    localKey = cloudKey,
+                    payload = payload
+                )
+                clearPendingWorkerCloudDeletion(context, localName, cloudKey)
+                clearWorkerRenameAlias(context, localName, expectedCloudWorkerKey = cloudKey)
+            } catch (e: Exception) {
+                Log.e(TAG, "Pending worker cloud deletion retry failed for $localName", e)
+            }
+        }
+    }
+
     @Synchronized
     fun ensureWorkerCloudIdentity(context: Context, localWorkerName: String): Boolean {
         val localName = localWorkerName.trim()
