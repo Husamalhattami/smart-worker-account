@@ -498,6 +498,11 @@ interface SupabaseTransport {
         session: SupabaseSession
     ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
 
+    suspend fun currentAuthPhoneLinkStatus(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
+
     suspend fun sendPasswordResetEmail(
         context: Context,
         email: String
@@ -1653,6 +1658,19 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         return when (val res = callRpc(session, "link_current_auth_phone_identity", JSONObject())) {
             is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun currentAuthPhoneLinkStatus(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        return when (val res = callRpc(session, "current_auth_phone_link_status", JSONObject())) {
+            is TransportCallResult.Success -> TransportCallResult.Success(res.data.optBoolean("verified", false))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
