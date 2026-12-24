@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.example.data.SalarySettings
 import com.example.data.Transaction
 import com.example.sync.AccountStatus
 import com.example.sync.AccountTier
@@ -56,6 +57,106 @@ class Phase345ReviewFixesTest {
     @After
     fun tearDown() {
         SyncManager.resetTestHooks()
+    }
+
+    @Test
+    fun workerArchiveState_isIncludedOnlyWhenExplicitlyChangedInSyncPayload() = runBlocking {
+        val syncDb = SyncDatabase.getInstance(context)
+        syncDb.syncDao().clearAllSyncQueue()
+        val settings = SalarySettings(employeeName = "عامل اختبار")
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = true)
+        val archivePayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertTrue(archivePayload.getBoolean("is_archived"))
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = null)
+        val ordinaryEditPayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertFalse("Ordinary worker edits must not implicitly unarchive the employee", ordinaryEditPayload.has("is_archived"))
+
+        SyncManager.enqueueWorkerSettings(context, "عامل اختبار", settings, isArchived = false)
+        val restorePayload = org.json.JSONObject(syncDb.syncDao().getAllQueueItemsDirect().last().payloadJson)
+        assertTrue(restorePayload.has("is_archived"))
+        assertFalse(restorePayload.getBoolean("is_archived"))
+    }
+
+    @Test
+    fun workerRename_keepsStableCloudKeyForWorkerAndChildSync() = runBlocking {
+        val syncDb = SyncDatabase.getInstance(context)
+        syncDb.syncDao().clearAllSyncQueue()
+
+        SyncManager.recordWorkerRenameAlias(context, "اسم جديد", "اسم قديم")
+        assertEquals("اسم قديم", SyncManager.resolveCloudWorkerKey(context, "اسم جديد"))
+        assertEquals("اسم جديد", SyncManager.resolveLocalWorkerNameFromCloud(context, "اسم قديم"))
+
+        // A second rename keeps the original cloud key rather than creating another cloud worker.
+        val stableKey = SyncManager.resolveCloudWorkerKey(context, "اسم جديد")
+        SyncManager.recordWorkerRenameAlias(context, "الاسم الأحدث", stableKey)
+        assertEquals("اسم قديم", SyncManager.resolveCloudWorkerKey(context, "الاسم الأحدث"))
+        assertEquals("الاسم الأحدث", SyncManager.resolveLocalWorkerNameFromCloud(context, "اسم قديم"))
+
+        val settings = SalarySettings(employeeName = "الاسم الأحدث")
+        SyncManager.enqueueWorkerSettings(context, "الاسم الأحدث", settings)
+        val queued = syncDb.syncDao().getAllQueueItemsDirect().last()
+        assertEquals("اسم قديم", queued.localEntityKey)
+        val payload = org.json.JSONObject(queued.payloadJson)
+        assertEquals("اسم قديم", payload.getString("local_worker_key"))
+        assertEquals("الاسم الأحدث", payload.getString("employee_name"))
+
+        SyncManager.enqueueTransaction(
+            context,
+            "الاسم الأحدث",
+            Transaction(type = "SPENDING", amount = 75.0),
+            countUsage = false
+        )
+        val childQueued = syncDb.syncDao().getAllQueueItemsDirect().last()
+        assertEquals("اسم قديم", childQueued.localEntityKey)
+        assertEquals(
+            "اسم قديم",
+            org.json.JSONObject(childQueued.payloadJson).getString("local_worker_key")
+        )
+
+        assertTrue(SyncManager.clearWorkerRenameAlias(context, "الاسم الأحدث"))
+        assertEquals("الاسم الأحدث", SyncManager.resolveCloudWorkerKey(context, "الاسم الأحدث"))
+    }
+
+    @Test
+    fun failedWorkerCloudDeletion_isMarkedAndBlocksSameNameReuse() {
+        assertTrue(
+            SyncManager.markPendingWorkerCloudDeletion(
+                context,
+                "عامل محذوف",
+                "worker_stable_123"
+            )
+        )
+        assertTrue(SyncManager.isPendingWorkerCloudDeletion(context, "عامل محذوف"))
+        assertTrue(SyncManager.isPendingWorkerCloudDeletion(context, "عامل محذوف"))
+    }
+
+    @Test
+    fun deletingOldCloudWorker_doesNotClearAliasOfNewSameNameWorker() {
+        SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_old")
+        SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_new")
+
+        assertTrue(
+            SyncManager.clearWorkerRenameAlias(
+                context,
+                "اسم مشترك",
+                expectedCloudWorkerKey = "worker_old"
+            )
+        )
+        assertEquals("worker_new", SyncManager.resolveCloudWorkerKey(context, "اسم مشترك"))
+    }
+
+    @Test
+    fun recreatedWorkerWithSameDisplayName_getsANewCloudIdentity() {
+        assertTrue(SyncManager.ensureWorkerCloudIdentity(context, "عامل قابل لإعادة الإنشاء"))
+        val firstCloudKey = SyncManager.resolveCloudWorkerKey(context, "عامل قابل لإعادة الإنشاء")
+        assertNotEquals("عامل قابل لإعادة الإنشاء", firstCloudKey)
+
+        assertTrue(SyncManager.clearWorkerRenameAlias(context, "عامل قابل لإعادة الإنشاء"))
+        assertTrue(SyncManager.ensureWorkerCloudIdentity(context, "عامل قابل لإعادة الإنشاء"))
+        val secondCloudKey = SyncManager.resolveCloudWorkerKey(context, "عامل قابل لإعادة الإنشاء")
+        assertNotEquals(firstCloudKey, secondCloudKey)
     }
 
     // -------------------------------------------------------------------------
