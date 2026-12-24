@@ -3851,6 +3851,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         _userNotice.tryEmit("🔒 لا يمكن اعتماد تقرير يوم يقع داخل فترة مالية مقفلة. اعتماد التقرير اليومي يسبق إقفال الفترة.")
                         return@withLock
                     }
+                    val inserted = repository.withDailyReportApprovalTransaction {
+                        val snapshotSettings = repository.getSalarySettingsDirect() ?: currentSettings
+                        val transactionActivationDate = snapshotSettings.dailyApprovalStartDate
+                            ?.let(SalaryCalculationEngine::startOfDayMs) ?: activationDate
+                        if (dayStart < transactionActivationDate ||
+                            dayStart < SalaryCalculationEngine.startOfDayMs(snapshotSettings.startWorkDate)
+                        ) {
+                            throw IllegalStateException("تغيرت إعدادات فترة العمل أثناء اعتماد التقرير. أعد المحاولة.")
+                        }
+                        if (repository.getDailyReportApprovalForDate(dayStart) != null) {
+                            return@withDailyReportApprovalTransaction false
+                        }
+                        if (isFinancialDateClosed(dayStart)) {
+                            throw IllegalStateException("الفترة المالية أُقفلت أثناء اعتماد التقرير، ولم يتم حفظ اعتماد.")
+                        }
                     val dayEnd = SalaryCalculationEngine.endOfDayMs(dayStart)
                     val allTx = repository.getAllTransactionsDirect()
                     val dayTx = allTx.filter {
@@ -3860,7 +3875,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val histories = repository.getAllSalaryHistoriesDirect()
                     val leaves = repository.getAllLeavesDirect().filter { !it.isDeleted }
-                    val isPieceMode = currentSettings.workMode == "PIECE"
+                    val isPieceMode = snapshotSettings.workMode == "PIECE"
                     val isLeaveDay = LeaveUtils.isDayInLeave(dayStart, leaves)
                     // Match the salary engine: piece-work actually produced is payable even on a leave-marked day.
                     // Monthly-mode leave days, by contrast, earn no daily wage.
@@ -3869,13 +3884,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     } else if (isLeaveDay) {
                         0.0
                     } else {
-                        SalaryCalculationEngine.resolveDailyRateForDay(dayStart, currentSettings, histories)
+                        SalaryCalculationEngine.resolveDailyRateForDay(dayStart, snapshotSettings, histories)
                     }
                     val absenceHours = if (isPieceMode || isLeaveDay) 0.0 else {
                         dayTx.filter { it.type == "ABSENCE" }.sumOf { AbsenceHours.normalize(it.amount) }
                     }
                     val deductions = if (isPieceMode || isLeaveDay) 0.0 else {
-                        val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayStart, currentSettings, histories)
+                        val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayStart, snapshotSettings, histories)
                         absenceHours * (dailyRate / 12.0)
                     }
                     val netEarned = MoneyUtils.roundMoney2(maxOf(0.0, grossEarned - deductions))
@@ -3896,9 +3911,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         put("schemaVersion", 1)
                         put("reportDate", dayStart)
                         put("approvedAt", approvedAt)
-                        put("workerName", currentSettings.employeeName)
-                        put("currency", currentSettings.currency)
-                        put("workMode", currentSettings.workMode)
+                        put("workerName", snapshotSettings.employeeName)
+                        put("currency", snapshotSettings.currency)
+                        put("workMode", snapshotSettings.workMode)
                         put("isLeaveDay", isLeaveDay)
                         put("grossEarned", MoneyUtils.roundMoney2(grossEarned))
                         put("absenceHours", absenceHours)
@@ -3913,10 +3928,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         grossEarned = MoneyUtils.roundMoney2(grossEarned),
                         deductions = MoneyUtils.roundMoney2(deductions),
                         netEarned = netEarned,
-                        currency = currentSettings.currency,
-                        workMode = currentSettings.workMode
+                        currency = snapshotSettings.currency,
+                        workMode = snapshotSettings.workMode
                     )
-                    val inserted = repository.insertDailyReportApprovalIfAbsent(approval)
+                    repository.insertDailyReportApprovalWithinTransaction(approval)
+
+                    }
                     if (inserted) {
                         val dateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(dayStart))
                         _userNotice.tryEmit("✅ تم اعتماد تقرير $dateLabel وحفظ نسخة ثابتة منه.")
