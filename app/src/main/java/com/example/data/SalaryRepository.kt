@@ -142,6 +142,9 @@ class SalaryRepository(
     suspend fun getDailyReportApprovalForDate(reportDate: Long): DailyReportApproval? =
         dailyReportApprovalDao?.getApprovalForDate(reportDate)
 
+    suspend fun hasDailyReportApprovalInRange(startDate: Long, endDate: Long?): Boolean =
+        dailyReportApprovalDao?.hasApprovalInRange(startDate, endDate) ?: false
+
     /** Saves an immutable daily-report snapshot once, with date check and insert in one Room transaction. */
     suspend fun insertDailyReportApprovalIfAbsent(approval: DailyReportApproval): Boolean {
         checkWriteAllowed()
