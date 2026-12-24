@@ -344,6 +344,21 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun localVoiceParserRecognizesBonusDeductionAndFullDayAbsence() {
+        val bonus = LocalArabicParser.parse("أعط العامل مكافأة 500 ريال لإنجاز الطلبية")
+        assertEquals("BONUS", bonus.type)
+        assertEquals(500.0, bonus.amount, 0.001)
+
+        val deduction = LocalArabicParser.parse("خصم 200 ريال بسبب تلف الخامة")
+        assertEquals("DEDUCTION", deduction.type)
+        assertEquals(200.0, deduction.amount, 0.001)
+
+        val absence = LocalArabicParser.parse("اليوم غايب بسبب المرض")
+        assertEquals("ABSENCE", absence.type)
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction(absence.type, absence.amount))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
