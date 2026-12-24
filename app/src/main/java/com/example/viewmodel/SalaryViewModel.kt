@@ -3790,6 +3790,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         _userNotice.tryEmit("ℹ️ تقرير هذا اليوم معتمد مسبقاً، ولم يتم إنشاء اعتماد مكرر.")
                         return@withLock
                     }
+                    if (isFinancialDateClosed(dayStart)) {
+                        _userNotice.tryEmit("🔒 لا يمكن اعتماد تقرير يوم يقع داخل فترة مالية مقفلة. اعتماد التقرير اليومي يسبق إقفال الفترة.")
+                        return@withLock
+                    }
                     val dayEnd = SalaryCalculationEngine.endOfDayMs(dayStart)
                     val allTx = repository.getAllTransactionsDirect()
                     val dayTx = allTx.filter {
