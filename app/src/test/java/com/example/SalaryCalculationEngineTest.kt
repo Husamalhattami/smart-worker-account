@@ -30,6 +30,91 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun financialLedgerRejectsInvalidAmountsAndIncompletePieceSnapshots() {
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "DRAW", amount = Double.NaN)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "SPENDING", amount = 0.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "BONUS", amount = Double.POSITIVE_INFINITY)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "DEDUCTION", amount = -1.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "ABSENCE", amount = 13.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 100.0, pieceQuantity = 2.0, pieceUnitPrice = 0.0)
+        ))
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "OPENING_BALANCE", amount = -250.0)
+        ))
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "SETTLEMENT", amount = -125.50)
+        ))
+    }
+
+    @Test
+    fun structuredPieceWorkUsesQuantityAndPriceInsteadOfStaleStoredAmount() {
+        val tx = Transaction(
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1500.0
+        )
+        assertEquals(3000.0, SalaryCalculationEngine.resolvePieceWorkAmount(tx), 0.001)
+        assertEquals("1.25", SalaryCalculationEngine.formatDecimalInput(1.25))
+        assertEquals("1000", SalaryCalculationEngine.formatDecimalInput(1000.0))
+    }
+
+    @Test
+    fun bonusesAndDirectDeductionsFlowIntoBalanceAndSettlement() {
+        val day1 = dayAt(2026, Calendar.APRIL, 1)
+        val day2 = dayAt(2026, Calendar.APRIL, 2, hour = 15)
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = 30_000.0,
+            startWorkDate = day1,
+            currency = "ريال يمني"
+        )
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "bonus-1", type = "BONUS", amount = 500.0, timestamp = day1),
+            Transaction(id = 2, clientUuid = "deduction-1", type = "DEDUCTION", amount = 200.0, timestamp = day1)
+        )
+
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = txs,
+            nowMs = day2
+        )
+        assertEquals(500.0, metrics.totalBonuses, 0.001)
+        assertEquals(200.0, metrics.totalOtherDeductions, 0.001)
+        assertEquals(1000.0, metrics.accumulatedEarned, 0.001)
+        assertEquals(1300.0, metrics.netBalance, 0.001)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            cutoffDateMs = day2,
+            nowMs = day2
+        )
+        assertEquals(1300.0, breakdown.netBalance, 0.001)
+        assertEquals(700.0, breakdown.totalDeductions - 0.0, 0.001) // direct deduction plus no other debit
+        val settlement = SalaryCalculationEngine.computeSettlementPlan(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            cutOffDateMs = day1
+        )
+        assertEquals(1300.0, settlement.settlementAmount, 0.001)
+    }
+
+    @Test
     fun repairSettlementBalancesIfNeededIsIdempotentAcrossRepeatedRuns() {
         val day1 = dayAt(2026, Calendar.JANUARY, 1)
         val day5 = dayAt(2026, Calendar.JANUARY, 5, hour = 23)
