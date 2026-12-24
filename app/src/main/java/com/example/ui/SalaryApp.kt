@@ -3239,11 +3239,7 @@ fun TransactionItem(
         else -> Icons.Default.CheckCircle
     }
 
-    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
-        transaction.pieceQuantity.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-    }
+    val pieceQtyDisplay = SalaryCalculationEngine.formatPieceValue(transaction.pieceQuantity)
 
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
@@ -3759,7 +3755,7 @@ fun AddTransactionDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val qtyShow = if (parsedQty % 1.0 == 0.0) parsedQty.toInt().toString() else String.format(Locale.US, "%.1f", parsedQty)
+                                    val qtyShow = SalaryCalculationEngine.formatPieceValue(parsedQty)
                                     Text(
                                         text = "$qtyShow قطعة × ${com.example.sync.MoneyUtils.formatNumber2(activePiece.unitPrice)} ${settings.currency}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -6327,14 +6323,12 @@ fun EditTransactionDialog(
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
     var pieceQtyInput by remember {
         mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
+            SalaryCalculationEngine.formatPieceValue(transaction.pieceQuantity)
         )
     }
     var piecePriceInput by remember {
         mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
+            SalaryCalculationEngine.formatPieceValue(transaction.pieceUnitPrice)
         )
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
@@ -11921,7 +11915,7 @@ fun PieceTypesDialog(
                                                 } else {
                                                     editingPiece = piece
                                                     editName = piece.name
-                                                    editPrice = if (piece.unitPrice % 1.0 == 0.0) piece.unitPrice.toInt().toString() else piece.unitPrice.toString()
+                                                    editPrice = SalaryCalculationEngine.formatPieceValue(piece.unitPrice)
                                                 }
                                             },
                                             modifier = Modifier.size(48.dp)
