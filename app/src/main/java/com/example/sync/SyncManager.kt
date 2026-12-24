@@ -4929,7 +4929,7 @@ object SyncManager {
             .put("client_uuid", t.clientUuid)
             .put("local_worker_key", key)
             .put("type", t.type)
-            .put("amount", t.amount)
+            .put("amount", com.example.util.SalaryCalculationEngine.financialAmountForSync(t))
             .put("timestamp", t.timestamp)
             .put("voice_text", t.voiceText ?: JSONObject.NULL)
             .put("piece_name", t.pieceName ?: JSONObject.NULL)
