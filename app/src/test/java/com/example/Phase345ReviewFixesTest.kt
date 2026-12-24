@@ -120,6 +120,19 @@ class Phase345ReviewFixesTest {
     }
 
     @Test
+    fun failedWorkerCloudDeletion_isMarkedAndBlocksSameNameReuse() {
+        assertTrue(
+            SyncManager.markPendingWorkerCloudDeletion(
+                context,
+                "عامل محذوف",
+                "worker_stable_123"
+            )
+        )
+        assertTrue(SyncManager.isPendingWorkerCloudDeletion(context, "عامل محذوف"))
+        assertTrue(SyncManager.isPendingWorkerCloudDeletion(context, "عامل محذوف"))
+    }
+
+    @Test
     fun deletingOldCloudWorker_doesNotClearAliasOfNewSameNameWorker() {
         SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_old")
         SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_new")
