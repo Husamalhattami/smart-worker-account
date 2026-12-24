@@ -619,7 +619,8 @@ class PhoneProfileLinkingAndRecoveryTest {
         assertEquals(2, bootstrapAttempts)
         assertTrue("Retry must use a fresh local_user_id UUID", seenLocalUserIds[0] != seenLocalUserIds[1])
 
-        // Scenario B: bootstrap & fetch return no profile yet -> ensureOwnProfileFallback creates profile safely
+        // Scenario B: bootstrap & fetch return no profile. The app must not create a profile
+        // through direct REST INSERT or an RPC that is absent from the live schema.
         var ensureCalls = 0
         val orphanTransport = object : FakeSupabaseTransport() {
             override suspend fun signInWithCredentials(
@@ -657,25 +658,16 @@ class PhoneProfileLinkingAndRecoveryTest {
                 account: LocalAccountEntity
             ): TransportCallResult<ServerAccountStatus> {
                 ensureCalls++
-                return TransportCallResult.Success(
-                    ServerAccountStatus(
-                        found = true,
-                        profileId = "prof-ensured-2",
-                        localUserId = "loc-ensured-2",
-                        displayName = "حساب جديد",
-                        phone = "+967778383570",
-                        accountStatus = "TRIAL",
-                        canWrite = true,
-                        serverNow = nowMs,
-                        ownerAuthUserId = session.userId,
-                        linkedAuthUserIds = listOf(session.userId)
-                    )
+                return TransportCallResult.HttpError(
+                    409,
+                    "PROFILE_BOOTSTRAP_REQUIRED: profile creation must use the trusted bootstrap RPC",
+                    false
                 )
             }
         }
         SyncManager.setTestHooks(testTransport = orphanTransport, isOnline = { true }, wallClock = { nowMs })
         val orphanRes = SyncManager.signInCloudCredentials(context, "+967778383570", "Secret#123")
-        assertTrue("Phone sign-in must auto-create missing profile via ensureOwnProfileFallback: $orphanRes", orphanRes is AuthActionResult.Success)
+        assertTrue("Phone sign-in must fail safely when trusted bootstrap and profile lookup both fail: $orphanRes", orphanRes is AuthActionResult.Error)
         assertEquals(1, ensureCalls)
     }
 
