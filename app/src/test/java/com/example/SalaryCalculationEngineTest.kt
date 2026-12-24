@@ -278,6 +278,39 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pdfSummarySeparatesBonusAndDeductionTotals() {
+        val start = dayAt(2026, Calendar.APRIL, 1)
+        val now = dayAt(2026, Calendar.APRIL, 2, hour = 18)
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = 30_000.0,
+            startWorkDate = start,
+            currency = "ريال يمني"
+        )
+        val transactions = listOf(
+            Transaction(type = "BONUS", amount = 500.0, timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 10)),
+            Transaction(type = "DEDUCTION", amount = 200.0, timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 11))
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = transactions,
+            nowMs = now
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = transactions,
+            metrics = metrics,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            nowMs = now
+        )
+        assertTrue(html.contains("إجمالي المكافآت"))
+        assertTrue(html.contains("إجمالي الخصومات"))
+        assertTrue(html.contains("+500"))
+        assertTrue(html.contains("-200"))
+    }
+
+    @Test
     fun stopWorkDatePreventsAccrualAfterStopInBothLiveAndWorkerBreakdown() {
         val day1 = dayAt(2026, Calendar.APRIL, 1)
         val day4 = dayAt(2026, Calendar.APRIL, 4)
