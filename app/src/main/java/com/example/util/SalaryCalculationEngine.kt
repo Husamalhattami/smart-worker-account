@@ -36,6 +36,9 @@ data class SettlementRepairResult(
 
 object SalaryCalculationEngine {
 
+    private fun safeSignedAmount(value: Double): Double = value.takeIf { it.isFinite() } ?: 0.0
+    private fun safeNonNegativeAmount(value: Double): Double = value.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+
     fun startOfDayMs(timestampMs: Long): Long {
         return Calendar.getInstance().apply {
             timeInMillis = timestampMs
@@ -78,13 +81,118 @@ object SalaryCalculationEngine {
         return startOfDayMs(ms1) == startOfDayMs(ms2)
     }
 
+    /** A settlement timestamp is the immutable end boundary for all earlier financial rows. */
+    fun isFinancialDateClosed(timestampMs: Long, txList: List<Transaction>): Boolean {
+        return txList.any { !it.isDeleted && it.type == "SETTLEMENT" && it.amount.isFinite() && timestampMs <= it.timestamp }
+    }
+
+    fun isSystemManagedFinancialTransaction(transaction: Transaction): Boolean =
+        transaction.type == "OPENING_BALANCE" || transaction.type == "SETTLEMENT"
+
+    fun isValidManualTransaction(type: String, amount: Double): Boolean {
+        if (!amount.isFinite()) return false
+        return when (type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
+                amount > 0.0 && MoneyUtils.roundMoney2(amount) > 0.0
+            "ABSENCE" -> amount == 0.0 || (amount in 0.0..12.0 && MoneyUtils.roundMoney2(amount) > 0.0)
+            else -> false
+        }
+    }
+
+    fun isValidEditableFinancialTransaction(transaction: Transaction): Boolean {
+        if (isSystemManagedFinancialTransaction(transaction)) return false
+        if (!isValidFinancialTransaction(transaction)) return false
+        return when (transaction.type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
+                transaction.amount > 0.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0
+            "ABSENCE" -> transaction.amount == 0.0 ||
+                (transaction.amount in 0.0..12.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0)
+            // Preserve legacy piece-work rows whose stored amount predates unit-price snapshots.
+            "PIECE_WORK" -> transaction.amount.isFinite() && MoneyUtils.roundMoney2(transaction.amount) > 0.0
+            else -> false
+        }
+    }
+
+    fun canDeleteFinancialTransaction(transaction: Transaction, allTransactions: List<Transaction>): Boolean =
+        !transaction.isDeleted &&
+            !isSystemManagedFinancialTransaction(transaction) &&
+            !isFinancialDateClosed(transaction.timestamp, allTransactions)
+
+    fun canEditFinancialTransaction(
+        existing: Transaction,
+        updated: Transaction,
+        allTransactions: List<Transaction>
+    ): Boolean =
+        !existing.isDeleted &&
+            existing.clientUuid == updated.clientUuid &&
+            existing.type == updated.type &&
+            !isSystemManagedFinancialTransaction(existing) &&
+            !isFinancialDateClosed(existing.timestamp, allTransactions) &&
+            !isFinancialDateClosed(updated.timestamp, allTransactions) &&
+            updated.timestamp > 0L &&
+            isValidEditableFinancialTransaction(updated)
+
+    fun hasValidPieceWorkSnapshot(transaction: Transaction): Boolean {
+        if (transaction.type != "PIECE_WORK") return false
+        val normalizedUnitPrice = MoneyUtils.roundMoney2(transaction.pieceUnitPrice)
+        if (!transaction.pieceQuantity.isFinite() || transaction.pieceQuantity <= 0.0 ||
+            !transaction.pieceUnitPrice.isFinite() || normalizedUnitPrice <= 0.0
+        ) return false
+        return (transaction.pieceQuantity * normalizedUnitPrice).isFinite()
+    }
+
+    /** Authoritative two-decimal amount used in cloud sync payloads. */
+    fun financialAmountForSync(transaction: Transaction): Double =
+        if (hasValidPieceWorkSnapshot(transaction)) {
+            MoneyUtils.roundMoney2(
+                transaction.pieceQuantity * MoneyUtils.roundMoney2(transaction.pieceUnitPrice)
+            )
+        } else {
+            MoneyUtils.roundMoney2(transaction.amount)
+        }
+
+    /** Reject malformed ledger rows before they can poison financial totals. */
+    fun isValidFinancialTransaction(tx: Transaction): Boolean {
+        if (tx.isDeleted || !tx.amount.isFinite()) return false
+        if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return true
+        if (tx.type == "ABSENCE") return tx.amount.isFinite() && (tx.amount == 0.0 || (tx.amount in 0.0..12.0 && MoneyUtils.roundMoney2(tx.amount) > 0.0))
+        if (tx.type == "PIECE_WORK") {
+            if (!tx.pieceQuantity.isFinite() || tx.pieceQuantity < 0.0 ||
+                !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice < 0.0
+            ) return false
+            if (hasValidPieceWorkSnapshot(tx)) return resolvePieceWorkAmount(tx) > 0.0
+            // Legacy local rows may contain a stored amount without a complete unit-price snapshot.
+            return MoneyUtils.roundMoney2(tx.amount) > 0.0
+        }
+        return tx.type in setOf("SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION") &&
+            tx.amount.isFinite() && MoneyUtils.roundMoney2(tx.amount) > 0.0
+    }
+
+    /** Use quantity × unit price as the authoritative value for structured piece-work rows. */
+    fun resolvePieceWorkAmount(tx: Transaction): Double {
+        if (tx.type != "PIECE_WORK" || !tx.pieceQuantity.isFinite() || tx.pieceQuantity < 0.0 ||
+            !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice < 0.0
+        ) return 0.0
+        if (hasValidPieceWorkSnapshot(tx)) {
+            val raw = tx.pieceQuantity * MoneyUtils.roundMoney2(tx.pieceUnitPrice)
+            if (!raw.isFinite() || raw <= 0.0) return 0.0
+            return raw
+        }
+        return if (tx.amount.isFinite() && tx.amount > 0.0) MoneyUtils.roundMoney2(tx.amount) else 0.0
+    }
+
+    fun formatDecimalInput(value: Double): String {
+        if (!value.isFinite()) return ""
+        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+    }
+
     fun resolveDailyRateForDay(
         dayMidnightMs: Long,
         settings: SalarySettings,
         salaryHistories: List<SalaryHistory>
     ): Double {
         val activeHist = salaryHistories.asSequence()
-            .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
+            .filter { !it.isDeleted && it.dailyRate.isFinite() && it.dailyRate >= 0.0 && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
             .maxWithOrNull(
                 compareBy<SalaryHistory>(
                     { startOfDayMs(it.effectiveStartDate) },
@@ -92,7 +200,7 @@ object SalaryCalculationEngine {
                     { it.id }
                 )
             )
-        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
+        return activeHist?.dailyRate ?: if (settings.monthlySalary.isFinite() && settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
     }
 
     fun resolveMonthlySalaryForDay(
@@ -101,7 +209,7 @@ object SalaryCalculationEngine {
         salaryHistories: List<SalaryHistory>
     ): Double {
         val activeHist = salaryHistories.asSequence()
-            .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
+            .filter { !it.isDeleted && it.monthlySalary.isFinite() && it.monthlySalary >= 0.0 && startOfDayMs(it.effectiveStartDate) <= dayMidnightMs }
             .maxWithOrNull(
                 compareBy<SalaryHistory>(
                     { startOfDayMs(it.effectiveStartDate) },
@@ -109,7 +217,7 @@ object SalaryCalculationEngine {
                     { it.id }
                 )
             )
-        return activeHist?.monthlySalary ?: settings.monthlySalary
+        return activeHist?.monthlySalary ?: settings.monthlySalary.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
 
     fun resolveSpendingAmountForDay(
@@ -119,7 +227,7 @@ object SalaryCalculationEngine {
     ): Double {
         val targetDay = startOfDayMs(dayMidnightMs)
         val activeHist = spendingHistories.asSequence()
-            .filter { !it.isDeleted && startOfDayMs(it.effectiveStartDate) <= targetDay }
+            .filter { !it.isDeleted && it.dailyAmount.isFinite() && it.dailyAmount >= 0.0 && startOfDayMs(it.effectiveStartDate) <= targetDay }
             .maxWithOrNull(
                 compareBy<SpendingHistory>(
                     { startOfDayMs(it.effectiveStartDate) },
@@ -127,7 +235,7 @@ object SalaryCalculationEngine {
                     { it.id }
                 )
             )
-        return activeHist?.dailyAmount ?: settings.standardSpendingAmount
+        return activeHist?.dailyAmount ?: settings.standardSpendingAmount.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
     }
 
     fun resolveDailyRateAtTimestamp(
@@ -136,9 +244,9 @@ object SalaryCalculationEngine {
         salaryHistories: List<SalaryHistory>
     ): Double {
         val activeHist = salaryHistories.asSequence()
-            .filter { !it.isDeleted && it.effectiveStartDate <= timestampMs }
+            .filter { !it.isDeleted && it.dailyRate.isFinite() && it.dailyRate >= 0.0 && it.effectiveStartDate <= timestampMs }
             .maxByOrNull { it.effectiveStartDate }
-        return activeHist?.dailyRate ?: if (settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
+        return activeHist?.dailyRate ?: if (settings.monthlySalary.isFinite() && settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
     }
 
     fun calculateSalaryMetrics(
@@ -169,7 +277,7 @@ object SalaryCalculationEngine {
 
         // Only active transactions within [activePeriodStart, effectiveEndMs], never deleted, never future/post-stop
         val activeTxList = txList.filter {
-            !it.isDeleted &&
+            isValidFinancialTransaction(it) &&
                 it.timestamp >= activePeriodStart &&
                 it.timestamp <= effectiveEndMs &&
                 it.type != "SETTLEMENT" &&
@@ -218,7 +326,7 @@ object SalaryCalculationEngine {
 
             val totalAbsenceHours = validAbsenceTxs.sumOf {
                 if (it.amount <= 0.0) 12.0 else it.amount
-            } + (settings.priorAbsenceCount * 12.0)
+            } + (maxOf(0, settings.priorAbsenceCount) * 12.0)
 
             for (tx in validAbsenceTxs) {
                 val txDayMs = startOfDayMs(tx.timestamp)
@@ -232,14 +340,16 @@ object SalaryCalculationEngine {
                 }
             }
             // Prior absence count always belongs to accumulated prior days
-            priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * currentHourlyRate
+            priorAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * currentHourlyRate
 
             absenceCount = totalAbsenceHours / 12.0
         }
 
-        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
-        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
+        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + safeNonNegativeAmount(settings.priorSpendingsAmount)
+        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + safeNonNegativeAmount(settings.priorDrawsAmount)
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalOtherDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val workedDays = if (isPieceMode) {
             pieceWorkTxs.map { startOfDayMs(it.timestamp) }.distinct().size.toDouble()
@@ -252,20 +362,20 @@ object SalaryCalculationEngine {
         // - Today's earnings (== todayMidnightMs) remain pending and are NOT added to accumulatedEarned
         //   or netBalance until the date automatically transitions to the next day.
         val accumulatedEarned = if (isPieceMode) {
-            priorPieceWorkTxs.sumOf { it.amount }
+            priorPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
             maxOf(0.0, priorGrossEarned - priorAbsenceDeduction)
         }
         val todayPendingEarned = if (isPieceMode) {
-            todayPieceWorkTxs.sumOf { it.amount }
+            todayPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
             maxOf(0.0, todayGrossEarned - todayAbsenceDeduction)
         }
 
         val netBalance = if (settings.isSpendingDeductedFromSalary) {
-            accumulatedEarned + settings.openingBalance + totalDeposits - totalSpendings - totalDraws
+            accumulatedEarned + safeSignedAmount(settings.openingBalance) + totalDeposits + totalBonuses - totalSpendings - totalDraws - totalOtherDeductions
         } else {
-            accumulatedEarned + settings.openingBalance + totalDeposits - totalDraws
+            accumulatedEarned + safeSignedAmount(settings.openingBalance) + totalDeposits + totalBonuses - totalDraws - totalOtherDeductions
         }
 
         val pieceTypeSummaries = if (isPieceMode && pieceWorkTxs.isNotEmpty()) {
@@ -275,7 +385,7 @@ object SalaryCalculationEngine {
                         pieceName = name,
                         totalQuantity = items.sumOf { it.pieceQuantity },
                         unitPrice = items.lastOrNull()?.pieceUnitPrice ?: 0.0,
-                        totalEarned = MoneyUtils.roundMoney2(items.sumOf { it.amount })
+                        totalEarned = MoneyUtils.roundMoney2(items.sumOf(::resolvePieceWorkAmount))
                     )
                 }
         } else {
@@ -293,14 +403,16 @@ object SalaryCalculationEngine {
             totalDeposits = MoneyUtils.roundMoney2(totalDeposits),
             earnedSalary = MoneyUtils.roundMoney2(accumulatedEarned),
             netBalance = MoneyUtils.roundMoney2(netBalance),
-            openingBalance = MoneyUtils.roundMoney2(settings.openingBalance),
+            openingBalance = MoneyUtils.roundMoney2(safeSignedAmount(settings.openingBalance)),
             totalPiecesProduced = totalPiecesProduced,
             workMode = settings.workMode,
             pieceTypeSummaries = pieceTypeSummaries,
             accumulatedEarned = MoneyUtils.roundMoney2(accumulatedEarned),
             todayPendingEarned = MoneyUtils.roundMoney2(todayPendingEarned),
             todayPiecesProduced = todayPiecesProduced,
-            todayAbsenceDeduction = MoneyUtils.roundMoney2(todayAbsenceDeduction)
+            todayAbsenceDeduction = MoneyUtils.roundMoney2(todayAbsenceDeduction),
+            totalBonuses = MoneyUtils.roundMoney2(totalBonuses),
+            totalOtherDeductions = MoneyUtils.roundMoney2(totalOtherDeductions)
         )
     }
 
@@ -312,7 +424,7 @@ object SalaryCalculationEngine {
         cutoffDateMs: Long,
         nowMs: Long = System.currentTimeMillis()
     ): WorkerBalanceBreakdownResult {
-        val activeTxsAll = txList.filter { !it.isDeleted }
+        val activeTxsAll = txList.filter(::isValidFinancialTransaction)
         val activeLeaves = leaves.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
 
@@ -331,8 +443,8 @@ object SalaryCalculationEngine {
         // Never treat post-settlement settings.openingBalance as the pre-first-settlement opening amount
         val hasAnySettlement = activeTxsAll.any { it.type == "SETTLEMENT" }
         val initialOpeningAmount = when {
-            openingTx != null -> openingTx.amount
-            !hasAnySettlement -> settings.openingBalance
+            openingTx != null -> safeSignedAmount(openingTx.amount)
+            !hasAnySettlement -> safeSignedAmount(settings.openingBalance)
             else -> 0.0
         }
 
@@ -376,8 +488,8 @@ object SalaryCalculationEngine {
 
         if (settings.workMode == "PIECE") {
             val pieceTxs = activeTxs.filter { it.type == "PIECE_WORK" }
-            priorEarned = pieceTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }.sumOf { it.amount }
-            todayEarned = pieceTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }.sumOf { it.amount }
+            priorEarned = pieceTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }.sumOf(::resolvePieceWorkAmount)
+            todayEarned = pieceTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }.sumOf(::resolvePieceWorkAmount)
             totalPieces = pieceTxs.sumOf { it.pieceQuantity }
         } else {
             val calcCal = Calendar.getInstance().apply { timeInMillis = baseStartMs }
@@ -408,18 +520,20 @@ object SalaryCalculationEngine {
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            if (priorSettlement == null && settings.priorAbsenceCount > 0) {
+            if (priorSettlement == null && maxOf(0, settings.priorAbsenceCount) > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                priorAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (currentDailyRate / 12.0)
             }
         }
 
-        val priorSpendings = if (priorSettlement == null) settings.priorSpendingsAmount else 0.0
-        val priorDraws = if (priorSettlement == null) settings.priorDrawsAmount else 0.0
+        val priorSpendings = if (priorSettlement == null) safeNonNegativeAmount(settings.priorSpendingsAmount) else 0.0
+        val priorDraws = if (priorSettlement == null) safeNonNegativeAmount(settings.priorDrawsAmount) else 0.0
 
         val totalSpendings = activeTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + priorSpendings
         val totalDraws = activeTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + priorDraws
         val totalDeposits = activeTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxs.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalOtherDeductions = activeTxs.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val accumulatedEarned = maxOf(0.0, priorEarned - priorAbsenceDeduction)
         val todayPendingEarned = if (settings.workMode == "PIECE") {
@@ -428,10 +542,10 @@ object SalaryCalculationEngine {
             maxOf(0.0, todayEarned - todayAbsenceDeduction)
         }
         val effectiveSpendings = if (settings.isSpendingDeductedFromSalary) totalSpendings else 0.0
-        val netBalance = baseOpening + accumulatedEarned + totalDeposits - effectiveSpendings - totalDraws
-        val totalCreditSide = priorEarned + totalDeposits + (if (baseOpening > 0) baseOpening else 0.0)
+        val netBalance = baseOpening + accumulatedEarned + totalDeposits + totalBonuses - effectiveSpendings - totalDraws - totalOtherDeductions
+        val totalCreditSide = priorEarned + totalDeposits + totalBonuses + (if (baseOpening > 0) baseOpening else 0.0)
         val effectiveAbsenceDed = minOf(priorAbsenceDeduction, priorEarned)
-        val totalDebitSide = effectiveSpendings + totalDraws + effectiveAbsenceDed +
+        val totalDebitSide = effectiveSpendings + totalDraws + totalOtherDeductions + effectiveAbsenceDed +
             (if (baseOpening < 0) kotlin.math.abs(baseOpening) else 0.0)
 
         return WorkerBalanceBreakdownResult(
@@ -451,7 +565,7 @@ object SalaryCalculationEngine {
         leaves: List<LeaveRecord>,
         cutOffDateMs: Long
     ): SettlementComputation {
-        val activeTxsAll = txList.filter { !it.isDeleted }
+        val activeTxsAll = txList.filter(::isValidFinancialTransaction)
         val activeLeaves = leaves.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
 
@@ -464,9 +578,9 @@ object SalaryCalculationEngine {
         val openingBaselineTx = if (!hasBaselineTx) {
             Transaction(
                 type = "OPENING_BALANCE",
-                amount = settings.openingBalance,
+                amount = safeSignedAmount(settings.openingBalance),
                 timestamp = startMidnightMs,
-                voiceText = if (settings.openingBalance >= 0) "رصيد افتتاحي أول المدة (له)" else "رصيد افتتاحي أول المدة (عليه)"
+                voiceText = if (safeSignedAmount(settings.openingBalance) >= 0) "رصيد افتتاحي أول المدة (له)" else "رصيد افتتاحي أول المدة (عليه)"
             )
         } else null
 
@@ -482,7 +596,7 @@ object SalaryCalculationEngine {
         var absenceDeduction = 0.0
 
         if (settings.workMode == "PIECE") {
-            totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+            totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf(::resolvePieceWorkAmount)
         } else {
             val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
@@ -502,21 +616,23 @@ object SalaryCalculationEngine {
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            if (settings.priorAbsenceCount > 0) {
+            if (maxOf(0, settings.priorAbsenceCount) > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                absenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (currentDailyRate / 12.0)
             }
         }
 
-        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
-        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
+        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + safeNonNegativeAmount(settings.priorSpendingsAmount)
+        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + safeNonNegativeAmount(settings.priorDrawsAmount)
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalOtherDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val netEarnedAfterAbsence = maxOf(0.0, totalEarnedSalary - absenceDeduction)
         val netSettlementBalance = if (settings.isSpendingDeductedFromSalary) {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalSpendings - totalDraws
+            safeSignedAmount(settings.openingBalance) + netEarnedAfterAbsence + totalDeposits + totalBonuses - totalSpendings - totalDraws - totalOtherDeductions
         } else {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalDraws
+            safeSignedAmount(settings.openingBalance) + netEarnedAfterAbsence + totalDeposits + totalBonuses - totalDraws - totalOtherDeductions
         }
 
         val nextPeriodStartMs = Calendar.getInstance().apply {
@@ -545,7 +661,7 @@ object SalaryCalculationEngine {
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList()
     ): SettlementRepairResult {
-        val activeAll = txList.filter { !it.isDeleted }
+        val activeAll = txList.filter(::isValidFinancialTransaction)
         val settlementTxs = activeAll.filter { it.type == "SETTLEMENT" }.sortedBy { it.timestamp }
         if (settlementTxs.isEmpty()) {
             return SettlementRepairResult(emptyList(), null, changed = false)
@@ -556,7 +672,7 @@ object SalaryCalculationEngine {
         val openingTx = activeAll.firstOrNull { it.type == "OPENING_BALANCE" }
         val firstSettlementMs = settlementTxs.first().timestamp
 
-        val initialOpening = openingTx?.amount ?: 0.0
+        val initialOpening = openingTx?.amount?.let(::safeSignedAmount) ?: 0.0
 
         val nonSettlementFirstMs = activeAll
             .filter { it.type != "SETTLEMENT" }
@@ -593,7 +709,7 @@ object SalaryCalculationEngine {
             var periodAbsenceDeduction = 0.0
 
             if (settings.workMode == "PIECE") {
-                periodEarned = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+                periodEarned = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf(::resolvePieceWorkAmount)
             } else {
                 val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
                 while (calcCal.timeInMillis <= cutoffMidnightMs) {
@@ -613,25 +729,27 @@ object SalaryCalculationEngine {
                     calcCal.add(Calendar.DAY_OF_YEAR, 1)
                 }
 
-                if (isFirstPeriod && settings.priorAbsenceCount > 0) {
+                if (isFirstPeriod && maxOf(0, settings.priorAbsenceCount) > 0) {
                     val rate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                    periodAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (rate / 12.0)
+                    periodAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (rate / 12.0)
                 }
             }
 
-            val priorSpend = if (isFirstPeriod) settings.priorSpendingsAmount else 0.0
-            val priorDraw = if (isFirstPeriod) settings.priorDrawsAmount else 0.0
+            val priorSpend = if (isFirstPeriod) safeNonNegativeAmount(settings.priorSpendingsAmount) else 0.0
+            val priorDraw = if (isFirstPeriod) safeNonNegativeAmount(settings.priorDrawsAmount) else 0.0
 
             val periodSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + priorSpend
             val periodDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + priorDraw
             val periodDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+            val periodBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+            val periodOtherDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
             val netEarned = maxOf(0.0, periodEarned - periodAbsenceDeduction)
             val calculatedNetBalance = MoneyUtils.roundMoney2(
                 if (settings.isSpendingDeductedFromSalary) {
-                    prevOpening + netEarned + periodDeposits - periodSpendings - periodDraws
+                    prevOpening + netEarned + periodDeposits + periodBonuses - periodSpendings - periodDraws - periodOtherDeductions
                 } else {
-                    prevOpening + netEarned + periodDeposits - periodDraws
+                    prevOpening + netEarned + periodDeposits + periodBonuses - periodDraws - periodOtherDeductions
                 }
             )
 
@@ -648,7 +766,7 @@ object SalaryCalculationEngine {
             isFirstPeriod = false
         }
 
-        val openingChanged = kotlin.math.abs(settings.openingBalance - finalSettlementNet) > 0.01
+        val openingChanged = kotlin.math.abs(safeSignedAmount(settings.openingBalance) - finalSettlementNet) > 0.01
         return SettlementRepairResult(
             updatedSettlements = updatedSettlements,
             updatedOpeningBalance = if (openingChanged) finalSettlementNet else null,

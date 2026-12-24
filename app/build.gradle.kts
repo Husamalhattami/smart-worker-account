@@ -80,6 +80,9 @@ android {
       isIncludeAndroidResources = true
       all {
         it.maxHeapSize = "2048m"
+        // Use Maven Central's canonical host for Robolectric's runtime Android artifacts.
+        // This avoids the repo1.maven.org mirror being intermittently unreachable in CI.
+        it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
       }
     }
   }
@@ -168,4 +171,11 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// Robolectric downloads its Android runtime artifacts during test execution.
+// Use Maven Central's canonical host so CI is not dependent on the repo1 alias.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    systemProperty("robolectric.dependency.repo.id", "central")
 }
