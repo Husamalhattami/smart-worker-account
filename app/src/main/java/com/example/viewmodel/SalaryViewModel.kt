@@ -2045,14 +2045,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _isAdminLoading.value = true
             try {
                 val res = SyncManager.adminGrantReferralReward(getApplication(), request)
-                val queuedSmsStatuses = setOf("PENDING", "PROCESSING", "SENDING", "SENT", "FAILED", "RETRY", "REJECTED", "CANCELLED")
                 val smsWasQueued = request.queueSms && when (res) {
-                    is AdminActionResult.Success -> {
+                    is AdminActionResult.Success -> InviteReferralHelper.isRewardSmsRequestQueued(
                         res.data.referrals
                             .firstOrNull { it.invitedProfileId == request.invitedProfileId }
-                            ?.smsStatus
-                            ?.uppercase() in queuedSmsStatuses
-                    }
+                            ?.smsStatus.orEmpty()
+                    )
                     is AdminActionResult.Error -> false
                 }
                 val msg = when {
