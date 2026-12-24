@@ -482,7 +482,7 @@ fun CloudAuthDialog(
                                                 )
                                                 return@Button
                                             }
-                                            if (!SupabaseClient.isValidAuthContact(contactTrim)) {
+                                            if (!SupabaseClient.isValidEmailAddress(contactTrim)) {
                                                 validationError = AppErrorFormatter.withCode(
                                                     "يرجى إدخال بريد إلكتروني صحيح",
                                                     "AUTH-VAL-EMAIL"
