@@ -3441,8 +3441,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 if (!enforceWriteAccess()) return@withLock
 
                 val cutoffDayMs = SalaryCalculationEngine.startOfDayMs(cutOffDateMs)
-                val todayStartMs = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
-                if (cutoffDayMs >= todayStartMs) {
+                if (!SalaryCalculationEngine.canClosePeriodThrough(cutoffDayMs, System.currentTimeMillis())) {
                     _userNotice.tryEmit("⚠️ لا يمكن إقفال الفترة على اليوم الحالي؛ مستحقات اليوم تبقى معلّقة حتى إغلاق تقريره.")
                     return@withLock
                 }
@@ -3451,9 +3450,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val workerKey = activeUser.value?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: currentSettings.employeeName.trim().ifBlank { "default" }
-                val settlementClientUuid = UUID.nameUUIDFromBytes(
-                    "settlement:$workerKey:$cutoffDayMs".toByteArray(Charsets.UTF_8)
-                ).toString()
+                val settlementClientUuid = SalaryCalculationEngine.settlementClosureClientUuid(
+                    workerKey,
+                    cutoffDayMs
+                )
                 val nextPeriodStartMs = Calendar.getInstance().apply {
                     timeInMillis = cutoffDayMs
                     add(Calendar.DAY_OF_YEAR, 1)
