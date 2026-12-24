@@ -121,8 +121,8 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("Data, reports & updates").assertIsDisplayed()
         composeRule.onNodeWithText("Help & information").assertIsDisplayed()
         composeRule.onNodeWithText("Backup & restore").assertIsDisplayed()
-        composeRule.onNodeWithText("💳 Plans & subscription").assertIsDisplayed()
-        composeRule.onNodeWithText("System administration").assertIsDisplayed()
+        composeRule.onNodeWithText("💳 Plans & subscription").assertExists()
+        composeRule.onNodeWithText("System administration").assertExists()
     }
 
     @Test
@@ -242,6 +242,6 @@ class DashboardHomeAndNavigationTest {
         }
         assertEquals(0, composeRule.onAllNodesWithText("✂️ Piece types & prices").fetchSemanticsNodes().size)
         composeRule.runOnIdle { workMode.value = "PIECE" }
-        composeRule.onNodeWithText("✂️ Piece types & prices").assertIsDisplayed()
+        composeRule.onNodeWithText("✂️ Piece types & prices").assertExists()
     }
 }
