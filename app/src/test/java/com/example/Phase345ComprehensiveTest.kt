@@ -317,6 +317,7 @@ class Phase345ComprehensiveTest {
             assertEquals(0, loaded.employeeNumber)
             assertEquals("", loaded.contactPhone)
             assertEquals("", loaded.contactEmail)
+            assertNull(loaded.dailyApprovalStartDate)
             assertEquals("", loaded.employeeNotes)
         } finally {
             migrated.close()
