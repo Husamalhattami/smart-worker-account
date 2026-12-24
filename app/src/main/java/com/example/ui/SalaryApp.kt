@@ -2852,7 +2852,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String, appLanguage: String =
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "localizedDashboardLabel(appLanguage, "$totalPiecesFormatted قطعة", "$totalPiecesFormatted pieces", "$totalPiecesFormatted pièces", "$totalPiecesFormatted ٹکڑے")",
+                                text = localizedDashboardLabel(appLanguage, "$totalPiecesFormatted قطعة", "$totalPiecesFormatted pieces", "$totalPiecesFormatted pièces", "$totalPiecesFormatted ٹکڑے"),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = EmeraldGreen,
