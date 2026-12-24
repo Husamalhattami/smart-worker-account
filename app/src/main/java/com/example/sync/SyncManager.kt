@@ -925,10 +925,10 @@ object SyncManager {
      * Keeps the cloud local_worker_key stable when the user changes the employee's display name.
      * The map is local display name -> stable cloud key, allowing child rows to stay attached.
      */
-    fun recordWorkerRenameAlias(context: Context, localWorkerName: String, cloudWorkerKey: String) {
+    fun recordWorkerRenameAlias(context: Context, localWorkerName: String, cloudWorkerKey: String): Boolean {
         val localName = localWorkerName.trim()
         val cloudKey = cloudWorkerKey.trim()
-        if (localName.isBlank() || cloudKey.isBlank()) return
+        if (localName.isBlank() || cloudKey.isBlank()) return false
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
         val aliases = try {
             JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
@@ -947,7 +947,7 @@ object SyncManager {
         }
         keysToRemove.forEach { aliases.remove(it) }
         aliases.put(localName, cloudKey)
-        prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
+        return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
     }
 
     fun resolveCloudWorkerKey(context: Context, localWorkerName: String): String {
