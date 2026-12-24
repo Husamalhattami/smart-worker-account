@@ -3006,24 +3006,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                usersSet.add(trimmedName)
-                sharedPrefs.edit()
-                    .putStringSet("registered_users", usersSet)
-                    .putString("active_user", trimmedName)
-                    .apply()
-
-                withContext(Dispatchers.Main) {
-                    refreshEmployeeNumbersMap()
-                    registeredUsers.value = usersSet.toList().sorted()
-                    activeUser.value = trimmedName
-                }
-
+                // Prepare the worker database before publishing the worker in the registered list.
+                // This prevents a failed save from leaving a visible but incomplete employee account.
                 AppDatabase.closeDatabaseForUser(trimmedName)
-
                 val newRepo = getRepoForUser(trimmedName)
-                withContext(Dispatchers.Main) {
-                    currentRepoFlow.value = newRepo
-                }
 
                 if (isBrandNew) {
                     newRepo.deleteAllTransactions()
@@ -3073,6 +3059,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
+                usersSet.add(trimmedName)
+                sharedPrefs.edit()
+                    .putStringSet("registered_users", usersSet)
+                    .putString("active_user", trimmedName)
+                    .apply()
+
+                withContext(Dispatchers.Main) {
+                    refreshEmployeeNumbersMap()
+                    registeredUsers.value = usersSet.toList().sorted()
+                    activeUser.value = trimmedName
+                    currentRepoFlow.value = newRepo
+                }
+
                 if (isBrandNew) {
                     recordGuestOperationIfNeeded("worker:$trimmedName")
                 }
@@ -3156,7 +3155,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val oldDb = AppDatabase.getDatabaseForUser(getApplication(), oldTrim)
-                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(id = 1, employeeName = oldTrim)
+                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect()
+                    ?: SalarySettings(id = 1, employeeName = oldTrim)
                 val lockedNumber = oldSettings.employeeNumber
                 val updatedSettings = oldSettings.copy(
                     employeeName = newTrim,
@@ -3164,32 +3164,70 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAt = System.currentTimeMillis(),
                     syncState = "PENDING"
                 )
-                oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), oldTrim, updatedSettings)
 
+                // Copy first and verify the copied SQLite database before changing registry state
+                // or deleting the source database. A failed copy must never destroy the old worker.
+                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
+                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
+                if (oldDbName != newDbName) {
+                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
+                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
+                    if (!oldFile.exists()) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ تعذر تغيير اسم الموظف: قاعدة بيانات العامل الأصلية غير موجودة، ولم يتم حذف أي بيانات.")
+                        }
+                        return@launch
+                    }
+                    if (newFile.exists()) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("⚠️ تعذر تغيير الاسم لأن هناك قاعدة بيانات موجودة مسبقاً بالاسم الجديد. لم يتم استبدالها أو حذف بيانات العامل الأصلي.")
+                        }
+                        return@launch
+                    }
+
+                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
+                    AppDatabase.closeDatabaseForUser(newTrim)
+                    val copied = AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = true)
+                    val integrity = if (copied) AppDatabase.verifySqliteFileIntegrity(newFile) else false to "فشل نسخ قاعدة البيانات."
+                    val preview = if (integrity.first) AppDatabase.readWorkerPreviewFromSqlite(newFile) else null
+                    val copiedWorkerMatches = preview?.employeeName?.equals(oldTrim, ignoreCase = true) == true ||
+                        (preview?.employeeName.isNullOrBlank() && oldSettings.employeeName.isBlank())
+                    if (!copied || !integrity.first || !copiedWorkerMatches) {
+                        newFile.delete()
+                        File(newFile.path + "-wal").delete()
+                        File(newFile.path + "-shm").delete()
+                        File(newFile.path + "-journal").delete()
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ فشل التحقق من نسخة قاعدة البيانات بعد تغيير الاسم. تم الاحتفاظ بقاعدة البيانات الأصلية دون حذف.")
+                        }
+                        return@launch
+                    }
+
+                    val renamedDb = AppDatabase.getDatabaseForUser(getApplication(), newTrim)
+                    renamedDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+                    AppDatabase.checkpointAndCloseForUser(getApplication(), newTrim)
+
+                    // Source is removed only after destination copy and integrity verification succeed.
+                    if (!oldFile.delete()) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("⚠️ تم تجهيز قاعدة البيانات بالاسم الجديد، لكن تعذر حذف الملف القديم. لم تُحذف بيانات العامل.")
+                        }
+                        return@launch
+                    }
+                    File(oldFile.path + "-wal").delete()
+                    File(oldFile.path + "-shm").delete()
+                    File(oldFile.path + "-journal").delete()
+                } else {
+                    oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+                }
+
+                SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
                 com.example.util.EmployeeRegistryManager.transferNumberOnRename(
                     prefs = sharedPrefs,
                     oldName = oldTrim,
                     newName = newTrim,
                     fallbackNumber = lockedNumber
                 )
-
-                // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves stay intact
-                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
-                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
-                if (oldDbName != newDbName) {
-                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
-                    AppDatabase.closeDatabaseForUser(newTrim)
-                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
-                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
-                    if (oldFile.exists()) {
-                        AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = false)
-                        oldFile.delete()
-                        File(oldFile.path + "-wal").delete()
-                        File(oldFile.path + "-shm").delete()
-                        File(oldFile.path + "-journal").delete()
-                    }
-                }
 
                 usersSet.removeAll { it.equals(oldTrim, ignoreCase = true) }
                 usersSet.add(newTrim)
@@ -3232,11 +3270,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val (checkResult, existingEmpNumber) = withContext(Dispatchers.IO) {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), trimmedName)
                 val settings = uDb.salaryDao().getSalarySettingsDirect()
-                val txCount = uDb.transactionDao().getAllTransactionsDirect().size
-                val shCount = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect().size
-                val sphCount = uDb.spendingHistoryDao().getAllSpendingHistoriesDirect().size
-                val lvCount = uDb.leaveDao().getAllLeavesDirect().size
-                val ptCount = uDb.pieceTypeDao().getAllPieceTypesDirect().size
+                // Include soft-deleted rows too: they remain part of the audit/history trail
+                // and must prevent physical deletion of the worker database.
+                val txCount = uDb.transactionDao().getAllTransactionsIncludingDeletedDirect().size
+                val shCount = uDb.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().size
+                val sphCount = uDb.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect().size
+                val lvCount = uDb.leaveDao().getAllLeavesIncludingDeletedDirect().size
+                val ptCount = uDb.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().size
                 val res = com.example.util.EmployeeRegistryManager.checkCanDeleteWorker(
                     transactionCount = txCount,
                     salaryHistoryCount = shCount,
