@@ -635,7 +635,7 @@ class ComprehensiveAuditAndRedesignTest {
             File(".github/workflows/build-debug-apk.yml"),
             File("../.github/workflows/build-debug-apk.yml")
         )
-        val fixedReleaseGuard = Regex("""if:\\s*steps\\.keystore\\.outputs\\.mode\\s*==\\s*['"]fixed['"]""")
+        val fixedReleaseGuard = Regex("""if:\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
         val workflowFile = candidates.firstOrNull {
             if (!it.isFile) return@firstOrNull false
             val content = it.readText()
