@@ -1,3 +1,4 @@
+-- The Android authentication CI workflow also runs on pull requests targeting main.
 -- Section 1: Accounts and authentication verification
 -- Read-only checks. This file intentionally performs no INSERT/UPDATE/DELETE/DDL.
 -- Run in Supabase SQL Editor against the production project after auth changes.
