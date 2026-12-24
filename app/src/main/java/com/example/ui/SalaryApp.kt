@@ -830,7 +830,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     onOpenEmployees = { showWorkerAccountsDialog = true },
                     onOpenCompanySettings = { showCompanySettingsDialog = true },
                     onOpenAccounts = { showPdfOptionsDialog = true },
-                    onOpenSystemSettings = { showSettingsDialog = true }
+                    onOpenSystemSettings = { showSettingsDialog = true },
+                    appLanguage = settingsState?.appLanguage ?: "ar"
                 )
             }
 
