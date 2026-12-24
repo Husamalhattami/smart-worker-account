@@ -2959,10 +2959,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Combine settings, transactions, salaryHistories, leaves, and currentDayStartMs to compute metrics in real-time
-        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, dayStartMs ->
+        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, dailyReportApprovals, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, approvals, dayStartMs ->
             val actualSettings = settingsVal ?: SalarySettings()
             val effectiveNowMs = maxOf(System.currentTimeMillis(), dayStartMs)
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs)
+            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs, approvals)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
@@ -3621,8 +3621,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val txList = uDb.transactionDao().getAllTransactionsDirect()
                 val histories = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect()
                 val leaves = uDb.leaveDao().getAllLeavesDirect()
+                val dailyApprovals = uDb.dailyReportApprovalDao().getAllApprovalsDirect()
 
-                val breakdown = calculateWorkerBalanceBreakdownAtCutoff(uSettings, txList, histories, leaves, effectiveCutoff)
+                val breakdown = calculateWorkerBalanceBreakdownAtCutoff(
+                    uSettings, txList, histories, leaves, effectiveCutoff, dailyApprovals
+                )
                 val balance = breakdown.netBalance
 
                 val curr = if (uSettings.currency.isBlank()) "ريال" else uSettings.currency
@@ -3669,14 +3672,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
-        cutoffDateMs: Long
+        cutoffDateMs: Long,
+        dailyReportApprovals: List<com.example.data.DailyReportApproval> = emptyList()
     ): WorkerBalanceBreakdown {
         val result = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
             settings = settings,
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            cutoffDateMs = cutoffDateMs
+            cutoffDateMs = cutoffDateMs,
+            dailyReportApprovals = dailyReportApprovals
         )
         return WorkerBalanceBreakdown(
             netBalance = result.netBalance,
@@ -3693,14 +3698,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        dailyReportApprovals: List<com.example.data.DailyReportApproval> = emptyList()
     ): SalaryMetrics {
         return SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            nowMs = nowMs
+            nowMs = nowMs,
+            dailyReportApprovals = dailyReportApprovals
         )
     }
 
