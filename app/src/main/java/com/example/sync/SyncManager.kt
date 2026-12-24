@@ -1128,61 +1128,15 @@ object SyncManager {
                         )
                     )
                 }
-                // Fallback: Phone already has a separate auth.users record — create a one-time server challenge
-                // tied to the caller's Email/Google profile, then prove ownership of the phone via SMS OTP.
-                val challengeRes = transport.createPhoneLinkChallenge(context, session, cleanPhone)
-                val challengeSecret = when (challengeRes) {
-                    is TransportCallResult.Success -> challengeRes.data
-                    is TransportCallResult.HttpError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر بدء ربط رقم الهاتف المسجل مسبقاً: ${friendlyAuthError(challengeRes.message)}",
-                                AppErrorFormatter.httpCode("AUTH-LINK-CHALLENGE", challengeRes.code, challengeRes.message),
-                                replaceExisting = true
-                            )
-                        )
-                    }
-                    is TransportCallResult.NetworkError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر الاتصال بالخادم أثناء تهيئة ربط الهاتف: ${challengeRes.message}",
-                                AppErrorFormatter.networkCode("AUTH-LINK-CHALLENGE", challengeRes.message)
-                            )
-                        )
-                    }
-                    TransportCallResult.NotConfigured -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                        )
-                    }
-                }
-                when (val otpRes = transport.sendPhoneOtp(context, cleanPhone, createUser = false)) {
-                    is TransportCallResult.Success -> {
-                        pendingPhoneLinkState = PendingPhoneLinkState(
-                            phoneE164 = cleanPhone,
-                            mode = PhoneLinkMode.RELINK_EXISTING_PHONE,
-                            challengeSecret = challengeSecret,
-                            previousSession = session
-                        )
-                        PhoneOtpSendResult.Sent(cleanPhone)
-                    }
-                    is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(otpRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-OTP", otpRes.code, otpRes.message),
-                            replaceExisting = true
-                        )
+                // A phone already owned by another Auth user cannot be merged safely until
+                // the server-side multi-identity contract and RPCs are deployed.
+                return PhoneOtpSendResult.Error(
+                    AppErrorFormatter.withCode(
+                        "رقم الهاتف مرتبط بحساب آخر بالفعل. لم يتم دمج الحسابين أو تغيير بياناتهما. سجّل الدخول بالحساب المرتبط بهذا الرقم أو تواصل مع الدعم.",
+                        "AUTH-LINK-PHONE-EXISTS",
+                        replaceExisting = true
                     )
-                    is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${otpRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-OTP", otpRes.message)
-                        )
-                    )
-                    TransportCallResult.NotConfigured -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
+                )
             }
             is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
                 AppErrorFormatter.withCode(
@@ -2800,6 +2754,16 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        val sessionToRevoke = transport.getSavedSession(context)
+        if (sessionToRevoke != null && transport.isConfigured()) {
+            when (val revoke = transport.revokeCurrentSession(context, sessionToRevoke)) {
+                is TransportCallResult.Success -> Unit
+                is TransportCallResult.HttpError -> Log.w(TAG_AUTH, "Server sign-out returned HTTP ${revoke.code}: ${revoke.message.take(180)}")
+                is TransportCallResult.NetworkError -> Log.w(TAG_AUTH, "Server sign-out network failure: ${revoke.message}")
+                TransportCallResult.NotConfigured -> Unit
+            }
+        }
+        // Always clear local credentials, even when the server is unreachable.
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
