@@ -9380,6 +9380,12 @@ fun MainMenuDialog(
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
+    fun menuText(ar: String, en: String, fr: String, ur: String): String = when (appLang) {
+        AppLanguage.ARABIC -> ar
+        AppLanguage.ENGLISH -> en
+        AppLanguage.FRENCH -> fr
+        AppLanguage.URDU -> ur
+    }
 
     var isVisible by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -9512,7 +9518,7 @@ fun MainMenuDialog(
                         HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.6f), thickness = 1.dp)
 
                         // Section 0: Cloud Account, Sync & Subscription
-                        MenuSectionGroup(title = "الحساب المركزي والمزامنة والاشتراك") {
+                        MenuSectionGroup(title = menuText("الحساب المركزي والمزامنة والاشتراك", "Cloud account, sync & subscription", "Compte cloud, synchronisation et abonnement", "کلاؤڈ اکاؤنٹ، ہم وقت سازی اور سبسکرپشن")) {
                             MenuOptionCard(
                                 title = "☁️ الحساب السحابي والمزامنة",
                                 subtitle = "حالة الحساب، النسخ التلقائي، واستعادة البيانات عبر الأجهزة",
@@ -9546,7 +9552,7 @@ fun MainMenuDialog(
                         }
 
                         // Section 1: Settings & Customization
-                        MenuSectionGroup(title = "إعدادات التطبيق والحساب") {
+                        MenuSectionGroup(title = menuText("إعدادات التطبيق والحساب", "App and account settings", "Paramètres de l’application et du compte", "ایپ اور اکاؤنٹ کی ترتیبات")) {
                             MenuOptionCard(
                                 title = "إعدادات التطبيق",
                                 subtitle = "الأمان، العملة، والإشعارات التلقائية",
@@ -9599,7 +9605,7 @@ fun MainMenuDialog(
                         }
 
                         // Section 2: Data & Updates
-                        MenuSectionGroup(title = "البيانات والتقارير والتحديثات") {
+                        MenuSectionGroup(title = menuText("البيانات والتقارير والتحديثات", "Data, reports & updates", "Données, rapports et mises à jour", "ڈیٹا، رپورٹس اور اپ ڈیٹس")) {
                             MenuOptionCard(
                                 title = "📄 طباعة كشف أرصدة جميع العمال (PDF)",
                                 subtitle = "تصدير كشف شامل لجميع العمال المسجلين وأرصدتهم الحالية",
@@ -9626,7 +9632,7 @@ fun MainMenuDialog(
                         }
 
                         // Section 3: Help & About
-                        MenuSectionGroup(title = "المساعدة والمعلومات") {
+                        MenuSectionGroup(title = menuText("المساعدة والمعلومات", "Help & information", "Aide et informations", "مدد اور معلومات")) {
                             MenuOptionCard(
                                 title = "لمحة ودليل الاستخدام",
                                 subtitle = "شرح طريقة عمل الحسابات والتقارير المالية",
