@@ -3233,6 +3233,7 @@ fun TransactionItem(
 ) {
     val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
     val dateStr = sdf.format(Date(transaction.timestamp))
+    val isSystemManagedTransaction = SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
 
     val color = when (transaction.type) {
         "SPENDING", "DEDUCTION" -> CrimsonRed
@@ -3293,7 +3294,7 @@ fun TransactionItem(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCardClick() },
+            .clickable(enabled = !isSystemManagedTransaction) { onCardClick() },
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
@@ -6352,6 +6353,7 @@ fun EditTransactionDialog(
     onDelete: (Transaction) -> Unit
 ) {
     val context = LocalContext.current
+    val isSystemManagedTransaction = SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
     var amountInput by remember(transaction.id) {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
@@ -6419,7 +6421,7 @@ fun EditTransactionDialog(
             },
             text = {
                 Text(
-                    text = "هل أنت متأكد من رغبتك في حذف هذه العملية نهائياً؟ لا يمكن استرجاع البيانات بعد الحذف.",
+                    text = "سيتم إخفاء العملية من كشف الحساب مع الاحتفاظ بسجلها للمزامنة والمراجعة.",
                     color = LocalAppColors.current.textSub,
                     textAlign = TextAlign.Right,
                     modifier = Modifier.fillMaxWidth()
@@ -6750,6 +6752,7 @@ fun EditTransactionDialog(
                         onSave(updatedTx)
                         onDismiss()
                     },
+                    enabled = !isSystemManagedTransaction,
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -6759,6 +6762,7 @@ fun EditTransactionDialog(
                 // Delete Button
                 Button(
                     onClick = { showDeleteConfirm = true },
+                    enabled = !isSystemManagedTransaction,
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
                     modifier = Modifier.weight(1f)
                 ) {
