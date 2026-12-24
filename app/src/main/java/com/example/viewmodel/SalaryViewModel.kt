@@ -879,7 +879,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _phoneOtpState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-OTP-LEN"
@@ -1092,7 +1092,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _phoneLinkState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-LINK-OTP-LEN"
@@ -1250,7 +1250,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _passwordResetState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-RESET-OTP-LEN"
@@ -1441,6 +1441,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         onSuccess: () -> Unit = {}
     ) {
         if (_cloudAuthBusy.value) return
+        val normalizedEmail = SupabaseClient.normalizeDigitsAndStripBidi(emailOrPhone).trim()
+        if (!SupabaseClient.isValidEmailAddress(normalizedEmail)) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "التسجيل عبر البريد يقبل البريد الإلكتروني فقط. استخدم مسار الهاتف لإكمال التسجيل برمز OTP.",
+                "AUTH-REGISTER-EMAIL-ONLY"
+            )
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _activeAuthMethod.value = "EMAIL"
             _cloudAuthBusy.value = true
