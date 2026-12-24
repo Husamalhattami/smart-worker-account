@@ -4261,8 +4261,8 @@ fun AddTransactionDialog(
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
                                 if (piece == null) {
                                     Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
-                                } else if (!qty.isFinite() || qty <= 0.0) {
-                                    Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                } else if (SalaryCalculationEngine.calculatePieceWorkAmount(qty, piece.unitPrice) == null) {
+                                    Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
