@@ -707,10 +707,39 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (trimmed.isBlank()) return
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            if (registeredUsers.value.none { it.equals(trimmed, ignoreCase = true) }) {
+                _userNotice.tryEmit("⚠️ العامل المحدد غير موجود.")
+                return@launch
+            }
+            val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
+            if (isWorkerArchived(trimmed) || activeCount <= 1) {
+                _userNotice.tryEmit("⚠️ يجب إبقاء عامل نشط واحد على الأقل، والعامل المحدد مؤرشف بالفعل أو لا يمكن أرشفة آخر عامل.")
+                return@launch
+            }
             val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
-            if (activeUser.value.equals(trimmed, ignoreCase = true)) {
+            val cloudSyncQueued = try {
+                withContext(Dispatchers.IO) {
+                    val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
+                        ?: throw IllegalStateException("Worker settings are missing")
+                    SyncManager.enqueueWorkerSettings(
+                        getApplication(), trimmed, settings, isArchived = true
+                    )
+                }
+                true
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Failed to enqueue worker archive state for $trimmed", e)
+                false
+            }
+            if (!cloudSyncQueued) {
+                val rollback = _archivedWorkers.value.toMutableSet().apply {
+                    removeAll { it.equals(trimmed, ignoreCase = true) }
+                }
+                sharedPrefs.edit().putStringSet("archived_workers", rollback).apply()
+                _archivedWorkers.value = rollback
+            }
+            if (activeUser.value.equals(trimmed, ignoreCase = true) && cloudSyncQueued) {
                 val nextActive = registeredUsers.value.firstOrNull { candidate ->
                     !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
                 }
@@ -718,7 +747,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     loginUser(nextActive)
                 }
             }
-            _userNotice.tryEmit("📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته")
+            _userNotice.tryEmit(
+                if (cloudSyncQueued) {
+                    "📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته ومزامنة حالته."
+                } else {
+                    "⚠️ تمت أرشفة العامل محلياً، لكن تعذرت جدولة مزامنة الأرشفة مع السحابة."
+                }
+            )
         }
     }
 
@@ -727,6 +762,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (trimmed.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             if (!enforceWriteAccess()) return@launch
+            if (!isWorkerArchived(trimmed)) {
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("⚠️ العامل المحدد ليس ضمن قائمة العمال المؤرشفين.")
+                }
+                return@launch
+            }
             val acc = SyncManager.getAccountDirect(getApplication())
             val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
             if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
@@ -741,8 +782,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 .toSet()
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
+            val cloudSyncQueued = try {
+                val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
+                    ?: throw IllegalStateException("Worker settings are missing")
+                SyncManager.enqueueWorkerSettings(
+                    getApplication(), trimmed, settings, isArchived = false
+                )
+                true
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Failed to enqueue worker restore state for $trimmed", e)
+                false
+            }
+            if (!cloudSyncQueued) {
+                val rollback = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
+                sharedPrefs.edit().putStringSet("archived_workers", rollback).apply()
+                _archivedWorkers.value = rollback
+            }
             withContext(Dispatchers.Main) {
-                _userNotice.tryEmit("✅ تم استعادة حساب العامل ($trimmed) للعمل النشط")
+                _userNotice.tryEmit(
+                    if (cloudSyncQueued) {
+                        "✅ تم استعادة العامل ($trimmed) للعمل النشط ومزامنة حالته."
+                    } else {
+                        "⚠️ تمت استعادة العامل محلياً، لكن تعذرت جدولة مزامنة الاستعادة مع السحابة."
+                    }
+                )
             }
         }
     }
@@ -2951,7 +3014,37 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         employeeNotes: String = ""
     ) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank()) return
+        if (trimmedName.isBlank()) {
+            _userNotice.tryEmit("⚠️ اسم العامل مطلوب.")
+            return
+        }
+        if (trimmedName.length > 80) {
+            _userNotice.tryEmit("⚠️ اسم العامل طويل جداً. الحد الأقصى 80 حرفاً.")
+            return
+        }
+        val resolvedWorkMode = workMode.trim().uppercase()
+        if (resolvedWorkMode !in setOf("MONTHLY", "PIECE")) {
+            _userNotice.tryEmit("⚠️ اختر نظام عمل صحيحاً للعامل.")
+            return
+        }
+        if (resolvedWorkMode == "MONTHLY" && (!salary.isFinite() || salary <= 0.0)) {
+            _userNotice.tryEmit("⚠️ أدخل راتباً شهرياً صحيحاً أكبر من صفر.")
+            return
+        }
+        if (!standardSpending.isFinite() || standardSpending < 0.0 || !openingBalance.isFinite()) {
+            _userNotice.tryEmit("⚠️ تحقق من قيمة المصروف القياسي والرصيد الافتتاحي.")
+            return
+        }
+        if (resolvedWorkMode == "PIECE") {
+            val conflictingPieceNames = initialPieces
+                .filter { it.first.isNotBlank() && it.second.isFinite() && it.second > 0.0 }
+                .groupBy { it.first.trim().lowercase(Locale.ROOT) }
+                .filterValues { entries -> entries.map { it.second }.distinct().size > 1 }
+            if (conflictingPieceNames.isNotEmpty()) {
+                _userNotice.tryEmit("⚠️ يوجد نوع قطعة مكرر بسعرين مختلفين. عدّل الأسعار قبل إنشاء العامل.")
+                return
+            }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2959,7 +3052,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 activeUser.value?.let { curr ->
                     if (curr.isNotBlank()) usersSet.add(curr.trim())
                 }
-                val isBrandNew = usersSet.none { it.equals(trimmedName, ignoreCase = true) }
+                if (SyncManager.isPendingWorkerCloudDeletion(getApplication(), trimmedName)) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ يوجد حذف سحابي معلّق لعامل بهذا الاسم. أجرِ المزامنة أولاً قبل إعادة استخدام الاسم.")
+                    }
+                    return@launch
+                }
+                if (usersSet.any { it.equals(trimmedName, ignoreCase = true) }) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ يوجد عامل مسجل بهذا الاسم بالفعل. استخدم حساب العامل الموجود بدلاً من إنشاء نسخة مكررة.")
+                    }
+                    return@launch
+                }
+                val isBrandNew = true
                 if (!enforceWriteAccess()) {
                     return@launch
                 }
@@ -2991,9 +3096,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, w)?.let { existingNumbers.add(it) }
                 }
 
-                val existingDbSettings = if (!isBrandNew) {
-                    try { AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect() } catch (_: Exception) { null }
-                } else null
+                // A database may remain after an interrupted registration. Detect it even when
+                // the worker is absent from SharedPreferences so retries never erase its records.
+                val existingDbSettings = try {
+                    AppDatabase.getDatabaseForUser(getApplication(), trimmedName).salaryDao().getSalarySettingsDirect()
+                } catch (_: Exception) {
+                    null
+                }
 
                 val assignedNumberResult = SyncManager.allocateEmployeeNumberOnlineOrLocal(
                     context = getApplication(),
@@ -3010,28 +3119,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                usersSet.add(trimmedName)
-                sharedPrefs.edit()
-                    .putStringSet("registered_users", usersSet)
-                    .putString("active_user", trimmedName)
-                    .apply()
-
-                withContext(Dispatchers.Main) {
-                    refreshEmployeeNumbersMap()
-                    registeredUsers.value = usersSet.toList().sorted()
-                    activeUser.value = trimmedName
-                }
-
+                // Prepare the worker database before publishing the worker in the registered list.
+                // This prevents a failed save from leaving a visible but incomplete employee account.
                 AppDatabase.closeDatabaseForUser(trimmedName)
-
                 val newRepo = getRepoForUser(trimmedName)
-                withContext(Dispatchers.Main) {
-                    currentRepoFlow.value = newRepo
-                }
 
-                if (isBrandNew) {
-                    newRepo.deleteAllTransactions()
-                }
+                // A fresh Room database is already empty. Never wipe transaction rows here:
+                // legacy import or an interrupted registration may have left valid rows to preserve.
                 newRepo.seedDefaultCurrenciesIfEmpty()
                 val current = newRepo.getSalarySettingsDirect() ?: SalarySettings(id = 1)
                 val lockedNumber = if (current.employeeNumber >= com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
@@ -3039,7 +3133,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     assignedEmployeeNumber
                 }
-                val effectiveSalary = if (workMode == "PIECE") 0.0 else salary
+                val effectiveSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
                 val newSettings = current.copy(
                     id = 1,
                     monthlySalary = effectiveSalary,
@@ -3055,7 +3149,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     employeeName = trimmedName,
                     voiceEnabled = true,
                     openingBalance = openingBalance,
-                    workMode = workMode,
+                    workMode = resolvedWorkMode,
                     employeeNumber = lockedNumber,
                     contactPhone = contactPhone.trim().ifBlank { current.contactPhone },
                     contactEmail = contactEmail.trim().ifBlank { current.contactEmail },
@@ -3064,24 +3158,76 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     syncState = "PENDING"
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
-                if (workMode == "PIECE" && initialPieces.isNotEmpty()) {
+                var cloudSyncQueued = true
+                val initialPiecesToSync = mutableListOf<PieceType>()
+                if (resolvedWorkMode == "PIECE" && initialPieces.isNotEmpty()) {
+                    val existingPieces = newRepo.getAllPieceTypesDirect().toMutableList()
                     initialPieces.forEach { (pieceName, unitPrice) ->
-                        if (pieceName.isNotBlank() && unitPrice > 0.0) {
-                            val piece = PieceType(
-                                name = pieceName.trim(),
+                        val cleanName = pieceName.trim()
+                        if (cleanName.isNotBlank() && unitPrice.isFinite() && unitPrice > 0.0) {
+                            val existingPiece = existingPieces.firstOrNull {
+                                it.name.equals(cleanName, ignoreCase = true) &&
+                                    kotlin.math.abs(it.unitPrice - unitPrice) < 0.000001
+                            }
+                            val piece = existingPiece ?: PieceType(
+                                name = cleanName,
                                 unitPrice = unitPrice
-                            )
-                            newRepo.insertPieceType(piece)
-                            SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                            ).also {
+                                newRepo.insertPieceType(it)
+                                existingPieces.add(it)
+                            }
+                            initialPiecesToSync.add(piece)
                         }
                     }
                 }
+                // Give every new worker a stable cloud identity before queuing its worker/child rows.
+                val cloudIdentitySaved = SyncManager.ensureWorkerCloudIdentity(getApplication(), trimmedName)
+                if (!cloudIdentitySaved) {
+                    cloudSyncQueued = false
+                    Log.e("SalaryViewModel", "Could not persist stable cloud identity for new worker $trimmedName")
+                } else {
+                    // Queue the worker before its child piece rows, after all local setup is complete.
+                    try {
+                        SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
+                    } catch (syncError: Exception) {
+                        cloudSyncQueued = false
+                        Log.e("SalaryViewModel", "Failed to queue new worker settings for $trimmedName", syncError)
+                    }
+                    initialPiecesToSync.forEach { piece ->
+                        try {
+                            SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                        } catch (syncError: Exception) {
+                            cloudSyncQueued = false
+                            Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
+                        }
+                    }
+                }
+                // Charge the idempotent guest-trial operation before publishing the worker,
+                // so a process death cannot create an uncounted worker.
                 if (isBrandNew) {
                     recordGuestOperationIfNeeded("worker:$trimmedName")
                 }
+                usersSet.add(trimmedName)
+                sharedPrefs.edit()
+                    .putStringSet("registered_users", usersSet)
+                    .putString("active_user", trimmedName)
+                    .apply()
+
+                withContext(Dispatchers.Main) {
+                    refreshEmployeeNumbersMap()
+                    registeredUsers.value = usersSet.toList().sorted()
+                    activeUser.value = trimmedName
+                    currentRepoFlow.value = newRepo
+                }
+
+                if (!cloudSyncQueued) {
+                    _userNotice.tryEmit("⚠️ تم إنشاء العامل محلياً، لكن تعذرت جدولة بعض بياناته للمزامنة السحابية. أعد المزامنة لاحقاً.")
+                }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("❌ تعذر إنشاء حساب العامل ($trimmedName). لم تتم إضافته إلى قائمة العمال. تحقق من التخزين ثم أعد المحاولة.")
+                }
             }
         }
     }
@@ -3147,11 +3293,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun renameWorker(oldName: String, newName: String) {
         val oldTrim = oldName.trim()
         val newTrim = newName.trim()
-        if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim == newTrim) return
+        if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim.equals(newTrim, ignoreCase = true)) return
+        if (newTrim.length > 80) {
+            _userNotice.tryEmit("⚠️ اسم العامل طويل جداً. الحد الأقصى 80 حرفاً.")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (!enforceWriteAccess()) return@launch
             try {
                 val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (usersSet.none { it.equals(oldTrim, ignoreCase = true) }) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ العامل المراد تعديل اسمه غير موجود ضمن الحسابات المسجلة.")
+                    }
+                    return@launch
+                }
                 if (usersSet.any { it.equals(newTrim, ignoreCase = true) && !it.equals(oldTrim, ignoreCase = true) }) {
                     withContext(Dispatchers.Main) {
                         _userNotice.tryEmit("⚠️ يوجد موظف آخر بنفس الاسم ($newTrim).")
@@ -3160,7 +3316,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val oldDb = AppDatabase.getDatabaseForUser(getApplication(), oldTrim)
-                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(id = 1, employeeName = oldTrim)
+                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect()
+                    ?: SalarySettings(id = 1, employeeName = oldTrim)
                 val lockedNumber = oldSettings.employeeNumber
                 val updatedSettings = oldSettings.copy(
                     employeeName = newTrim,
@@ -3168,9 +3325,74 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAt = System.currentTimeMillis(),
                     syncState = "PENDING"
                 )
-                oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), oldTrim, updatedSettings)
 
+                // Copy first and verify the copied SQLite database before changing registry state
+                // or deleting the source database. A failed copy must never destroy the old worker.
+                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
+                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
+                if (oldDbName != newDbName) {
+                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
+                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
+                    if (!oldFile.exists()) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ تعذر تغيير اسم الموظف: قاعدة بيانات العامل الأصلية غير موجودة، ولم يتم حذف أي بيانات.")
+                        }
+                        return@launch
+                    }
+                    if (newFile.exists()) {
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("⚠️ تعذر تغيير الاسم لأن هناك قاعدة بيانات موجودة مسبقاً بالاسم الجديد. لم يتم استبدالها أو حذف بيانات العامل الأصلي.")
+                        }
+                        return@launch
+                    }
+
+                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
+                    AppDatabase.closeDatabaseForUser(newTrim)
+                    val copied = AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = true)
+                    val integrity = if (copied) AppDatabase.verifySqliteFileIntegrity(newFile) else false to "فشل نسخ قاعدة البيانات."
+                    val preview = if (integrity.first) AppDatabase.readWorkerPreviewFromSqlite(newFile) else null
+                    val copiedWorkerMatches = preview?.employeeName?.equals(oldTrim, ignoreCase = true) == true ||
+                        (preview?.employeeName.isNullOrBlank() && oldSettings.employeeName.isBlank())
+                    if (!copied || !integrity.first || !copiedWorkerMatches) {
+                        newFile.delete()
+                        File(newFile.path + "-wal").delete()
+                        File(newFile.path + "-shm").delete()
+                        File(newFile.path + "-journal").delete()
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("❌ فشل التحقق من نسخة قاعدة البيانات بعد تغيير الاسم. تم الاحتفاظ بقاعدة البيانات الأصلية دون حذف.")
+                        }
+                        return@launch
+                    }
+
+                    val renamedDb = AppDatabase.getDatabaseForUser(getApplication(), newTrim)
+                    renamedDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+                    AppDatabase.checkpointAndCloseForUser(getApplication(), newTrim)
+
+                    // Source is removed only after destination copy and integrity verification succeed.
+                    if (!oldFile.delete()) {
+                        AppDatabase.closeDatabaseForUser(newTrim)
+                        newFile.delete()
+                        File(newFile.path + "-wal").delete()
+                        File(newFile.path + "-shm").delete()
+                        File(newFile.path + "-journal").delete()
+                        withContext(Dispatchers.Main) {
+                            _userNotice.tryEmit("⚠️ تعذر إكمال تغيير الاسم وحُذفت النسخة الجديدة المؤقتة. تم الاحتفاظ بقاعدة بيانات العامل الأصلية.")
+                        }
+                        return@launch
+                    }
+                    File(oldFile.path + "-wal").delete()
+                    File(oldFile.path + "-shm").delete()
+                    File(oldFile.path + "-journal").delete()
+                } else {
+                    oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+                }
+
+                val stableCloudWorkerKey = SyncManager.resolveCloudWorkerKey(getApplication(), oldTrim)
+                val cloudAliasSaved = SyncManager.recordWorkerRenameAlias(
+                    context = getApplication(),
+                    localWorkerName = newTrim,
+                    cloudWorkerKey = stableCloudWorkerKey
+                )
                 com.example.util.EmployeeRegistryManager.transferNumberOnRename(
                     prefs = sharedPrefs,
                     oldName = oldTrim,
@@ -3178,31 +3400,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     fallbackNumber = lockedNumber
                 )
 
-                // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves stay intact
-                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
-                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
-                if (oldDbName != newDbName) {
-                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
-                    AppDatabase.closeDatabaseForUser(newTrim)
-                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
-                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
-                    if (oldFile.exists()) {
-                        AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = false)
-                        oldFile.delete()
-                        File(oldFile.path + "-wal").delete()
-                        File(oldFile.path + "-shm").delete()
-                        File(oldFile.path + "-journal").delete()
-                    }
-                }
-
                 usersSet.removeAll { it.equals(oldTrim, ignoreCase = true) }
                 usersSet.add(newTrim)
                 val archived = _archivedWorkers.value.map {
                     if (it.equals(oldTrim, ignoreCase = true)) newTrim else it
                 }.toSet()
+                val oldDeletedSpendingDates = sharedPrefs
+                    .getStringSet("deleted_spending_dates_$oldTrim", emptySet())
+                    .orEmpty()
+                    .toSet()
                 val editor = sharedPrefs.edit()
                     .putStringSet("registered_users", usersSet)
                     .putStringSet("archived_workers", archived)
+                    .putStringSet("deleted_spending_dates_$newTrim", oldDeletedSpendingDates)
+                    .remove("deleted_spending_dates_$oldTrim")
                 if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
                     editor.putString("active_user", newTrim)
                 }
@@ -3212,6 +3423,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 editor.apply()
 
                 val newRepo = getRepoForUser(newTrim)
+                val cloudSyncQueued = if (!cloudAliasSaved) {
+                    Log.e("SalaryViewModel", "Worker rename alias could not be persisted; cloud enqueue skipped for $newTrim")
+                    false
+                } else {
+                    try {
+                        SyncManager.enqueueWorkerSettings(
+                            getApplication(),
+                            newTrim,
+                            updatedSettings,
+                            isArchived = archived.any { it.equals(newTrim, ignoreCase = true) }
+                        )
+                        true
+                    } catch (syncError: Exception) {
+                        Log.e("SalaryViewModel", "Worker rename saved locally but cloud enqueue failed for $newTrim", syncError)
+                        false
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     _archivedWorkers.value = archived
                     refreshEmployeeNumbersMap()
@@ -3220,27 +3448,45 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         activeUser.value = newTrim
                         currentRepoFlow.value = newRepo
                     }
-                    _userNotice.tryEmit("✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ الكامل على الرقم الوظيفي وكافة السجلات")
+                    val notice = if (cloudSyncQueued) {
+                        "✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ على الرقم الوظيفي والسجلات وربطها السحابي."
+                    } else {
+                        "⚠️ تم تعديل اسم الموظف محلياً، لكن تعذرت جدولة مزامنته مع السحابة. أعد المزامنة لاحقاً."
+                    }
+                    _userNotice.tryEmit(notice)
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("❌ تعذر تغيير اسم العامل ($oldTrim). تم تسجيل الخطأ، ولم يُعلن نجاح العملية.")
+                }
             }
         }
     }
 
     fun deleteUser(name: String) {
         val trimmedName = name.trim()
+        if (trimmedName.isBlank()) {
+            _userNotice.tryEmit("⚠️ اختر عاملاً صحيحاً قبل الحذف.")
+            return
+        }
+        if (registeredUsers.value.none { it.equals(trimmedName, ignoreCase = true) }) {
+            _userNotice.tryEmit("⚠️ العامل المحدد غير موجود ضمن قائمة العمال.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             // Phase 3 rule: block deletion when ANY financial or operational record exists
             val (checkResult, existingEmpNumber) = withContext(Dispatchers.IO) {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), trimmedName)
                 val settings = uDb.salaryDao().getSalarySettingsDirect()
-                val txCount = uDb.transactionDao().getAllTransactionsDirect().size
-                val shCount = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect().size
-                val sphCount = uDb.spendingHistoryDao().getAllSpendingHistoriesDirect().size
-                val lvCount = uDb.leaveDao().getAllLeavesDirect().size
-                val ptCount = uDb.pieceTypeDao().getAllPieceTypesDirect().size
+                // Include soft-deleted rows too: they remain part of the audit/history trail
+                // and must prevent physical deletion of the worker database.
+                val txCount = uDb.transactionDao().getAllTransactionsIncludingDeletedDirect().size
+                val shCount = uDb.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().size
+                val sphCount = uDb.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect().size
+                val lvCount = uDb.leaveDao().getAllLeavesIncludingDeletedDirect().size
+                val ptCount = uDb.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().size
                 val res = com.example.util.EmployeeRegistryManager.checkCanDeleteWorker(
                     transactionCount = txCount,
                     salaryHistoryCount = shCount,
@@ -3301,10 +3547,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     logoutUser()
                 }
             }
-            withContext(Dispatchers.IO) {
-                SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+            val stableCloudWorkerKey = SyncManager.resolveCloudWorkerKey(getApplication(), trimmedName)
+            val cloudDeleteQueued = withContext(Dispatchers.IO) {
+                try {
+                    SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+                    val aliasCleared = SyncManager.clearWorkerRenameAlias(
+                        getApplication(), trimmedName, expectedCloudWorkerKey = stableCloudWorkerKey
+                    )
+                    if (!aliasCleared) {
+                        throw IllegalStateException("Worker cloud identity alias could not be cleared")
+                    }
+                    true
+                } catch (e: Exception) {
+                    Log.e("SalaryViewModel", "Worker deleted locally but cloud deletion could not be queued for $trimmedName", e)
+                    SyncManager.markPendingWorkerCloudDeletion(
+                        getApplication(), trimmedName, stableCloudWorkerKey
+                    )
+                    false
+                }
             }
-            _userNotice.tryEmit("✅ تم حذف الموظف ($trimmedName) مع الاحتفاظ برقمه الوظيفي محجوزاً لمنع إعادة استخدامه")
+            if (cloudDeleteQueued) {
+                _userNotice.tryEmit("✅ تم حذف الموظف ($trimmedName) مع الاحتفاظ برقمه الوظيفي محجوزاً ومنع إعادة استخدامه.")
+            } else {
+                _userNotice.tryEmit("⚠️ تم حذف الموظف محلياً، لكن تعذرت جدولة حذف سجله السحابي. أعد المزامنة قبل إنشاء عامل بالاسم نفسه.")
+            }
         }
     }
 
