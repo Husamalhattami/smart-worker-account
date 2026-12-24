@@ -2692,7 +2692,11 @@ fun StatsSection(metrics: SalaryMetrics, currency: String, appLanguage: String =
     ) {
         if (metrics.openingBalance != 0.0) {
             StatCard(
-                title = localizedDashboardLabel(appLanguage, "رصيد سابق / حساب مستحق لك", "Previous balance / amount owed to you", "Solde précédent / montant dû", "پچھلا بیلنس / آپ کے واجب الادا"),
+                title = if (metrics.openingBalance >= 0.0) {
+                    localizedDashboardLabel(appLanguage, "رصيد سابق / حساب مستحق لك", "Previous balance / amount owed to you", "Solde précédent / montant dû", "پچھلا بیلنس / آپ کے واجب الادا")
+                } else {
+                    localizedDashboardLabel(appLanguage, "رصيد سابق / سلف عليك", "Previous debt / advances owed", "Dette précédente / avances dues", "پچھلا قرض / واجب الادا پیشگی")
+                },
                 value = formatDashboardMoney(metrics.openingBalance),
                 unit = currency,
                 color = EmeraldGreen,
