@@ -3318,6 +3318,11 @@ object SyncManager {
             }
 
         val recoveredKeys = linkedSetOf<String>()
+        val activeCloudWorkerNamesLower = cloud.workers
+            .filterNot { it.optBoolean("is_deleted", false) }
+            .map { it.optString("employee_name").trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
         val deletedCloudKeysLower = mutableSetOf<String>()
         val deletedCloudAliasesToClear = mutableListOf<Pair<String, String>>()
         val defaultAliasTargets = linkedMapOf<String, String>()
@@ -3401,9 +3406,12 @@ object SyncManager {
                 val isWorkerArchived = w.optBoolean("is_archived", false)
                 val archivedSet = prefs.getStringSet("archived_workers", emptySet())?.toMutableSet() ?: mutableSetOf()
                 if (isWorkerDeleted) {
-                    removeRegisteredCanonical(key)
-                    archivedSet.removeAll { it.equals(key, ignoreCase = true) }
-                    prefs.edit().putStringSet("archived_workers", archivedSet).apply()
+                    // A deleted historical row must not remove a newer worker that reused its display name.
+                    if (!activeCloudWorkerNamesLower.contains(key.lowercase())) {
+                        removeRegisteredCanonical(key)
+                        archivedSet.removeAll { it.equals(key, ignoreCase = true) }
+                        prefs.edit().putStringSet("archived_workers", archivedSet).apply()
+                    }
                     if (rawKey.isNotBlank() && !rawKey.equals("default", ignoreCase = true)) {
                         deletedCloudKeysLower.add(rawKey.lowercase())
                     } else {
