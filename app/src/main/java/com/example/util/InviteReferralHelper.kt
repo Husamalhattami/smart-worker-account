@@ -152,10 +152,17 @@ object InviteReferralHelper {
         const val CANCELLED = "CANCELLED"
     }
 
+    fun isValidYemeniSmsPhone(rawPhone: String?): Boolean {
+        // Match the database RPC's ASCII-only normalization exactly.
+        val digits = rawPhone.orEmpty().filter { it in '0'..'9' }
+        return digits.matches(Regex("^(?:967)?7[0-9]{8}$"))
+    }
+
     fun canRetrySms(
         status: String,
         isAuthorized: Boolean,
         sourceApp: String,
+        phone: String,
         retryCount: Int,
         maxRetries: Int
     ): Boolean {
@@ -165,6 +172,7 @@ object InviteReferralHelper {
         return normStatus == SmsRequestStatus.FAILED &&
             isAuthorized &&
             normSource == SOURCE_APP_SMART_WORKER &&
+            isValidYemeniSmsPhone(phone) &&
             underLimit
     }
 
