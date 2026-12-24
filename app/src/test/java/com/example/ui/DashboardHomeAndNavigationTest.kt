@@ -44,6 +44,7 @@ class DashboardHomeAndNavigationTest {
         }
 
         composeRule.onNodeWithText("12.75").assertIsDisplayed()
+        composeRule.onNodeWithText("Amount remaining to you").assertIsDisplayed()
         composeRule.onNodeWithText("1,234.50").assertIsDisplayed()
         composeRule.onNodeWithText("0.25").assertIsDisplayed()
         composeRule.onNodeWithText("10.75").assertIsDisplayed()
@@ -142,6 +143,7 @@ class DashboardHomeAndNavigationTest {
                 BalanceDial(
                     metrics = SalaryMetrics(netBalance = 12.75, accumulatedEarned = 20.0),
                     currency = "ر.ي",
+                    appLanguage = "en",
                     onSpeakClick = {}
                 )
             }
@@ -153,11 +155,13 @@ class DashboardHomeAndNavigationTest {
                 BalanceDial(
                     metrics = SalaryMetrics(netBalance = -12.75, accumulatedEarned = 20.0),
                     currency = "ر.ي",
+                    appLanguage = "en",
                     onSpeakClick = {}
                 )
             }
         }
         composeRule.onNodeWithText("12.75-").assertIsDisplayed()
+        composeRule.onNodeWithText("Amount owed (advances)").assertIsDisplayed()
     }
 
     @Test
