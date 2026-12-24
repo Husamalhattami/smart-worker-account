@@ -4289,7 +4289,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
-            if (oldTx == null || oldTx.clientUuid != tx.clientUuid || oldTx.type != tx.type ||
+            if (oldTx == null || oldTx.isDeleted || oldTx.clientUuid != tx.clientUuid || oldTx.type != tx.type ||
                 SalaryCalculationEngine.isSystemManagedFinancialTransaction(oldTx)
             ) {
                 _userNotice.tryEmit("⚠️ هذه حركة نظامية أو لم تعد موجودة، ولا يمكن تعديلها.")
