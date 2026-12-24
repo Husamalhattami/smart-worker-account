@@ -3532,7 +3532,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
                 val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
                 val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
-                _userNotice.tryEmit("🔒 تم إقفال الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(insertedOrExisting.amount)} $currLabel) دون تكرار.")
+                _userNotice.tryEmit("🔒 تم إقفال الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(committedSettlement.amount)} $currLabel) دون تكرار.")
                 speakOutText("تم إقفال الفترة وتدوير الرصيد بنجاح")
             }
         }
