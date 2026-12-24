@@ -3254,6 +3254,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
                 }
 
+                val stableCloudWorkerKey = SyncManager.resolveCloudWorkerKey(getApplication(), oldTrim)
+                SyncManager.recordWorkerRenameAlias(
+                    context = getApplication(),
+                    localWorkerName = newTrim,
+                    cloudWorkerKey = stableCloudWorkerKey
+                )
                 SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
                 com.example.util.EmployeeRegistryManager.transferNumberOnRename(
                     prefs = sharedPrefs,
