@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -59,10 +60,11 @@ class DashboardHomeAndNavigationTest {
 
     @Test
     fun adminNavigationEntryIsHiddenForNonAdminAndShownForAdmin() {
+        val isAdmin = mutableStateOf(false)
         composeRule.setContent {
             MyApplicationTheme {
                 MainMenuDialog(
-                    isAdmin = false,
+                    isAdmin = isAdmin.value,
                     onDismiss = {},
                     onOpenAppSettings = {},
                     onOpenUserSettings = {},
@@ -74,24 +76,9 @@ class DashboardHomeAndNavigationTest {
             }
         }
         assertEquals(0, composeRule.onAllNodesWithTag("open_admin_dashboard_button").fetchSemanticsNodes().size)
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                MainMenuDialog(
-                    isAdmin = true,
-                    onDismiss = {},
-                    onOpenAppSettings = {},
-                    onOpenUserSettings = {},
-                    onOpenBackup = {},
-                    onCheckUpdate = {},
-                    onOpenGuide = {},
-                    onOpenDeveloperInfo = {}
-                )
-            }
-        }
+        composeRule.runOnIdle { isAdmin.value = true }
         composeRule.onNodeWithTag("open_admin_dashboard_button").assertIsDisplayed()
     }
-
     @Test
     fun backupMenuEntryRoutesToBackupCallbackExactlyOnce() {
         var backupOpenCount = 0
@@ -134,16 +121,17 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("Data, reports & updates").assertIsDisplayed()
         composeRule.onNodeWithText("Help & information").assertIsDisplayed()
         composeRule.onNodeWithText("Backup & restore").assertIsDisplayed()
-        composeRule.onNodeWithText("Plans & subscription").assertIsDisplayed()
+        composeRule.onNodeWithText("💳 Plans & subscription").assertIsDisplayed()
         composeRule.onNodeWithText("System administration").assertIsDisplayed()
     }
 
     @Test
     fun centralBalanceDialPreservesFractionalPositiveAndNegativeAmounts() {
+        val netBalance = mutableStateOf(12.75)
         composeRule.setContent {
             MyApplicationTheme {
                 BalanceDial(
-                    metrics = SalaryMetrics(netBalance = 12.75, accumulatedEarned = 20.0),
+                    metrics = SalaryMetrics(netBalance = netBalance.value, accumulatedEarned = 20.0),
                     currency = "ر.ي",
                     appLanguage = "en",
                     onSpeakClick = {}
@@ -151,21 +139,11 @@ class DashboardHomeAndNavigationTest {
             }
         }
         composeRule.onNodeWithText("12.75").assertIsDisplayed()
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                BalanceDial(
-                    metrics = SalaryMetrics(netBalance = -12.75, accumulatedEarned = 20.0),
-                    currency = "ر.ي",
-                    appLanguage = "en",
-                    onSpeakClick = {}
-                )
-            }
-        }
+        composeRule.onNodeWithText("Amount remaining to you").assertIsDisplayed()
+        composeRule.runOnIdle { netBalance.value = -12.75 }
         composeRule.onNodeWithText("12.75-").assertIsDisplayed()
         composeRule.onNodeWithText("Amount owed (advances)").assertIsDisplayed()
     }
-
     @Test
     fun welcomeSectionQuickActionsFollowSelectedLanguageAndWorkMode() {
         composeRule.setContent {
