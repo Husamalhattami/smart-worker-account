@@ -36,6 +36,19 @@ data class SettlementRepairResult(
 
 object SalaryCalculationEngine {
 
+    /**
+     * Validates and calculates one piece-work transaction at the ledger's two-decimal precision.
+     * Returns null for non-finite, non-positive, under-cent, or overflowing inputs.
+     */
+    fun calculatePieceWorkAmount(quantity: Double, unitPrice: Double): Double? {
+        if (!quantity.isFinite() || quantity <= 0.0 || !unitPrice.isFinite()) return null
+        val normalizedPrice = MoneyUtils.roundMoney2(unitPrice)
+        if (normalizedPrice <= 0.0) return null
+        val rawAmount = quantity * normalizedPrice
+        if (!rawAmount.isFinite() || rawAmount <= 0.0) return null
+        return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
+    }
+
     private fun safeSignedAmount(value: Double): Double = value.takeIf { it.isFinite() } ?: 0.0
     private fun safeNonNegativeAmount(value: Double): Double = value.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
 
@@ -108,7 +121,11 @@ object SalaryCalculationEngine {
             "ABSENCE" -> transaction.amount == 0.0 ||
                 (transaction.amount in 0.0..12.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0)
             // Preserve legacy piece-work rows whose stored amount predates unit-price snapshots.
-            "PIECE_WORK" -> transaction.amount.isFinite() && MoneyUtils.roundMoney2(transaction.amount) > 0.0
+            "PIECE_WORK" -> if (transaction.pieceQuantity != 0.0 || transaction.pieceUnitPrice != 0.0) {
+                hasValidPieceWorkSnapshot(transaction) && calculatePieceWorkAmount(transaction.pieceQuantity, transaction.pieceUnitPrice) != null
+            } else {
+                transaction.amount.isFinite() && MoneyUtils.roundMoney2(transaction.amount) > 0.0
+            }
             else -> false
         }
     }
@@ -132,21 +149,14 @@ object SalaryCalculationEngine {
             updated.timestamp > 0L &&
             isValidEditableFinancialTransaction(updated)
 
-    fun hasValidPieceWorkSnapshot(transaction: Transaction): Boolean {
-        if (transaction.type != "PIECE_WORK") return false
-        val normalizedUnitPrice = MoneyUtils.roundMoney2(transaction.pieceUnitPrice)
-        if (!transaction.pieceQuantity.isFinite() || transaction.pieceQuantity <= 0.0 ||
-            !transaction.pieceUnitPrice.isFinite() || normalizedUnitPrice <= 0.0
-        ) return false
-        return (transaction.pieceQuantity * normalizedUnitPrice).isFinite()
-    }
+    fun hasValidPieceWorkSnapshot(transaction: Transaction): Boolean =
+        transaction.type == "PIECE_WORK" &&
+            calculatePieceWorkAmount(transaction.pieceQuantity, transaction.pieceUnitPrice) != null
 
     /** Authoritative two-decimal amount used in cloud sync payloads. */
     fun financialAmountForSync(transaction: Transaction): Double =
         if (hasValidPieceWorkSnapshot(transaction)) {
-            MoneyUtils.roundMoney2(
-                transaction.pieceQuantity * MoneyUtils.roundMoney2(transaction.pieceUnitPrice)
-            )
+            calculatePieceWorkAmount(transaction.pieceQuantity, transaction.pieceUnitPrice) ?: 0.0
         } else {
             MoneyUtils.roundMoney2(transaction.amount)
         }
@@ -174,10 +184,9 @@ object SalaryCalculationEngine {
             !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice < 0.0
         ) return 0.0
         if (hasValidPieceWorkSnapshot(tx)) {
-            val raw = tx.pieceQuantity * MoneyUtils.roundMoney2(tx.pieceUnitPrice)
-            if (!raw.isFinite() || raw <= 0.0) return 0.0
-            return raw
+            return calculatePieceWorkAmount(tx.pieceQuantity, tx.pieceUnitPrice) ?: 0.0
         }
+        // Legacy amount-only rows remain readable and are not reinterpreted as zero.
         return if (tx.amount.isFinite() && tx.amount > 0.0) MoneyUtils.roundMoney2(tx.amount) else 0.0
     }
 
