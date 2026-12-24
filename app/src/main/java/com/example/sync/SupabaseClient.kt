@@ -967,16 +967,23 @@ object SupabaseClient : SupabaseTransport {
         return lower.endsWith(PHONE_ALIAS_DOMAIN) || lower.endsWith(LEGACY_PHONE_ALIAS_DOMAIN)
     }
 
+    fun isValidEmailAddress(email: String): Boolean {
+        val cleaned = normalizeDigitsAndStripBidi(email).trim()
+        if (cleaned.isBlank() || cleaned.length > 254 || cleaned.any { it.isWhitespace() }) return false
+        if (cleaned.contains("..")) return false
+        return Regex("""^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$""")
+            .matches(cleaned)
+    }
+
+    fun isValidYemeniE164Phone(phone: String): Boolean =
+        Regex("""^\+967(70|71|73|77|78)[0-9]{7}$""").matches(normalizeDigitsAndStripBidi(phone).trim())
+
     fun isValidAuthContact(emailOrPhone: String): Boolean {
         val cleaned = normalizeDigitsAndStripBidi(emailOrPhone)
-        return if (cleaned.contains("@")) {
-            val compactEmail = cleaned.replace(" ", "")
-            Regex("""^[^@\s]+@[^@\s]+\.[^@\s]+$""").matches(compactEmail)
-        } else {
-            val hasLetters = cleaned.any { it.isLetter() }
-            val digitsCount = cleaned.replace(Regex("[^0-9]"), "").length
-            !hasLetters && digitsCount in 7..15
-        }
+        return isValidEmailAddress(cleaned) || (
+            !cleaned.any { it.isLetter() } &&
+                cleaned.replace(Regex("[^0-9]"), "").length in 7..15
+            )
     }
 
     fun normalizeAuthEmail(emailOrPhone: String): Pair<String, String> {
@@ -1207,14 +1214,10 @@ object SupabaseClient : SupabaseTransport {
         referredByCode: String
     ): TransportCallResult<SupabaseSession> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
-        if (!isValidAuthContact(emailOrPhone)) {
+        if (!isValidEmailAddress(emailOrPhone)) {
             return TransportCallResult.HttpError(
                 code = 400,
-                message = if (emailOrPhone.contains("@")) {
-                    "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح"
-                } else {
-                    "INVALID_PHONE_FORMAT: يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)"
-                },
+                message = "INVALID_EMAIL_FORMAT: التسجيل عبر البريد يقبل البريد الإلكتروني فقط؛ استخدم مسار OTP لرقم الهاتف",
                 isRetryable = false
             )
         }
@@ -1442,7 +1445,7 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+        if (!isValidYemeniE164Phone(cleanPhone) || cleanOtp.length != 6) {
             return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
         }
         return try {
@@ -2870,94 +2873,22 @@ object SupabaseClient : SupabaseTransport {
         if (session.userId.isBlank()) {
             return TransportCallResult.HttpError(401, "Missing session userId", false)
         }
-        val cleanEmail = session.email.trim().lowercase()
-            .takeIf { it.isNotBlank() && !isSyntheticPhoneEmail(it) }
-            .orEmpty()
-            .ifBlank { account.email.trim().lowercase().takeIf { !isSyntheticPhoneEmail(it) }.orEmpty() }
-        val cleanPhone = account.phone.trim()
 
-        // 1) Try SECURITY DEFINER RPC ensure_current_profile first (handles linking & trial defaults server-side).
-        val rpcParams = JSONObject()
-            .put("p_display_name", account.displayName.trim())
-            .put("p_phone", cleanPhone)
-            .put("p_email", cleanEmail)
-        val rpcRes = callRpc(session, "ensure_current_profile", rpcParams)
-        if (rpcRes is TransportCallResult.Success) {
-            val status = parseAccountStatus(rpcRes.data)
-            if (status.found) {
-                return TransportCallResult.Success(status)
-            }
-        } else if (rpcRes is TransportCallResult.HttpError) {
-            Log.w(TAG_AUTH, "ensure_current_profile HttpError: code=${rpcRes.code}, msg=${sanitizeAuthBodyForLog(rpcRes.message)}")
-        }
-
-        // 2) Re-check fetchOwnProfileFallback in case a trigger created the row concurrently.
-        val existingFetch = fetchOwnProfileFallback(context, session)
-        if (existingFetch is TransportCallResult.Success && existingFetch.data.found) {
-            return existingFetch
-        } else if (existingFetch is TransportCallResult.HttpError) {
-            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles HttpError: code=${existingFetch.code}, msg=${sanitizeAuthBodyForLog(existingFetch.message)}")
-        } else if (existingFetch is TransportCallResult.NetworkError) {
-            Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles NetworkError: ${existingFetch.message}")
-        }
-
-        // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
-        return try {
-            val nowMs = System.currentTimeMillis()
-            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
-            val insertBody = JSONObject()
-                .put("auth_user_id", session.userId)
-                .put("local_user_id", java.util.UUID.randomUUID().toString())
-                .put("display_name", account.displayName.trim())
-                .put("phone", cleanPhone)
-                .put("email", cleanEmail)
-                .put("account_status", AccountStatus.TRIAL)
-                .put("is_admin", false)
-                .put("trial_started_at", isoUtc(nowMs))
-                .put("trial_ends_at", isoUtc(trialEndMs))
-                .put("access_until", isoUtc(trialEndMs))
-                .put("app_version", account.appVersion.ifBlank { "1.3.3" })
-                .toString()
-                .toRequestBody(jsonMediaType)
-            val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles")
-                .addHeader("apikey", publishableKey())
-                .addHeader("Authorization", "Bearer ${session.accessToken}")
-                .addHeader("Prefer", "return=representation")
-                .addHeader("Content-Type", "application/json")
-                .post(insertBody)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty().trim()
-                if (resp.isSuccessful) {
-                    val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
-                    val row = arr.optJSONObject(0)
-                    if (row != null) {
-                        return TransportCallResult.Success(parseProfileRowToAccountStatus(row, session))
-                    }
-                    return fetchOwnProfileFallback(context, session)
-                }
-                if (resp.code == 409) {
-                    return fetchOwnProfileFallback(context, session)
-                }
-                val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
-                    "priorRpc=${rpcRes.code}/${AppErrorFormatter.extractServerCode(rpcRes.message).orEmpty()}"
-                } else {
-                    "priorRpc=${rpcRes::class.simpleName}"
-                }
-                Log.e(
-                    TAG_AUTH,
-                    "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, $rpcNote, detail=${sanitizeAuthBodyForLog(text)}"
-                )
-                resolveEnsureProfileFallbackError(
-                    rpcRes = rpcRes,
-                    restStatusCode = resp.code,
-                    restBody = text
+        // Profile creation belongs exclusively to bootstrap_offline_account.
+        // Never call a missing RPC or attempt a direct profiles INSERT from the client.
+        return when (val existing = fetchOwnProfileFallback(context, session)) {
+            is TransportCallResult.Success -> if (existing.data.found) {
+                existing
+            } else {
+                TransportCallResult.HttpError(
+                    409,
+                    "PROFILE_BOOTSTRAP_REQUIRED: لا يوجد ملف حساب مرتبط بهذه الجلسة؛ أعد تنفيذ تهيئة الحساب الموثوقة",
+                    false
                 )
             }
-        } catch (e: Exception) {
-            Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
-            TransportCallResult.NetworkError(e.message ?: "Network error")
+            is TransportCallResult.HttpError -> existing
+            is TransportCallResult.NetworkError -> existing
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
         }
     }
 
