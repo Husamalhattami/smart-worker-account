@@ -3800,7 +3800,29 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         _userNotice.tryEmit("⚠️ لا يمكن اعتماد تقرير اليوم قبل انتهاء اليوم. اعتمد تقرير يوم مكتمل.")
                         return@withLock
                     }
-                    val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                    var currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                    val activationDate = currentSettings.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs)
+                        ?: Calendar.getInstance().apply {
+                            timeInMillis = System.currentTimeMillis()
+                            add(Calendar.DAY_OF_YEAR, -1)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis.also { activation ->
+                            currentSettings = currentSettings.copy(
+                                dailyApprovalStartDate = activation,
+                                updatedAt = System.currentTimeMillis(),
+                                syncState = "PENDING"
+                            )
+                            SalaryRepository.withSystemWriteAccess {
+                                repository.insertOrUpdateSalarySettings(currentSettings)
+                            }
+                        }
+                    if (dayStart < activationDate) {
+                        _userNotice.tryEmit("⚠️ هذا التاريخ يسبق تاريخ تفعيل اعتماد التقارير اليومية.")
+                        return@withLock
+                    }
                     if (dayStart < SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
                         _userNotice.tryEmit("⚠️ تاريخ التقرير يسبق بداية فترة العمل الحالية.")
                         return@withLock
