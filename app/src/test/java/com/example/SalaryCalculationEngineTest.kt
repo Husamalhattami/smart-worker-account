@@ -198,6 +198,14 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pieceInputFormattingPreservesFractionalPrecisionForUnchangedEdits() {
+        assertEquals("1.25", SalaryCalculationEngine.formatPieceValue(1.25))
+        assertEquals("12.345", SalaryCalculationEngine.formatPieceValue(12.345))
+        assertEquals("1000", SalaryCalculationEngine.formatPieceValue(1000.0))
+        assertEquals("", SalaryCalculationEngine.formatPieceValue(Double.NaN))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
