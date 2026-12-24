@@ -239,7 +239,7 @@ object PdfPrintHelper {
                 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
                 <title>نطاق تاريخ غير صالح</title></head>
                 <body style="font-family: sans-serif; direction: rtl; padding: 28px; color: #334155;">
-                    \${if (safeCompany.isNotBlank()) "<h3>$safeCompany</h3>" else ""}
+                    ${if (safeCompany.isNotBlank()) "<h3>$safeCompany</h3>" else ""}
                     <h2>تعذر إنشاء كشف الحساب</h2>
                     <p>للعامل: $safeEmployee</p>
                     <p>تاريخ البداية يجب ألا يتجاوز تاريخ النهاية. يرجى تصحيح الفترة ثم إعادة المعاينة أو الطباعة.</p>
