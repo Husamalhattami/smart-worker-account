@@ -1551,7 +1551,18 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 selected.get(Calendar.YEAR),
                 selected.get(Calendar.MONTH),
                 selected.get(Calendar.DAY_OF_MONTH)
-            ).apply { datePicker.maxDate = maxDate }.show()
+            ).apply {
+                datePicker.minDate = settingsState?.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs)
+                    ?: Calendar.getInstance().apply {
+                        timeInMillis = maxDate
+                        add(Calendar.DAY_OF_YEAR, -1)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                datePicker.maxDate = maxDate
+            }.show()
         }
         AlertDialog(
             onDismissRequest = { showDailyReportDialog = false },
