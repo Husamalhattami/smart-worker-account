@@ -8,6 +8,7 @@ import com.example.data.Transaction
 import com.example.sync.MoneyUtils
 import com.example.viewmodel.PieceProductionSummary
 import com.example.viewmodel.SalaryMetrics
+import java.math.BigDecimal
 import java.util.Calendar
 
 data class WorkerBalanceBreakdownResult(
@@ -45,6 +46,12 @@ object SalaryCalculationEngine {
         val rawAmount = quantity * unitPrice
         if (!rawAmount.isFinite() || rawAmount <= 0.0) return null
         return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
+    }
+
+    /** Preserves the complete entered decimal value when displaying/editing quantities and prices. */
+    fun formatPieceValue(value: Double): String {
+        if (!value.isFinite()) return ""
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
     }
 
     fun startOfDayMs(timestampMs: Long): Long {
