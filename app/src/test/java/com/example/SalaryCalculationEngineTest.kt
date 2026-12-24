@@ -243,6 +243,41 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pdfStatementPreservesTwoDecimalPieceQuantities() {
+        val day = dayAt(2026, Calendar.APRIL, 1)
+        val now = dayAt(2026, Calendar.APRIL, 1, hour = 18)
+        val settings = SalarySettings(
+            id = 1,
+            workMode = "PIECE",
+            startWorkDate = day,
+            currency = "ريال يمني"
+        )
+        val pieceTx = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.0,
+            timestamp = dayAt(2026, Calendar.APRIL, 1, hour = 10),
+            pieceName = "ثوب",
+            pieceQuantity = 1.25,
+            pieceUnitPrice = 100.0
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = listOf(pieceTx),
+            nowMs = now
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = listOf(pieceTx),
+            metrics = metrics,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            nowMs = now
+        )
+        assertTrue(html.contains("1.25 قطعة"))
+        assertFalse(html.contains("1.3 قطعة"))
+    }
+
+    @Test
     fun stopWorkDatePreventsAccrualAfterStopInBothLiveAndWorkerBreakdown() {
         val day1 = dayAt(2026, Calendar.APRIL, 1)
         val day4 = dayAt(2026, Calendar.APRIL, 4)
