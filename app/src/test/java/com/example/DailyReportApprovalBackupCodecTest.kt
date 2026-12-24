@@ -26,7 +26,7 @@ class DailyReportApprovalBackupCodecTest {
             GzipJsonWorkerPayload(
                 workerName = "عامل الاختبار",
                 employeeName = "عامل الاختبار",
-                settings = SalarySettings(employeeName = "عامل الاختبار"),
+                settings = SalarySettings(employeeName = "عامل الاختبار", dailyApprovalStartDate = 1_799_971_200_000L),
                 transactions = emptyList(),
                 salaryHistories = emptyList(),
                 leaves = emptyList(),
@@ -67,6 +67,10 @@ class DailyReportApprovalBackupCodecTest {
         assertEquals(approval.workMode, decoded.workMode)
         assertNull(decoded.createdByUserId)
         assertEquals("PENDING", decoded.syncState)
+        val decodedSettings = CompressedJsonBackupCodec.decodeFromJson(
+            CompressedJsonBackupCodec.encodeToJson(payload(approval))
+        ).workers.single().settings
+        assertEquals(1_799_971_200_000L, decodedSettings.dailyApprovalStartDate)
     }
 
     @Test
