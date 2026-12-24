@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PieceType::class,
         DailyReportApproval::class
     ],
-    version = 20,
+    version = 21,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -348,6 +348,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                safeExecSQL(
+                    db,
+                    "ALTER TABLE `salary_settings` ADD COLUMN `dailyApprovalStartDate` INTEGER"
+                )
+            }
+        }
+
         val ALL_MIGRATIONS = arrayOf(
             MIGRATION_1_8,
             MIGRATION_2_8,
@@ -367,7 +376,8 @@ abstract class AppDatabase : RoomDatabase() {
             MIGRATION_16_17,
             MIGRATION_17_18,
             MIGRATION_18_19,
-            MIGRATION_19_20
+            MIGRATION_19_20,
+            MIGRATION_20_21
         )
 
         private val instancesMap = java.util.concurrent.ConcurrentHashMap<String, AppDatabase>()
