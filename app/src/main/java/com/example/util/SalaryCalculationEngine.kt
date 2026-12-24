@@ -86,6 +86,51 @@ object SalaryCalculationEngine {
         return txList.any { !it.isDeleted && it.type == "SETTLEMENT" && it.amount.isFinite() && timestampMs <= it.timestamp }
     }
 
+    fun isSystemManagedFinancialTransaction(transaction: Transaction): Boolean =
+        transaction.type == "OPENING_BALANCE" || transaction.type == "SETTLEMENT"
+
+    fun isValidManualTransaction(type: String, amount: Double): Boolean {
+        if (!amount.isFinite()) return false
+        return when (type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
+                amount > 0.0 && MoneyUtils.roundMoney2(amount) > 0.0
+            "ABSENCE" -> amount in 0.0..12.0
+            else -> false
+        }
+    }
+
+    fun isValidEditableFinancialTransaction(transaction: Transaction): Boolean {
+        if (isSystemManagedFinancialTransaction(transaction)) return false
+        if (!isValidFinancialTransaction(transaction)) return false
+        return when (transaction.type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
+                transaction.amount > 0.0 && MoneyUtils.roundMoney2(transaction.amount) > 0.0
+            "ABSENCE" -> transaction.amount in 0.0..12.0
+            // Preserve legacy piece-work rows whose stored amount predates unit-price snapshots.
+            "PIECE_WORK" -> transaction.amount.isFinite() && transaction.amount > 0.0
+            else -> false
+        }
+    }
+
+    fun canDeleteFinancialTransaction(transaction: Transaction, allTransactions: List<Transaction>): Boolean =
+        !transaction.isDeleted &&
+            !isSystemManagedFinancialTransaction(transaction) &&
+            !isFinancialDateClosed(transaction.timestamp, allTransactions)
+
+    fun canEditFinancialTransaction(
+        existing: Transaction,
+        updated: Transaction,
+        allTransactions: List<Transaction>
+    ): Boolean =
+        !existing.isDeleted &&
+            existing.clientUuid == updated.clientUuid &&
+            existing.type == updated.type &&
+            !isSystemManagedFinancialTransaction(existing) &&
+            !isFinancialDateClosed(existing.timestamp, allTransactions) &&
+            !isFinancialDateClosed(updated.timestamp, allTransactions) &&
+            updated.timestamp > 0L &&
+            isValidEditableFinancialTransaction(updated)
+
     /** Reject malformed ledger rows before they can poison financial totals. */
     fun isValidFinancialTransaction(tx: Transaction): Boolean {
         if (tx.isDeleted) return false
