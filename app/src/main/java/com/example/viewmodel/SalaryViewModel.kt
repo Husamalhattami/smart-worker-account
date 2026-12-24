@@ -3722,6 +3722,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         contactEmail: String? = null,
         employeeNotes: String? = null
     ) {
+        val numericSettings = listOf(salary, standardSpending, priorSpendings, priorDraws, openingBalance)
+        if (numericSettings.any { !it.isFinite() } ||
+            salary < 0.0 || standardSpending < 0.0 || priorSpendings < 0.0 ||
+            priorDraws < 0.0 || priorAbsences < 0
+        ) {
+            _userNotice.tryEmit("⚠️ توجد قيمة مالية غير صالحة. راجع الراتب والصرفية والسلف والرصيد.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
@@ -3940,7 +3948,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Piece Types & Piece Work Operations
     fun addPieceType(name: String, unitPrice: Double) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || unitPrice <= 0.0) return
+        if (trimmedName.isBlank() || !unitPrice.isFinite() || unitPrice <= 0.0) return
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
@@ -3953,7 +3961,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePieceType(pieceType: PieceType) {
-        if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
+        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) return
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
@@ -3985,7 +3993,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         note: String? = null,
         customTimestamp: Long? = null
     ) {
-        if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
+        if (!quantity.isFinite() || quantity <= 0.0 ||
+            !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0 ||
+            !(quantity * pieceType.unitPrice).isFinite()
+        ) {
+            _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين لإنتاج القطع.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val totalAmount = MoneyUtils.roundMoney2(quantity * pieceType.unitPrice)
@@ -4036,6 +4050,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         customTimestamp: Long? = null,
         withSpending: Boolean = true
     ) {
+        if (!SalaryCalculationEngine.isValidManualTransaction(type, amount) ||
+            (customTimestamp != null && customTimestamp < 0L)
+        ) {
+            _userNotice.tryEmit("⚠️ نوع العملية أو المبلغ غير صالح. أدخل مبلغًا موجبًا، والغياب من صفر إلى 12 ساعة.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)
@@ -4220,6 +4240,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteTransaction(tx: Transaction) {
+        if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(tx)) {
+            _userNotice.tryEmit("⚠️ لا يمكن حذف حركة الرصيد الافتتاحي أو حركة التصفية؛ فهي تحفظ تسلسل الحساب.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             if (tx.type == "SPENDING") {
@@ -4265,8 +4289,27 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
-            val updatedTx = tx.copy(
-                amount = if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount),
+            if (oldTx == null || oldTx.clientUuid != tx.clientUuid || oldTx.type != tx.type ||
+                SalaryCalculationEngine.isSystemManagedFinancialTransaction(oldTx)
+            ) {
+                _userNotice.tryEmit("⚠️ هذه حركة نظامية أو لم تعد موجودة، ولا يمكن تعديلها.")
+                return@launch
+            }
+            val candidateAmount = if (
+                tx.type == "PIECE_WORK" && (tx.pieceQuantity > 0.0 || tx.pieceUnitPrice > 0.0)
+            ) {
+                if (!tx.pieceQuantity.isFinite() || tx.pieceQuantity <= 0.0 ||
+                    !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice <= 0.0 ||
+                    !(tx.pieceQuantity * tx.pieceUnitPrice).isFinite()
+                ) Double.NaN else MoneyUtils.roundMoney2(tx.pieceQuantity * tx.pieceUnitPrice)
+            } else if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount)
+            val candidate = tx.copy(amount = candidateAmount)
+            if (!SalaryCalculationEngine.isValidEditableFinancialTransaction(candidate)) {
+                _userNotice.tryEmit("⚠️ المبلغ أو تفاصيل العملية غير صالحة، لم يتم حفظ التعديل.")
+                return@launch
+            }
+            val updatedTx = candidate.copy(
+                amount = candidateAmount,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
@@ -4996,7 +5039,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (monthlySalary <= 0.0) {
+            if (!monthlySalary.isFinite() || monthlySalary <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
                 return@launch
             }
@@ -5089,7 +5132,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (dailyAmount <= 0.0) {
+            if (!dailyAmount.isFinite() || dailyAmount <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
                 return@launch
             }
