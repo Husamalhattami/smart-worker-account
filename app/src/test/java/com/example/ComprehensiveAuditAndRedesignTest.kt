@@ -651,7 +651,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(yml.contains("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue(yml.contains("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[FINAL_14_RELEASE]') && success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'"))
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
