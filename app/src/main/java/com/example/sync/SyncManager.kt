@@ -1078,8 +1078,12 @@ object SyncManager {
                     localKey = cloudKey,
                     payload = payload
                 )
-                clearPendingWorkerCloudDeletion(context, localName, cloudKey)
-                clearWorkerRenameAlias(context, localName, expectedCloudWorkerKey = cloudKey)
+                if (!clearWorkerRenameAlias(context, localName, expectedCloudWorkerKey = cloudKey)) {
+                    throw IllegalStateException("Worker cloud identity alias could not be cleared")
+                }
+                if (!clearPendingWorkerCloudDeletion(context, localName, cloudKey)) {
+                    throw IllegalStateException("Pending worker deletion marker could not be cleared")
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Pending worker cloud deletion retry failed for $localName", e)
             }
@@ -3897,6 +3901,7 @@ object SyncManager {
         // Keep aliases alive until all child tables have been mapped, then discard deleted workers' aliases.
         deletedCloudAliasesToClear.forEach { (deletedName, cloudKey) ->
             clearWorkerRenameAlias(context, deletedName, expectedCloudWorkerKey = cloudKey)
+            clearPendingWorkerCloudDeletion(context, deletedName, cloudKey)
         }
 
         val finalRegistered = registeredByLower.values.toList()
