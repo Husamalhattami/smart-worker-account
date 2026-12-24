@@ -110,6 +110,7 @@ class DashboardHomeAndNavigationTest {
             MyApplicationTheme {
                 MainMenuDialog(
                     appLanguage = "en",
+                    isAdmin = true,
                     onDismiss = {},
                     onOpenAppSettings = {},
                     onOpenUserSettings = {},
@@ -124,6 +125,9 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("Cloud account, sync & subscription").assertIsDisplayed()
         composeRule.onNodeWithText("Data, reports & updates").assertIsDisplayed()
         composeRule.onNodeWithText("Help & information").assertIsDisplayed()
+        composeRule.onNodeWithText("Backup & restore").assertIsDisplayed()
+        composeRule.onNodeWithText("Plans & subscription").assertIsDisplayed()
+        composeRule.onNodeWithText("System administration").assertIsDisplayed()
     }
 
 }
