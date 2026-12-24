@@ -134,4 +134,29 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("System administration").assertIsDisplayed()
     }
 
+    @Test
+    fun centralBalanceDialPreservesFractionalPositiveAndNegativeAmounts() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                BalanceDial(
+                    metrics = SalaryMetrics(netBalance = 12.75, accumulatedEarned = 20.0),
+                    currency = "ر.ي",
+                    onSpeakClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("12.75").assertIsDisplayed()
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                BalanceDial(
+                    metrics = SalaryMetrics(netBalance = -12.75, accumulatedEarned = 20.0),
+                    currency = "ر.ي",
+                    onSpeakClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("12.75-").assertIsDisplayed()
+    }
+
 }
