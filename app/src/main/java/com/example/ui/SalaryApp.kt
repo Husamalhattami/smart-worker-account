@@ -3314,9 +3314,16 @@ fun TransactionItem(
     isPlaying: Boolean,
     onPlayVoice: () -> Unit,
     onStopAudio: () -> Unit,
-    onCardClick: () -> Unit
+    onCardClick: () -> Unit,
+    appLanguage: String = "ar"
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val transactionDateLocale = when (AppLanguage.fromCode(appLanguage)) {
+        AppLanguage.ARABIC -> Locale("ar")
+        AppLanguage.ENGLISH -> Locale.US
+        AppLanguage.FRENCH -> Locale("fr")
+        AppLanguage.URDU -> Locale("ur")
+    }
+    val sdf = SimpleDateFormat("yyyy/MM/dd", transactionDateLocale)
     val dateStr = sdf.format(Date(transaction.timestamp))
     val isSystemManagedTransaction = SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
 
@@ -3347,32 +3354,36 @@ fun TransactionItem(
     val pieceQtyDisplay = SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity)
 
     val typeLabel = when (transaction.type) {
-        "SPENDING" -> "صرفة"
-        "DRAW" -> "سحبية"
-        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
-        "DEPOSIT" -> "إيداع للحساب"
-        "BONUS" -> "مكافأة"
-        "DEDUCTION" -> "خصم مالي"
+        "SPENDING" -> localizedDashboardLabel(appLanguage, "صرفة", "Expense", "Dépense", "خرچ")
+        "DRAW" -> localizedDashboardLabel(appLanguage, "سحبية", "Advance / withdrawal", "Avance / retrait", "پیشگی / نکاسی")
+        "ABSENCE" -> if (transaction.withSpending) localizedDashboardLabel(appLanguage, "تسجيل غياب (مع صرفية)", "Absence (with expense)", "Absence (avec dépense)", "غیر حاضری (خرچ کے ساتھ)") else localizedDashboardLabel(appLanguage, "تسجيل غياب (بدون صرفية)", "Absence (without expense)", "Absence (sans dépense)", "غیر حاضری (بغیر خرچ)")
+        "DEPOSIT" -> localizedDashboardLabel(appLanguage, "إيداع للحساب", "Deposit", "Dépôt", "جمع")
+        "BONUS" -> localizedDashboardLabel(appLanguage, "مكافأة", "Bonus", "Prime", "بونس")
+        "DEDUCTION" -> localizedDashboardLabel(appLanguage, "خصم مالي", "Deduction", "Déduction", "کٹوتی")
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
-            "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
+            localizedDashboardLabel(appLanguage, "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)", "Production: ${transaction.pieceName} ($pieceQtyDisplay pieces)", "Production : ${transaction.pieceName} ($pieceQtyDisplay pièces)", "پیداوار: ${transaction.pieceName} ($pieceQtyDisplay ٹکڑے)")
         } else {
-            "إنتاج بالقطعة"
+            localizedDashboardLabel(appLanguage, "إنتاج بالقطعة", "Piece-work production", "Production à la pièce", "پیس ورک کی پیداوار")
         }
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه سلف)"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية حساب (تدوير له)" else "تصفية حساب (تدوير عليه)"
-        else -> "عملية"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "رصيد افتتاحي (له)", "Opening balance (credit)", "Solde initial (crédit)", "ابتدائی بیلنس (کریڈٹ)") else localizedDashboardLabel(appLanguage, "رصيد افتتاحي (عليه سلف)", "Opening balance (debt)", "Solde initial (dette)", "ابتدائی بیلنس (قرض)")
+        "SETTLEMENT" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير له)", "Settlement (carryover credit)", "Règlement (crédit reporté)", "حساب بند (کریڈٹ منتقل)") else localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير عليه)", "Settlement (carryover debt)", "Règlement (dette reportée)", "حساب بند (قرض منتقل)")
+        else -> localizedDashboardLabel(appLanguage, "عملية", "Transaction", "Transaction", "لین دین")
     }
 
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
-            val hrs = transaction.amount
-            val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
-            if (transaction.withSpending) base else "$base • لا يُخصم"
+            val hrs = AbsenceHours.normalize(transaction.amount)
+            val base = when {
+                hrs >= 12.0 -> localizedDashboardLabel(appLanguage, "غياب يوم كامل", "Full-day absence", "Absence d’une journée", "پورے دن کی غیر حاضری")
+                hrs <= 0.0 -> localizedDashboardLabel(appLanguage, "غياب بصفر ساعة", "Zero-hour absence", "Absence de zéro heure", "صفر گھنٹے کی غیر حاضری")
+                else -> localizedDashboardLabel(appLanguage, "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "غیر حاضری ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}")
+            }
+            if (transaction.withSpending) base else "$base • ${localizedDashboardLabel(appLanguage, "لا يُخصم", "No deduction", "Aucune déduction", "کوئی کٹوتی نہیں")}"
         }
         "SPENDING", "DRAW", "DEDUCTION" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
         "DEPOSIT", "PIECE_WORK", "BONUS" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "-${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "تدوير عليه: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "${localizedDashboardLabel(appLanguage, "تدوير له", "Carryover credit", "Crédit reporté", "کریڈٹ منتقل")}: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "${localizedDashboardLabel(appLanguage, "تدوير عليه", "Carryover debt", "Dette reportée", "قرض منتقل")}: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
         else -> "${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
     }
 
