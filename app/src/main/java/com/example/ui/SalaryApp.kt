@@ -3742,7 +3742,9 @@ fun AddTransactionDialog(
                         // Live calculation preview card
                         val activePiece = selectedPieceType
                         val parsedQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
-                        val calculatedTotal = if (activePiece != null && parsedQty > 0) parsedQty * activePiece.unitPrice else 0.0
+                        val calculatedTotal = activePiece?.let {
+                            SalaryCalculationEngine.calculatePieceWorkAmount(parsedQty, it.unitPrice)
+                        } ?: 0.0
                         if (activePiece != null) {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -4218,8 +4220,8 @@ fun AddTransactionDialog(
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
                                 if (piece == null) {
                                     Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
-                                } else if (qty <= 0.0) {
-                                    Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                } else if (SalaryCalculationEngine.calculatePieceWorkAmount(qty, piece.unitPrice) == null) {
+                                    Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
@@ -6475,8 +6477,9 @@ fun EditTransactionDialog(
                     )
                     val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
                     val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                    val newPieceAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, newPrice)
                     Text(
-                        text = "💡 الإجمالي الجديد: ${(newQty * newPrice).toInt()} $currency",
+                        text = "💡 الإجمالي الجديد: ${newPieceAmount?.let { com.example.sync.MoneyUtils.formatNumber2(it) } ?: "غير صالح"} $currency",
                         style = MaterialTheme.typography.bodySmall,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
@@ -6663,8 +6666,13 @@ fun EditTransactionDialog(
                         val updatedTx = if (isStructuredPieceTx) {
                             val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
                             val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            val calculatedAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, newPrice)
+                            if (calculatedAmount == null) {
+                                Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             transaction.copy(
-                                amount = newQty * newPrice,
+                                amount = calculatedAmount,
                                 pieceQuantity = newQty,
                                 pieceUnitPrice = newPrice,
                                 voiceText = voiceTextInput.ifBlank { null }
@@ -11728,7 +11736,7 @@ fun PieceTypesDialog(
                             return@Button
                         }
                         val parsed = editPrice.toDoubleOrNull() ?: 0.0
-                        if (editName.isNotBlank() && parsed > 0.0) {
+                        if (editName.isNotBlank() && parsed.isFinite() && parsed > 0.0) {
                             onUpdatePieceType(target.copy(name = editName.trim(), unitPrice = parsed))
                             editingPiece = null
                         } else {
@@ -11837,7 +11845,7 @@ fun PieceTypesDialog(
                             return@Button
                         }
                         val priceVal = newPrice.toDoubleOrNull() ?: 0.0
-                        if (newName.isBlank() || priceVal <= 0.0) {
+                        if (newName.isBlank() || !priceVal.isFinite() || priceVal <= 0.0) {
                             Toast.makeText(context, "أدخل اسم القطعة وسعرها بشكل صحيح", Toast.LENGTH_SHORT).show()
                         } else {
                             onAddPieceType(newName.trim(), priceVal)
