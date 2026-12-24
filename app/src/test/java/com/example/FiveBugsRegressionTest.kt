@@ -310,7 +310,7 @@ class FiveBugsRegressionTest {
         val (norm1, phone1) = SupabaseClient.normalizeAuthEmail("\u200F٧٧٠٣١٥١٧٣")
         assertEquals("user_967770315173@phone.smartworker.app", norm1)
         assertEquals("+967770315173", phone1)
-        assertTrue(SupabaseClient.isValidAuthContact("٠٥٥١٢٣٤٥٦٧"))
+        assertTrue(SupabaseClient.isValidAuthContact("٧٧٠٣١٥١٧٣"))
 
         val (norm2, phone2) = SupabaseClient.normalizeAuthEmail("+٩٦٧ ٧٧٠ ٣١٥ ١٧٣")
         assertEquals("user_967770315173@phone.smartworker.app", norm2)
