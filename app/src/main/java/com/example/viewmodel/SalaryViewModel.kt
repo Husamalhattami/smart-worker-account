@@ -622,6 +622,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     val phoneLinkState: StateFlow<PhoneLinkUiState> = _phoneLinkState.asStateFlow()
     private var phoneLinkCooldownJob: Job? = null
 
+    private val _requiresPhoneLink = MutableStateFlow(false)
+    val requiresPhoneLink: StateFlow<Boolean> = _requiresPhoneLink.asStateFlow()
+    private var phoneLinkRequirementJob: Job? = null
+
     private val _passwordResetState = MutableStateFlow(PasswordResetUiState())
     val passwordResetState: StateFlow<PasswordResetUiState> = _passwordResetState.asStateFlow()
     private var passwordResetCooldownJob: Job? = null
@@ -1032,6 +1036,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         SyncManager.clearPendingPhoneLinkState()
         _cloudAuthError.value = null
         _phoneLinkState.value = PhoneLinkUiState(step = PhoneLinkStep.IDLE)
+    }
+
+    fun refreshPhoneLinkRequirement() {
+        val account = localAccountState.value
+        if (account?.isAuthenticatedUser != true || account.supabaseUserId.isNullOrBlank()) {
+            phoneLinkRequirementJob?.cancel()
+            _requiresPhoneLink.value = false
+            return
+        }
+        if (phoneLinkRequirementJob?.isActive == true) return
+        phoneLinkRequirementJob = viewModelScope.launch(Dispatchers.IO) {
+            val verified = SyncManager.currentAuthPhoneLinkVerified(getApplication())
+            if (verified != null) {
+                _requiresPhoneLink.value = !verified
+            }
+        }
     }
 
     private fun startPhoneLinkCooldown(seconds: Int = 60) {
