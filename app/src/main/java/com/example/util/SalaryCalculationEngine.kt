@@ -643,6 +643,38 @@ object SalaryCalculationEngine {
         )
     }
 
+    fun isSystemManagedFinancialTransaction(transaction: Transaction): Boolean =
+        transaction.type == "SETTLEMENT" || transaction.type == "OPENING_BALANCE"
+
+    fun isValidManualTransaction(type: String, amount: Double): Boolean {
+        if (!amount.isFinite()) return false
+        return when (type) {
+            "SPENDING", "DRAW", "DEPOSIT" -> amount > 0.0
+            "ABSENCE" -> amount in 0.0..12.0
+            else -> false
+        }
+    }
+
+    fun isValidEditableFinancialTransaction(transaction: Transaction): Boolean {
+        if (isSystemManagedFinancialTransaction(transaction)) return false
+        if (!transaction.amount.isFinite()) return false
+        return when (transaction.type) {
+            "SPENDING", "DRAW", "DEPOSIT" -> transaction.amount > 0.0
+            "ABSENCE" -> transaction.amount in 0.0..12.0
+            "PIECE_WORK" -> {
+                val hasStructuredValues = transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0
+                if (!hasStructuredValues) {
+                    transaction.amount > 0.0
+                } else {
+                    transaction.pieceQuantity.isFinite() && transaction.pieceQuantity > 0.0 &&
+                        transaction.pieceUnitPrice.isFinite() && transaction.pieceUnitPrice > 0.0 &&
+                        (transaction.pieceQuantity * transaction.pieceUnitPrice).isFinite()
+                }
+            }
+            else -> false
+        }
+    }
+
     fun hasFinancialTransactionsAffectingCurrency(txList: List<Transaction>, histories: List<SalaryHistory>): Boolean {
         val hasRelevantTx = txList.any { !it.isDeleted && it.type != "OPENING_BALANCE" && it.type != "SETTLEMENT" }
         return hasRelevantTx || histories.any { !it.isDeleted }
