@@ -3198,6 +3198,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
+                // Charge the idempotent guest-trial operation before publishing the worker,
+                // so a process death cannot create an uncounted worker.
+                if (isBrandNew) {
+                    recordGuestOperationIfNeeded("worker:$trimmedName")
+                }
                 usersSet.add(trimmedName)
                 sharedPrefs.edit()
                     .putStringSet("registered_users", usersSet)
@@ -3211,9 +3216,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     currentRepoFlow.value = newRepo
                 }
 
-                if (isBrandNew) {
-                    recordGuestOperationIfNeeded("worker:$trimmedName")
-                }
                 if (!cloudSyncQueued) {
                     _userNotice.tryEmit("⚠️ تم إنشاء العامل محلياً، لكن تعذرت جدولة بعض بياناته للمزامنة السحابية. أعد المزامنة لاحقاً.")
                 }
