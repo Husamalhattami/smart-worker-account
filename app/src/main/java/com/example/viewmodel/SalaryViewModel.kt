@@ -3287,19 +3287,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), userName)
                 val uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
-                // Keep worker setting employeeName strictly in sync with userName
-                if (uSettings.employeeName != userName) {
-                    try {
-                        val syncedSettings = uSettings.copy(
-                            employeeName = userName,
-                            updatedAt = System.currentTimeMillis(),
-                            syncState = "PENDING"
-                        )
-                        uDb.salaryDao().insertOrUpdateSalarySettings(syncedSettings)
-                        SyncManager.enqueueWorkerSettings(getApplication(), userName, syncedSettings)
-                    } catch (_: Exception) {}
-                }
-
                 // مزامنة الصرفيات التلقائية اليومية لهذا العامل أولاً قبل احتساب الرصيد لمنع أي فروقات في الصرفة اليومية
                 if (uSettings.autoAddDailySpending && uSettings.standardSpendingAmount > 0) {
                     syncAutoDailySpendingsForWorker(userName, uDb, uSettings)
@@ -3337,6 +3324,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 )
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error calculating balance for user $userName", e)
+                throw IllegalStateException("تعذر احتساب كشف العامل ($userName)", e)
             }
         }
         result
@@ -3423,7 +3411,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
-                    val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
+                    val hrs = AbsenceHours.normalize(tx.amount)
                     -(hrs * hourlyRate)
                 }
                 else -> 0.0
