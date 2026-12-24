@@ -247,4 +247,19 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
     }
 
+    @Test
+    fun negativeOpeningBalanceUsesDebtLabelAndKeepsCents() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                StatsSection(
+                    metrics = SalaryMetrics(openingBalance = -12.75),
+                    currency = "ر.ي",
+                    appLanguage = "en"
+                )
+            }
+        }
+        composeRule.onNodeWithText("Previous debt / advances owed").assertIsDisplayed()
+        composeRule.onNodeWithText("-12.75").assertIsDisplayed()
+    }
+
 }
