@@ -224,6 +224,28 @@ class MessageTemplateAndReferralTest {
     }
 
     @Test
+    fun rewardSmsRetryRequiresAuthorizedSourceValidYemeniPhoneAndRemainingAttempts() {
+        assertTrue(InviteReferralHelper.isValidYemeniSmsPhone("+967770315173"))
+        assertTrue(InviteReferralHelper.isValidYemeniSmsPhone("٧٧٠٣١٥١٧٣"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("husam@example.com"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("77031517"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("00967770315173"))
+
+        fun canRetry(status: String = "FAILED", authorized: Boolean = true, source: String = "SMART_WORKER_ACCOUNT",
+                     phone: String = "+967770315173", attempts: Int = 0, max: Int = 3) =
+            InviteReferralHelper.canRetrySms(status, authorized, source, phone, attempts, max)
+
+        assertTrue(canRetry())
+        assertFalse(canRetry(phone = "husam@example.com"))
+        assertFalse(canRetry(phone = ""))
+        assertFalse(canRetry(authorized = false))
+        assertFalse(canRetry(source = "OTHER_APP"))
+        assertFalse(canRetry(status = "RETRY"))
+        assertFalse(canRetry(attempts = 3, max = 3))
+        assertTrue(canRetry(max = 0))
+    }
+
+    @Test
     fun subscriptionExpiryReminderDeduplicatesCancelsAndReschedulesOnRenewal() {
         val store = InMemoryMessageDeduplicationStore()
         val dispatcher = MessageEventDispatcher(store)
