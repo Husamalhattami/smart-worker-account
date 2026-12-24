@@ -204,12 +204,12 @@ object SalaryCalculationEngine {
             }
 
             val totalAbsenceHours = validAbsenceTxs.sumOf {
-                if (it.amount <= 0.0) 12.0 else it.amount
+                AbsenceHours.normalize(it.amount)
             } + (settings.priorAbsenceCount * 12.0)
 
             for (tx in validAbsenceTxs) {
                 val txDayMs = startOfDayMs(tx.timestamp)
-                val txHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                val txHours = AbsenceHours.normalize(tx.amount)
                 val txRate = resolveDailyRateForDay(txDayMs, settings, activeHistories)
                 val ded = txHours * (txRate / 12.0)
                 if (txDayMs < todayMidnightMs) {
@@ -310,7 +310,7 @@ object SalaryCalculationEngine {
         )
         val cutoffMidnightMs = startOfDayMs(effectiveCutoffEnd)
 
-        val openingTx = activeTxsAll.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeTxsAll.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val priorSettlement = activeTxsAll
             .filter { it.type == "SETTLEMENT" && it.timestamp <= effectiveCutoffEnd }
             .maxByOrNull { it.timestamp }
@@ -383,7 +383,7 @@ object SalaryCalculationEngine {
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
                     for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        val absHours = AbsenceHours.normalize(tx.amount)
                         val ded = absHours * (dayDailyRate / 12.0)
                         if (dayMs < todayMidnightMs) {
                             priorAbsenceDeduction += ded
@@ -482,7 +482,7 @@ object SalaryCalculationEngine {
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
                     for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        val absHours = AbsenceHours.normalize(tx.amount)
                         absenceDeduction += absHours * (dayRate / 12.0)
                     }
                 }
@@ -540,7 +540,7 @@ object SalaryCalculationEngine {
 
         val activeLeaves = leaves.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
-        val openingTx = activeAll.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeAll.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val firstSettlementMs = settlementTxs.first().timestamp
 
         val initialOpening = openingTx?.amount ?: 0.0
@@ -593,7 +593,7 @@ object SalaryCalculationEngine {
                             tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                         }
                         for (tx in dayAbsTxs) {
-                            val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                            val absHours = AbsenceHours.normalize(tx.amount)
                             periodAbsenceDeduction += absHours * (dayRate / 12.0)
                         }
                     }
