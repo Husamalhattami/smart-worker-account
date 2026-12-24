@@ -3995,7 +3995,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (!quantity.isFinite() || quantity <= 0.0 ||
             !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0 ||
-            !(quantity * pieceType.unitPrice).isFinite()
+            !(quantity * pieceType.unitPrice).isFinite() ||
+            MoneyUtils.roundMoney2(quantity * pieceType.unitPrice) <= 0.0
         ) {
             _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين لإنتاج القطع.")
             return
@@ -5039,7 +5040,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (!monthlySalary.isFinite() || monthlySalary <= 0.0) {
+            if (!monthlySalary.isFinite() || monthlySalary <= 0.0 || MoneyUtils.roundMoney2(monthlySalary) <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
                 return@launch
             }
@@ -5132,7 +5133,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (!dailyAmount.isFinite() || dailyAmount <= 0.0) {
+            if (!dailyAmount.isFinite() || dailyAmount <= 0.0 || MoneyUtils.roundMoney2(dailyAmount) <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
                 return@launch
             }
