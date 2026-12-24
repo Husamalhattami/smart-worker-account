@@ -91,6 +91,28 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun financialSyncAmountRecomputesStructuredPieceWorkAndRoundsLegacyValues() {
+        val structured = Transaction(
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1.005
+        )
+        assertEquals(2.02, SalaryCalculationEngine.financialAmountForSync(structured), 0.001)
+
+        val legacy = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.004,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 0.0
+        )
+        assertEquals(125.0, SalaryCalculationEngine.financialAmountForSync(legacy), 0.001)
+
+        val regular = Transaction(type = "BONUS", amount = 25.006)
+        assertEquals(25.01, SalaryCalculationEngine.financialAmountForSync(regular), 0.001)
+    }
+
+    @Test
     fun structuredPieceWorkUsesQuantityAndPriceInsteadOfStaleStoredAmount() {
         val tx = Transaction(
             type = "PIECE_WORK",
