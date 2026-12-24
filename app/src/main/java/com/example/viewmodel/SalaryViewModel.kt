@@ -4070,13 +4070,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
+            if (isFinancialDateClosed(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة إنتاج بتاريخ داخلها.")
+                return@launch
+            }
             val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
                 type = "PIECE_WORK",
                 amount = totalAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = transactionTimestamp,
                 voiceText = finalNote,
                 pieceName = pieceType.name,
                 pieceQuantity = quantity,
@@ -4108,6 +4113,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** The settlement marker is the local mirror of the server's immutable closed-period boundary. */
+    private suspend fun isFinancialDateClosed(timestampMs: Long): Boolean {
+        return repository.getAllTransactionsDirect().any {
+            !it.isDeleted && it.type == "SETTLEMENT" && timestampMs <= it.timestamp
+        }
+    }
+
     // Add Direct Transaction
     fun addTransaction(
         type: String,
@@ -4119,6 +4131,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
+            if (isFinancialDateClosed(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة عملية بتاريخ داخلها.")
+                return@launch
+            }
             if (type !in setOf("SPENDING", "DRAW", "DEPOSIT", "ABSENCE", "BONUS", "DEDUCTION")) {
                 _userNotice.tryEmit("⚠️ نوع العملية المالية غير مدعوم")
                 return@launch
@@ -4127,7 +4144,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val tx = Transaction(
                 type = type,
                 amount = normalizedAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = transactionTimestamp,
                 voiceNotePath = audioPath,
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
@@ -4321,6 +4338,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
                 return@launch
             }
+            if (isFinancialDateClosed(currentTx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف عملية من فترة مالية مقفلة.")
+                return@launch
+            }
             if (currentTx.type == "SPENDING") {
                 val cal = Calendar.getInstance().apply {
                     timeInMillis = currentTx.timestamp
@@ -4366,6 +4387,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val oldTx = oldTxList.firstOrNull { it.id == tx.id && it.clientUuid == tx.clientUuid }
             if (oldTx == null || oldTx.type != tx.type) {
                 _userNotice.tryEmit("⚠️ تعذر تعديل العملية: السجل غير موجود أو تغير نوعه")
+                return@launch
+            }
+            if (isFinancialDateClosed(oldTx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة.")
                 return@launch
             }
             val calculatedPieceAmount = if (tx.type == "PIECE_WORK" && tx.pieceQuantity > 0.0 && tx.pieceUnitPrice > 0.0) {
@@ -5116,12 +5141,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
             val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            if (effectiveMidnight <= 0L || isFinancialDateClosed(effectiveMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة سجل راتب بتاريخ داخل فترة مالية مقفلة.")
+                return@launch
+            }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSalaryHistoriesDirect()
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
             if (currentSettings.monthlySalary > 0.0 &&
                 effectiveMidnight > startMidnight &&
+                !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
             ) {
                 val baseline = SalaryHistory(
@@ -5172,6 +5202,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getSalaryHistoryByIdDirect(id)
+            if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر في فترة مالية مقفلة.")
+                return@launch
+            }
             repository.deleteSalaryHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
@@ -5209,12 +5243,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
             val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            if (effectiveMidnight <= 0L || isFinancialDateClosed(effectiveMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة سجل صرفية بتاريخ داخل فترة مالية مقفلة.")
+                return@launch
+            }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSpendingHistoriesDirect()
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
             if (currentSettings.standardSpendingAmount > 0.0 &&
                 effectiveMidnight > startMidnight &&
+                !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
             ) {
                 val baseline = SpendingHistory(
@@ -5262,6 +5301,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getSpendingHistoryByIdDirect(id)
+            if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر في فترة مالية مقفلة.")
+                return@launch
+            }
             repository.deleteSpendingHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, existing, "DELETE")
