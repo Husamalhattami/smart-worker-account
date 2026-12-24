@@ -51,10 +51,16 @@ object SalaryCalculationEngine {
     /** Resolves a piece-work amount from its immutable quantity/price snapshot when available. */
     fun resolvePieceWorkAmount(transaction: Transaction): Double {
         if (transaction.type != "PIECE_WORK") return 0.0
-        if (transaction.pieceQuantity == 0.0 && transaction.pieceUnitPrice == 0.0) {
-            return MoneyUtils.roundMoney2(transaction.amount).coerceAtLeast(0.0)
-        }
-        return calculatePieceWorkAmount(transaction.pieceQuantity, transaction.pieceUnitPrice) ?: 0.0
+        // Legacy rows may have quantity without a unit-price snapshot. Preserve their
+        // persisted amount unless the complete quantity × price snapshot is valid.
+        val structuredAmount = calculatePieceWorkAmount(
+            transaction.pieceQuantity,
+            transaction.pieceUnitPrice
+        )
+        return structuredAmount
+            ?: transaction.amount.takeIf { it.isFinite() && it > 0.0 }
+                ?.let(MoneyUtils::roundMoney2)
+                ?: 0.0
     }
 
     /** Preserves the complete entered decimal value when displaying/editing quantities and prices. */
