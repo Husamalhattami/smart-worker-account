@@ -6304,6 +6304,7 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
+    val context = LocalContext.current
     var amountInput by remember {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
