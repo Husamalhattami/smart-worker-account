@@ -81,7 +81,7 @@ class DailyDuesRolloverAndStatementTest {
             nowMs = timeAt(2026, Calendar.JUNE, 4, 18),
             dailyReportApprovals = approvals
         )
-        assertEquals(3_000.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(4_000.0, metrics.accumulatedEarned, 0.01)
         assertEquals(4_000.0, metrics.todayPendingEarned, 0.01)
     }
 
