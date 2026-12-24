@@ -12,6 +12,7 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.SalaryMetrics
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.util.CompanySettings
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -279,6 +280,32 @@ class DashboardHomeAndNavigationTest {
         }
         composeRule.onNodeWithText("Recent transactions 📜").assertIsDisplayed()
         composeRule.onNodeWithText("No transactions recorded yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun enterpriseHomeHubShowsLocalizedEntriesAndRoutesEmployees() {
+        var employeeOpenCount = 0
+        composeRule.setContent {
+            MyApplicationTheme {
+                EnterpriseHubSection(
+                    companySettings = CompanySettings(),
+                    workersCount = 2,
+                    maxWorkers = 3,
+                    onOpenEmployees = { employeeOpenCount++ },
+                    onOpenCompanySettings = {},
+                    onOpenAccounts = {},
+                    onOpenSystemSettings = {},
+                    appLanguage = "en"
+                )
+            }
+        }
+        composeRule.onNodeWithText("Company dashboard").assertIsDisplayed()
+        composeRule.onNodeWithText("2 / 3 employees").assertIsDisplayed()
+        composeRule.onNodeWithText("Employees").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Company settings").assertExists()
+        composeRule.onNodeWithText("Accounts").assertExists()
+        composeRule.onNodeWithText("System settings").assertExists()
+        assertEquals(1, employeeOpenCount)
     }
 
 }
