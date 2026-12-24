@@ -126,6 +126,7 @@ object CompressedJsonBackupCodec {
                     put("monthlySalary", s.monthlySalary)
                     put("startWorkDate", s.startWorkDate)
                     if (s.stopWorkDate != null) put("stopWorkDate", s.stopWorkDate) else put("stopWorkDate", JSONObject.NULL)
+                    put("dailyApprovalStartDate", s.dailyApprovalStartDate ?: JSONObject.NULL)
                     put("currency", s.currency)
                     put("standardSpendingAmount", s.standardSpendingAmount)
                     put("priorAbsenceCount", s.priorAbsenceCount)
@@ -321,6 +322,9 @@ object CompressedJsonBackupCodec {
                 startWorkDate = sObj.optLong("startWorkDate", System.currentTimeMillis()),
                 stopWorkDate = if (sObj.has("stopWorkDate") && !sObj.isNull("stopWorkDate")) {
                     sObj.optLong("stopWorkDate").takeIf { it > 0L }
+                } else null,
+                dailyApprovalStartDate = if (sObj.has("dailyApprovalStartDate") && !sObj.isNull("dailyApprovalStartDate")) {
+                    sObj.optLong("dailyApprovalStartDate").takeIf { it > 0L }
                 } else null,
                 currency = sObj.optString("currency", "ريال يمني").trim().ifBlank { "ريال يمني" },
                 standardSpendingAmount = sObj.optDouble("standardSpendingAmount", 2000.0),
