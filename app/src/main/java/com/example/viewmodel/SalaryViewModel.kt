@@ -3940,7 +3940,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Piece Types & Piece Work Operations
     fun addPieceType(name: String, unitPrice: Double) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || unitPrice <= 0.0) return
+        if (trimmedName.isBlank() || !unitPrice.isFinite() || unitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل اسم صنف وسعرًا صحيحًا")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
@@ -3953,7 +3956,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePieceType(pieceType: PieceType) {
-        if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
+        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ اسم الصنف وسعره غير صالحين")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
@@ -3985,11 +3991,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         note: String? = null,
         customTimestamp: Long? = null
     ) {
-        if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
+        if (pieceType.name.isBlank() || !quantity.isFinite() || quantity <= 0.0 ||
+            !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0
+        ) {
+            _userNotice.tryEmit("⚠️ كمية الإنتاج وسعر القطعة يجب أن يكونا أكبر من صفر")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val totalAmount = MoneyUtils.roundMoney2(quantity * pieceType.unitPrice)
-            val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
+            val totalAmount = SalaryCalculationEngine.calculatePieceWorkAmount(quantity, pieceType.unitPrice)
+            if (totalAmount == null) {
+                _userNotice.tryEmit("⚠️ تعذر حساب أجر الإنتاج. تحقق من الكمية والسعر")
+                return@launch
+            }
+            val qtyDisplay = SalaryCalculationEngine.formatPieceValue(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
@@ -4265,8 +4280,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.find { it.id == tx.id }
+            val normalizedPieceAmount = if (
+                tx.type == "PIECE_WORK" && (tx.pieceQuantity != 0.0 || tx.pieceUnitPrice != 0.0)
+            ) {
+                SalaryCalculationEngine.calculatePieceWorkAmount(tx.pieceQuantity, tx.pieceUnitPrice)
+                    ?: run {
+                        _userNotice.tryEmit("⚠️ لا يمكن حفظ إنتاج بكمية أو سعر غير صالح")
+                        return@launch
+                    }
+            } else {
+                null
+            }
             val updatedTx = tx.copy(
-                amount = if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount),
+                amount = when {
+                    normalizedPieceAmount != null -> normalizedPieceAmount
+                    tx.type == "ABSENCE" -> tx.amount
+                    else -> MoneyUtils.roundMoney2(tx.amount)
+                },
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )

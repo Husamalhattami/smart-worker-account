@@ -184,6 +184,65 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pieceWorkAmountRejectsInvalidInputsAndRoundsToTwoDecimals() {
+        assertEquals(1234.57, SalaryCalculationEngine.calculatePieceWorkAmount(1.5, 823.045)!!, 0.001)
+        assertEquals(4000.0, SalaryCalculationEngine.calculatePieceWorkAmount(4.0, 1000.0)!!, 0.001)
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(-1.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.NaN, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.POSITIVE_INFINITY, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.NaN))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.POSITIVE_INFINITY))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0e308, 1.0e308))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0001, 0.0001))
+    }
+
+    @Test
+    fun pieceInputFormattingPreservesFractionalPrecisionForUnchangedEdits() {
+        assertEquals("1.25", SalaryCalculationEngine.formatPieceValue(1.25))
+        assertEquals("12.345", SalaryCalculationEngine.formatPieceValue(12.345))
+        assertEquals("1000", SalaryCalculationEngine.formatPieceValue(1000.0))
+        assertEquals("", SalaryCalculationEngine.formatPieceValue(Double.NaN))
+    }
+
+    @Test
+    fun structuredPieceWorkAlwaysCalculatesFromQuantityAndPriceSnapshot() {
+        val day1 = dayAt(2026, Calendar.NOVEMBER, 1)
+        val day2 = dayAt(2026, Calendar.NOVEMBER, 2)
+        val settings = SalarySettings(
+            id = 1,
+            workMode = "PIECE",
+            monthlySalary = 0.0,
+            startWorkDate = day1,
+            currency = "ريال"
+        )
+        val tx = Transaction(
+            id = 1,
+            clientUuid = "stale-piece-amount",
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1500.0,
+            timestamp = day1
+        )
+        assertEquals(3000.0, SalaryCalculationEngine.resolvePieceWorkAmount(tx), 0.001)
+
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, listOf(tx), nowMs = day2)
+        assertEquals(3000.0, metrics.accumulatedEarned, 0.001)
+        assertEquals(3000.0, metrics.netBalance, 0.001)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings,
+            txList = listOf(tx),
+            salaryHistories = emptyList(),
+            cutoffDateMs = day2,
+            nowMs = day2
+        )
+        assertEquals(3000.0, breakdown.accumulatedEarned, 0.001)
+        assertEquals(3000.0, breakdown.netBalance, 0.001)
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(

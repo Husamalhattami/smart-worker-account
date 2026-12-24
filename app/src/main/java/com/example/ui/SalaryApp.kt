@@ -3239,11 +3239,7 @@ fun TransactionItem(
         else -> Icons.Default.CheckCircle
     }
 
-    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
-        transaction.pieceQuantity.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-    }
+    val pieceQtyDisplay = SalaryCalculationEngine.formatPieceValue(transaction.pieceQuantity)
 
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
@@ -3709,7 +3705,7 @@ fun AddTransactionDialog(
                                             color = if (isSel) Color.White else LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "(${piece.unitPrice.toInt()} ${settings.currency})",
+                                            text = "(${com.example.sync.MoneyUtils.formatNumber2(piece.unitPrice)} ${settings.currency})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (isSel) Color.White.copy(alpha = 0.9f) else EmeraldGreen,
                                             fontWeight = FontWeight.SemiBold
@@ -3742,7 +3738,9 @@ fun AddTransactionDialog(
                         // Live calculation preview card
                         val activePiece = selectedPieceType
                         val parsedQty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
-                        val calculatedTotal = if (activePiece != null && parsedQty > 0) parsedQty * activePiece.unitPrice else 0.0
+                        val calculatedTotal = activePiece?.let {
+                            SalaryCalculationEngine.calculatePieceWorkAmount(parsedQty, it.unitPrice)
+                        } ?: 0.0
                         if (activePiece != null) {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
@@ -3757,15 +3755,15 @@ fun AddTransactionDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val qtyShow = if (parsedQty % 1.0 == 0.0) parsedQty.toInt().toString() else String.format(Locale.US, "%.1f", parsedQty)
+                                    val qtyShow = SalaryCalculationEngine.formatPieceValue(parsedQty)
                                     Text(
-                                        text = "$qtyShow قطعة × ${activePiece.unitPrice.toInt()} ${settings.currency}",
+                                        text = "$qtyShow قطعة × ${com.example.sync.MoneyUtils.formatNumber2(activePiece.unitPrice)} ${settings.currency}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textSub,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "الإجمالي المستحق: +${calculatedTotal.toInt()} ${settings.currency}",
+                                        text = "الإجمالي المستحق: +${com.example.sync.MoneyUtils.formatNumber2(calculatedTotal)} ${settings.currency}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldGreen
@@ -4218,8 +4216,8 @@ fun AddTransactionDialog(
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
                                 if (piece == null) {
                                     Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
-                                } else if (qty <= 0.0) {
-                                    Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                } else if (SalaryCalculationEngine.calculatePieceWorkAmount(qty, piece.unitPrice) == null) {
+                                    Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
@@ -6306,6 +6304,7 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
+    val context = LocalContext.current
     var amountInput by remember {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
@@ -6325,14 +6324,12 @@ fun EditTransactionDialog(
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
     var pieceQtyInput by remember {
         mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
+            SalaryCalculationEngine.formatPieceValue(transaction.pieceQuantity)
         )
     }
     var piecePriceInput by remember {
         mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
+            SalaryCalculationEngine.formatPieceValue(transaction.pieceUnitPrice)
         )
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
@@ -6475,8 +6472,9 @@ fun EditTransactionDialog(
                     )
                     val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
                     val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                    val newPieceAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, newPrice)
                     Text(
-                        text = "💡 الإجمالي الجديد: ${(newQty * newPrice).toInt()} $currency",
+                        text = "💡 الإجمالي الجديد: ${newPieceAmount?.let { com.example.sync.MoneyUtils.formatNumber2(it) } ?: "غير صالح"} $currency",
                         style = MaterialTheme.typography.bodySmall,
                         color = EmeraldGreen,
                         fontWeight = FontWeight.Bold
@@ -6661,10 +6659,19 @@ fun EditTransactionDialog(
                 Button(
                     onClick = {
                         val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            val newQty = pieceQtyInput.toDoubleOrNull()
+                            val newPrice = piecePriceInput.toDoubleOrNull()
+                            if (newQty == null || newPrice == null) {
+                                Toast.makeText(context, "أدخل كمية وسعرًا صالحين", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            val calculatedAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, newPrice)
+                            if (calculatedAmount == null) {
+                                Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             transaction.copy(
-                                amount = newQty * newPrice,
+                                amount = calculatedAmount,
                                 pieceQuantity = newQty,
                                 pieceUnitPrice = newPrice,
                                 voiceText = voiceTextInput.ifBlank { null }
@@ -11728,7 +11735,7 @@ fun PieceTypesDialog(
                             return@Button
                         }
                         val parsed = editPrice.toDoubleOrNull() ?: 0.0
-                        if (editName.isNotBlank() && parsed > 0.0) {
+                        if (editName.isNotBlank() && parsed.isFinite() && parsed > 0.0) {
                             onUpdatePieceType(target.copy(name = editName.trim(), unitPrice = parsed))
                             editingPiece = null
                         } else {
@@ -11837,7 +11844,7 @@ fun PieceTypesDialog(
                             return@Button
                         }
                         val priceVal = newPrice.toDoubleOrNull() ?: 0.0
-                        if (newName.isBlank() || priceVal <= 0.0) {
+                        if (newName.isBlank() || !priceVal.isFinite() || priceVal <= 0.0) {
                             Toast.makeText(context, "أدخل اسم القطعة وسعرها بشكل صحيح", Toast.LENGTH_SHORT).show()
                         } else {
                             onAddPieceType(newName.trim(), priceVal)
@@ -11909,7 +11916,7 @@ fun PieceTypesDialog(
                                                 } else {
                                                     editingPiece = piece
                                                     editName = piece.name
-                                                    editPrice = if (piece.unitPrice % 1.0 == 0.0) piece.unitPrice.toInt().toString() else piece.unitPrice.toString()
+                                                    editPrice = SalaryCalculationEngine.formatPieceValue(piece.unitPrice)
                                                 }
                                             },
                                             modifier = Modifier.size(48.dp)
@@ -11925,7 +11932,7 @@ fun PieceTypesDialog(
                                             color = LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "سعر القطعة: ${piece.unitPrice.toInt()} $currency",
+                                            text = "سعر القطعة: ${com.example.sync.MoneyUtils.formatNumber2(piece.unitPrice)} $currency",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = EmeraldGreen,
                                             fontWeight = FontWeight.SemiBold
