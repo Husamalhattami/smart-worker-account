@@ -4247,7 +4247,7 @@ fun AddTransactionDialog(
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
                                 if (piece == null) {
                                     Toast.makeText(context, "الرجاء اختيار أو إضافة صنف القطعة أولاً", Toast.LENGTH_SHORT).show()
-                                } else if (qty <= 0.0) {
+                                } else if (!qty.isFinite() || qty <= 0.0) {
                                     Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
@@ -4258,11 +4258,17 @@ fun AddTransactionDialog(
                                 val note = if (noteInput.isBlank()) {
                                     if (absenceIsFullDay) "غياب يوم كامل" else "غياب جزئي ($descText)"
                                 } else noteInput
-                                if (hrs > 0.0) {
+                                if (hrs.isFinite() && hrs > 0.0 && hrs <= 12.0) {
                                     onSave("ABSENCE", hrs, note, transactionDate, absenceWithSpending)
+                                } else {
+                                    Toast.makeText(context, "مدة الغياب يجب أن تكون أكبر من صفر ولا تتجاوز 12 ساعة", Toast.LENGTH_SHORT).show()
                                 }
                             } else {
-                                val amt = amountInput.toDoubleOrNull() ?: if (selectedType == "SPENDING") settings.standardSpendingAmount else 0.0
+                                val amt = if (amountInput.isBlank() && selectedType == "SPENDING") {
+                                    settings.standardSpendingAmount
+                                } else {
+                                    amountInput.toDoubleOrNull()
+                                }
                                 val defaultNote = when (selectedType) {
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
@@ -4272,8 +4278,10 @@ fun AddTransactionDialog(
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
-                                if (amt > 0.0) {
+                                if (amt != null && amt.isFinite() && amt > 0.0) {
                                     onSave(selectedType, amt, note, transactionDate, true)
+                                } else {
+                                    Toast.makeText(context, "أدخل مبلغًا صحيحًا أكبر من صفر", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
@@ -6341,13 +6349,14 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
-    var amountInput by remember {
+    val context = LocalContext.current
+    var amountInput by remember(transaction.id) {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
                 if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
                 else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
-                transaction.amount.toInt().toString()
+                SalaryCalculationEngine.formatDecimalInput(transaction.amount)
             }
         )
     }
@@ -6358,17 +6367,11 @@ fun EditTransactionDialog(
         mutableStateOf(transaction.withSpending)
     }
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
-    var pieceQtyInput by remember {
-        mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-        )
+    var pieceQtyInput by remember(transaction.id) {
+        mutableStateOf(SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity))
     }
-    var piecePriceInput by remember {
-        mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
-        )
+    var piecePriceInput by remember(transaction.id) {
+        mutableStateOf(SalaryCalculationEngine.formatDecimalInput(transaction.pieceUnitPrice))
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -6698,10 +6701,21 @@ fun EditTransactionDialog(
                 Button(
                     onClick = {
                         val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            val newQty = pieceQtyInput.toDoubleOrNull()
+                            val newPrice = piecePriceInput.toDoubleOrNull()
+                            if (newQty == null || newPrice == null || !newQty.isFinite() || !newPrice.isFinite() ||
+                                newQty <= 0.0 || newPrice <= 0.0 || !(newQty * newPrice).isFinite()
+                            ) {
+                                Toast.makeText(context, "أدخل كمية وسعرًا صالحين للقطعة", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
+                            val newAmount = com.example.sync.MoneyUtils.roundMoney2(newQty * newPrice)
+                            if (newAmount <= 0.0) {
+                                Toast.makeText(context, "إجمالي الإنتاج غير صالح", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             transaction.copy(
-                                amount = newQty * newPrice,
+                                amount = newAmount,
                                 pieceQuantity = newQty,
                                 pieceUnitPrice = newPrice,
                                 voiceText = voiceTextInput.ifBlank { null }
@@ -6710,13 +6724,24 @@ fun EditTransactionDialog(
                             val parsedVal = if (transaction.type == "ABSENCE") {
                                 if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
                             } else {
-                                amountInput.toDoubleOrNull() ?: transaction.amount
+                                amountInput.toDoubleOrNull()
+                            }
+                            if (parsedVal == null || !parsedVal.isFinite() ||
+                                (transaction.type == "ABSENCE" && (parsedVal <= 0.0 || parsedVal > 12.0)) ||
+                                (transaction.type !in setOf("ABSENCE", "OPENING_BALANCE", "SETTLEMENT") && parsedVal <= 0.0)
+                            ) {
+                                Toast.makeText(context, "أدخل مبلغًا أو مدة صحيحة", Toast.LENGTH_SHORT).show()
+                                return@Button
                             }
                             transaction.copy(
-                                amount = if (transaction.type == "ABSENCE" && parsedVal <= 0.0) transaction.amount else parsedVal,
+                                amount = if (transaction.type == "ABSENCE") parsedVal else com.example.sync.MoneyUtils.roundMoney2(parsedVal),
                                 voiceText = voiceTextInput.ifBlank { null },
                                 withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
                             )
+                        }
+                        if (!SalaryCalculationEngine.isValidFinancialTransaction(updatedTx)) {
+                            Toast.makeText(context, "بيانات العملية غير صالحة", Toast.LENGTH_SHORT).show()
+                            return@Button
                         }
                         onSave(updatedTx)
                         onDismiss()
