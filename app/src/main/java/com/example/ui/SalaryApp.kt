@@ -3709,7 +3709,7 @@ fun AddTransactionDialog(
                                             color = if (isSel) Color.White else LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "(${piece.unitPrice.toInt()} ${settings.currency})",
+                                            text = "(${com.example.sync.MoneyUtils.formatNumber2(piece.unitPrice)} ${settings.currency})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (isSel) Color.White.copy(alpha = 0.9f) else EmeraldGreen,
                                             fontWeight = FontWeight.SemiBold
@@ -3761,13 +3761,13 @@ fun AddTransactionDialog(
                                 ) {
                                     val qtyShow = if (parsedQty % 1.0 == 0.0) parsedQty.toInt().toString() else String.format(Locale.US, "%.1f", parsedQty)
                                     Text(
-                                        text = "$qtyShow قطعة × ${activePiece.unitPrice.toInt()} ${settings.currency}",
+                                        text = "$qtyShow قطعة × ${com.example.sync.MoneyUtils.formatNumber2(activePiece.unitPrice)} ${settings.currency}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textSub,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "الإجمالي المستحق: +${calculatedTotal.toInt()} ${settings.currency}",
+                                        text = "الإجمالي المستحق: +${com.example.sync.MoneyUtils.formatNumber2(calculatedTotal)} ${settings.currency}",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = EmeraldGreen
@@ -6664,8 +6664,12 @@ fun EditTransactionDialog(
                 Button(
                     onClick = {
                         val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
+                            val newQty = pieceQtyInput.toDoubleOrNull()
+                            val newPrice = piecePriceInput.toDoubleOrNull()
+                            if (newQty == null || newPrice == null) {
+                                Toast.makeText(context, "أدخل كمية وسعرًا صالحين", Toast.LENGTH_SHORT).show()
+                                return@Button
+                            }
                             val calculatedAmount = SalaryCalculationEngine.calculatePieceWorkAmount(newQty, newPrice)
                             if (calculatedAmount == null) {
                                 Toast.makeText(context, "الرجاء إدخال كمية وسعر صالحين وأكبر من الصفر", Toast.LENGTH_SHORT).show()
@@ -11933,7 +11937,7 @@ fun PieceTypesDialog(
                                             color = LocalAppColors.current.text
                                         )
                                         Text(
-                                            text = "سعر القطعة: ${piece.unitPrice.toInt()} $currency",
+                                            text = "سعر القطعة: ${com.example.sync.MoneyUtils.formatNumber2(piece.unitPrice)} $currency",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = EmeraldGreen,
                                             fontWeight = FontWeight.SemiBold
