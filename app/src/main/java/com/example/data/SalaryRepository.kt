@@ -298,8 +298,20 @@ class SalaryRepository(
         val db = database ?: throw IllegalStateException("Room database is required for atomic financial settlement.")
         return db.withTransaction {
             openingBaseline?.let { transactionDao.insertTransaction(it) }
-            val committedSettlement = transactionDao.getTransactionByClientUuid(settlement.clientUuid)
-                ?: settlement.also { transactionDao.insertTransaction(it) }
+            val existingSettlement = transactionDao.getTransactionByClientUuid(settlement.clientUuid)
+            val committedSettlement = when {
+                existingSettlement == null -> settlement.also { transactionDao.insertTransaction(it) }
+                existingSettlement.isDeleted -> existingSettlement.copy(
+                    type = settlement.type,
+                    amount = settlement.amount,
+                    timestamp = settlement.timestamp,
+                    voiceText = settlement.voiceText,
+                    isDeleted = false,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                ).also { transactionDao.insertTransaction(it) }
+                else -> existingSettlement
+            }
             salaryDao.insertOrUpdateSalarySettings(
                 nextPeriodSettings.copy(openingBalance = committedSettlement.amount)
             )
