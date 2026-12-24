@@ -281,6 +281,69 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun systemManagedLedgerRowsCannotBeEditedOrDeletedAndClosedDatesCannotBeTargeted() {
+        val closedThrough = dayAt(2026, Calendar.MAY, 10, hour = 23)
+        val settlement = Transaction(
+            clientUuid = "closed-marker",
+            type = "SETTLEMENT",
+            amount = 500.0,
+            timestamp = closedThrough
+        )
+        val opening = Transaction(
+            clientUuid = "opening-marker",
+            type = "OPENING_BALANCE",
+            amount = 250.0,
+            timestamp = dayAt(2026, Calendar.MAY, 1)
+        )
+        val openTransaction = Transaction(
+            clientUuid = "open-draw",
+            type = "DRAW",
+            amount = 50.0,
+            timestamp = dayAt(2026, Calendar.MAY, 12)
+        )
+        val all = listOf(settlement, opening, openTransaction)
+
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(opening))
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.canDeleteFinancialTransaction(opening, all))
+        assertFalse(SalaryCalculationEngine.canDeleteFinancialTransaction(settlement, all))
+        assertTrue(SalaryCalculationEngine.canDeleteFinancialTransaction(openTransaction, all))
+
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            opening,
+            opening.copy(amount = 300.0),
+            all
+        ))
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(timestamp = dayAt(2026, Calendar.MAY, 8)),
+            all
+        ))
+        assertTrue(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(amount = 75.25, timestamp = dayAt(2026, Calendar.MAY, 13)),
+            all
+        ))
+        assertFalse(SalaryCalculationEngine.canEditFinancialTransaction(
+            openTransaction,
+            openTransaction.copy(amount = Double.NaN),
+            all
+        ))
+    }
+
+    @Test
+    fun manualFinancialValidationRejectsRoundedZeroAndUnsupportedTypes() {
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("BONUS", 1.25))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 0.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.004))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SETTLEMENT", 100.0))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SETTLEMENT", amount = 100.0)
+        ))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
