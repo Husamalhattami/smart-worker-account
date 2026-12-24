@@ -3031,6 +3031,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _userNotice.tryEmit("⚠️ تحقق من قيمة المصروف القياسي والرصيد الافتتاحي.")
             return
         }
+        if (resolvedWorkMode == "PIECE") {
+            val conflictingPieceNames = initialPieces
+                .filter { it.first.isNotBlank() && it.second.isFinite() && it.second > 0.0 }
+                .groupBy { it.first.trim().lowercase(Locale.ROOT) }
+                .filterValues { entries -> entries.map { it.second }.distinct().size > 1 }
+            if (conflictingPieceNames.isNotEmpty()) {
+                _userNotice.tryEmit("⚠️ يوجد نوع قطعة مكرر بسعرين مختلفين. عدّل الأسعار قبل إنشاء العامل.")
+                return
+            }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
