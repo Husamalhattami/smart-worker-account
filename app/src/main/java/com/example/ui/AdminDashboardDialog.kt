@@ -1736,7 +1736,7 @@ private fun AdminTrialConfigTab(
     ) {
         Text("نظام الفترة المجانية", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
         Text(
-            text = "المدة الافتراضية القياسية للمستخدمين الجدد هي 15 يوماً ويمكنك تعديلها هنا في أي وقت.",
+            text = "المدة الافتراضية القياسية للمستخدمين الجدد هي 5 أيام ويمكنك تعديلها هنا في أي وقت.",
             style = MaterialTheme.typography.bodySmall,
             color = LocalAppColors.current.textMuted
         )
@@ -1838,7 +1838,7 @@ private fun AdminTrialConfigTab(
                 val days = daysText.toIntOrNull()
                 val ops = opsText.toIntOrNull()
                 val grace = graceText.toIntOrNull()
-                if (days == null || ops == null || grace == null) {
+                if (days == null || days !in 1..3650 || ops == null || ops < 0 || grace == null || grace !in 0..365) {
                     validationError = "يرجى إدخال أرقام صحيحة للأيام والعمليات وفترة السماح"
                 } else {
                     validationError = null
