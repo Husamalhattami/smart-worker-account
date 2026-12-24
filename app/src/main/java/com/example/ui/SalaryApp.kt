@@ -9489,13 +9489,13 @@ fun MainMenuDialog(
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "القائمة الرئيسية",
+                                        text = menuText("القائمة الرئيسية", "Main Menu", "Menu principal", "مین مینو"),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "إدارة إعدادات وتفضيلات الحساب",
+                                        text = menuText("إدارة إعدادات وتفضيلات الحساب", "Manage account settings and preferences", "Gérer les paramètres et préférences du compte", "اکاؤنٹ کی ترتیبات اور ترجیحات"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textMuted
                                     )
