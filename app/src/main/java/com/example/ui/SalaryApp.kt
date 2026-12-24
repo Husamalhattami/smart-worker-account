@@ -3320,13 +3320,13 @@ fun TransactionItem(
             val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
             if (transaction.withSpending) base else "$base • لا يُخصم"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING" -> "-${formatDashboardMoney(transaction.amount)} $currency"
+        "DRAW" -> "-${formatDashboardMoney(transaction.amount)} $currency"
+        "DEPOSIT" -> "+${formatDashboardMoney(transaction.amount)} $currency"
+        "PIECE_WORK" -> "+${formatDashboardMoney(transaction.amount)} $currency"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${formatDashboardMoney(transaction.amount)} $currency" else "-${formatDashboardMoney(Math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${formatDashboardMoney(transaction.amount)} $currency" else "تدوير عليه: -${formatDashboardMoney(Math.abs(transaction.amount))} $currency"
+        else -> "${formatDashboardMoney(transaction.amount)} $currency"
     }
 
     Card(
