@@ -158,6 +158,21 @@ object InviteReferralHelper {
         return digits.matches(Regex("^(?:967)?7[0-9]{8}$"))
     }
 
+    fun resolveSmsRetryPhone(
+        storedPhone: String?,
+        rewardTarget: String,
+        referrerPhone: String?,
+        invitedPhone: String?
+    ): String {
+        if (isValidYemeniSmsPhone(storedPhone)) return storedPhone.orEmpty()
+        val currentBeneficiaryPhone = if (rewardTarget.trim().equals(RewardTarget.INVITED, ignoreCase = true)) {
+            invitedPhone
+        } else {
+            referrerPhone
+        }
+        return currentBeneficiaryPhone.orEmpty().takeIf(::isValidYemeniSmsPhone).orEmpty()
+    }
+
     fun canRetrySms(
         status: String,
         isAuthorized: Boolean,
