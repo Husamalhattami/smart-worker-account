@@ -4142,9 +4142,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
             )
-            if ((type == "ABSENCE" && (amount <= 0.0 || amount > 12.0)) ||
-                !SalaryCalculationEngine.isValidFinancialTransaction(tx)
-            ) {
+            if (!SalaryCalculationEngine.isValidManualTransaction(type, normalizedAmount)) {
                 _userNotice.tryEmit("⚠️ قيمة العملية غير صالحة. تحقق من المبلغ أو مدة الغياب.")
                 return@launch
             }
