@@ -4189,10 +4189,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "DEDUCTION" -> "تم تسجيل خصم مالي بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
                     val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
-                    if (amount >= 12.0 || amount <= 0.0) {
+                    if (amount >= 12.0) {
                         "تم تسجيل غياب يوم كامل$spendingNote"
+                    } else if (AbsenceHours.normalize(amount) <= 0.0) {
+                        "تم تسجيل سجل غياب بصفر ساعة$spendingNote"
                     } else {
-                        val hrsDesc = AbsenceUtils.formatAbsenceHoursDescription(amount)
+                        val hrsDesc = AbsenceUtils.formatAbsenceHoursDescription(AbsenceHours.normalize(amount))
                         "تم تسجيل غياب لمدة $hrsDesc$spendingNote"
                     }
                 }
