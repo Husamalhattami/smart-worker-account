@@ -56,7 +56,7 @@ object SecurePrefsHelper {
             encryptWithKey(key, PREFIX_KEYSTORE, plaintext)
         } catch (t: Throwable) {
             if (!isJvmFallbackAllowedForRuntime()) {
-                Log.e(TAG, "AndroidKeyStore encryption unavailable; refusing insecure bundled-key fallback (${t.javaClass.simpleName})")
+                Log.e(TAG, "AndroidKeyStore encryption unavailable; refusing non-test fallback (${t.javaClass.simpleName})")
                 return ""
             }
             Log.w(TAG, "Using test-only JVM fallback key under Robolectric (${t.javaClass.simpleName})")
