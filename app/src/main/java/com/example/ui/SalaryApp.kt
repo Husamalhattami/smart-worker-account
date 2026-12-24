@@ -179,6 +179,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val appSecurityState by viewModel.appSecurityState.collectAsStateWithLifecycle()
     val transactionsState by viewModel.transactions.collectAsState()
     val metricsState by viewModel.metrics.collectAsState()
+    val dailyReportApprovals by viewModel.dailyReportApprovals.collectAsStateWithLifecycle()
     val activeUser by viewModel.activeUser.collectAsState()
     val registeredUsers by viewModel.registeredUsers.collectAsState()
     val alwaysOpenDefaultAccount by viewModel.alwaysOpenDefaultAccount.collectAsState()
@@ -323,6 +324,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var statementPreviewHtml by remember { mutableStateOf<String?>(null) }
     var showCompanySettingsDialog by remember { mutableStateOf(false) }
     var showSettleConfirmDialog by remember { mutableStateOf(false) }
+    var showDailyReportDialog by remember { mutableStateOf(false) }
     var showWorkerAccountsDialog by remember { mutableStateOf(false) }
     var showPrintWorkersOptionsDialog by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
@@ -1337,6 +1339,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showMainMenuDialog = false
                 showSettleConfirmDialog = true
             },
+            onDailyReports = {
+                showMainMenuDialog = false
+                showDailyReportDialog = true
+            },
             onManageLeaves = {
                 showMainMenuDialog = false
                 showLeaveManagementDialog = true
@@ -1494,6 +1500,178 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     showCloudAuthDialog = true
                 }
             }
+        )
+    }
+
+    // --- DAILY REPORT REVIEW AND APPROVAL (separate from period settlement) ---
+    if (showDailyReportDialog) {
+        var reportDate by remember {
+            mutableStateOf(Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis)
+        }
+        var showDailyDatePicker by remember { mutableStateOf(false) }
+        val reportDateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(reportDate))
+        val approvedDateLabels = dailyReportApprovals.associateBy { it.reportDate }
+        val yesterdayStart = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val minReportDate = maxOf(
+            settingsState?.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs) ?: yesterdayStart,
+            settingsState?.startWorkDate?.let(SalaryCalculationEngine::startOfDayMs) ?: yesterdayStart
+        )
+        val reportDateInClosedPeriod = transactionsState.any {
+            !it.isDeleted && it.type == "SETTLEMENT" && reportDate <= it.timestamp
+        }
+        val reportDateEligible = reportDate >= minReportDate && !reportDateInClosedPeriod
+        val reportDayEnd = SalaryCalculationEngine.endOfDayMs(reportDate)
+        val reportDayTransactions = remember(transactionsState, reportDate) {
+            transactionsState.filter { tx ->
+                !tx.isDeleted && tx.timestamp in reportDate..reportDayEnd &&
+                    SalaryCalculationEngine.isValidFinancialTransaction(tx) &&
+                    tx.type != "SETTLEMENT" && tx.type != "OPENING_BALANCE"
+            }.sortedBy { it.timestamp }
+        }
+        if (showDailyDatePicker) {
+            val maxDate = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -1)
+                set(Calendar.HOUR_OF_DAY, 23)
+                set(Calendar.MINUTE, 59)
+                set(Calendar.SECOND, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+            val selected = Calendar.getInstance().apply { timeInMillis = reportDate }
+            android.app.DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                    reportDate = Calendar.getInstance().apply {
+                        set(Calendar.YEAR, year)
+                        set(Calendar.MONTH, month)
+                        set(Calendar.DAY_OF_MONTH, day)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    showDailyDatePicker = false
+                },
+                selected.get(Calendar.YEAR),
+                selected.get(Calendar.MONTH),
+                selected.get(Calendar.DAY_OF_MONTH)
+            ).apply {
+                datePicker.minDate = minOf(minReportDate, maxDate)
+                datePicker.maxDate = maxDate
+            }.show()
+        }
+        AlertDialog(
+            onDismissRequest = { showDailyReportDialog = false },
+            title = {
+                Text("📋 التقارير اليومية واعتماد المستحقات", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "اعتماد التقرير اليومي مستقل عن تصفية وإقفال الفترة. لا تعتمد إلا بعد انتهاء يوم العمل ومراجعة السجلات.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.textSub
+                    )
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
+                        border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("تقرير اليوم المحدد: $reportDateLabel", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+                            TextButton(onClick = { showDailyDatePicker = true }) {
+                                Text("اختيار يوم آخر مكتمل 📅", color = EmeraldGreen)
+                            }
+                            Text("الحركات المسجلة في هذا اليوم: ${reportDayTransactions.size}", color = LocalAppColors.current.textSub, style = MaterialTheme.typography.bodySmall)
+                            reportDayTransactions.take(6).forEach { tx ->
+                                Text(
+                                    "• ${tx.type}: ${MoneyUtils.formatMoney2(tx.amount, settingsState?.currency ?: "YER")}",
+                                    color = LocalAppColors.current.textSub,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (reportDayTransactions.size > 6) {
+                                Text("و${reportDayTransactions.size - 6} حركات أخرى...", color = LocalAppColors.current.textMuted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (approvedDateLabels.containsKey(reportDate)) {
+                                Text("تم اعتماد هذا اليوم مسبقاً.", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                            } else if (reportDate < minReportDate) {
+                                Text("هذا التاريخ يسبق تاريخ تفعيل اعتماد التقارير أو بداية عمل العامل.", color = CrimsonRed, fontWeight = FontWeight.Bold)
+                            } else if (reportDateInClosedPeriod) {
+                                Text("الفترة المالية لهذا اليوم مقفلة. لا يمكن اعتماد التقرير بعد الإقفال.", color = CrimsonRed, fontWeight = FontWeight.Bold)
+                            } else {
+                                Text("اليوم جاهز للاعتماد بعد التأكد من تسجيل جميع الأعمال والغيابات.", color = LocalAppColors.current.textSub)
+                            }
+                        }
+                    }
+                    Text("سجل التقارير المعتمدة (${dailyReportApprovals.size})", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+                    if (dailyReportApprovals.isEmpty()) {
+                        Text("لا توجد تقارير يومية معتمدة حتى الآن.", color = LocalAppColors.current.textMuted, style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 230.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            items(dailyReportApprovals, key = { it.approvalUuid }) { approval ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, LocalAppColors.current.border)
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(approval.reportDate)), fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
+                                        Text("الإجمالي: ${MoneyUtils.formatMoney2(approval.grossEarned)} ${approval.currency}", color = LocalAppColors.current.textSub, style = MaterialTheme.typography.bodySmall)
+                                        Text("الخصومات: ${MoneyUtils.formatMoney2(approval.deductions)} ${approval.currency}", color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
+                                        Text("الصافي المعتمد: ${MoneyUtils.formatMoney2(approval.netEarned)} ${approval.currency}", color = EmeraldGreen, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !approvedDateLabels.containsKey(reportDate) && reportDateEligible,
+                    onClick = {
+                        if (!canWriteOperations) {
+                            showDailyReportDialog = false
+                            viewModel.openSubscriptionPaywall()
+                        } else {
+                            viewModel.approveDailyReport(reportDate)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    shape = RoundedCornerShape(10.dp)
+                ) { Text(
+                    when {
+                        approvedDateLabels.containsKey(reportDate) -> "معتمد مسبقاً"
+                        !reportDateEligible -> "التاريخ غير متاح للاعتماد"
+                        else -> "اعتماد تقرير $reportDateLabel"
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                ) }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDailyReportDialog = false }) { Text("إغلاق", color = LocalAppColors.current.text) }
+            },
+            containerColor = LocalAppColors.current.surface,
+            shape = RoundedCornerShape(20.dp)
         )
     }
 
@@ -9659,6 +9837,7 @@ fun MainMenuDialog(
     onSwitchWorker: () -> Unit = {},
     onPrintBalancesReport: () -> Unit = {},
     onSettleAccount: () -> Unit = {},
+    onDailyReports: () -> Unit = {},
     onManageLeaves: () -> Unit = {},
     onOpenPieceTypes: () -> Unit = {},
     onOpenAccountSync: () -> Unit = {},
@@ -9922,6 +10101,14 @@ fun MainMenuDialog(
                                 icon = Icons.Default.Share,
                                 color = Color(0xFF8E24AA),
                                 onClick = { dismissWithAnimation(); onOpenBackup() }
+                            )
+                            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
+                            MenuOptionCard(
+                                title = menuText("📋 التقارير اليومية واعتماد المستحقات", "📋 Daily reports & approve dues", "📋 Rapports quotidiens et validation", "📋 روزانہ رپورٹس اور واجبات کی منظوری"),
+                                subtitle = menuText("مراجعة تقارير الأيام المكتملة واعتماد مستحقاتها دون إقفال الفترة", "Review completed-day reports and approve dues without closing the period", "Vérifier les rapports journaliers sans clôturer la période", "مدت بند کیے بغیر مکمل دنوں کی رپورٹس منظور کریں"),
+                                icon = Icons.Default.AssignmentTurnedIn,
+                                color = EmeraldGreen,
+                                onClick = { dismissWithAnimation(); onDailyReports() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
                             MenuOptionCard(

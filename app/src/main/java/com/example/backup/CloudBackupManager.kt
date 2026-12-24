@@ -416,32 +416,50 @@ object CloudBackupManager {
                     "CLOUDBKP-AUTH-REQUIRED"
                 )
             )
-        return when (val outcome = SyncManager.recoverCloudDataForAuthenticatedSession(context, session, allowEmptyFoundSuccess = false)) {
+        val liveOutcome = SyncManager.recoverCloudDataForAuthenticatedSession(
+            context, session, allowEmptyFoundSuccess = false
+        )
+        // The live RPC restores operational tables; the compressed storage backup also carries
+        // immutable daily-report approvals and their activation boundary. Merge it after live data
+        // so the newer RPC rows win while approval snapshots are restored without duplication.
+        val storageOutcome = downloadAndRestoreStorageOnly(
+            context = context,
+            session = session,
+            mergeWithExisting = mergeWithExisting
+        )
+        val storageSuccess = storageOutcome as? RestoreOutcome.Success
+        return when (liveOutcome) {
             is com.example.sync.CloudRecoveryOutcome.Success -> {
-                val s = outcome.summary
-                val active = s.activeWorker ?: s.recoveredWorkers.firstOrNull().orEmpty()
+                val summary = liveOutcome.summary
+                val active = summary.activeWorker
+                    ?: storageSuccess?.activeWorker
+                    ?: summary.recoveredWorkers.firstOrNull()
+                    ?: storageSuccess?.restoredWorkers?.firstOrNull().orEmpty()
+                val restoredWorkers = (summary.recoveredWorkers + storageSuccess?.restoredWorkers.orEmpty())
+                    .distinct()
+                val operationsCount = maxOf(summary.operationsCount, storageSuccess?.totalOperations ?: 0)
                 val restoredMsg = when (
                     val r = com.example.util.MessageTemplateCatalog.render(
                         com.example.util.MessageTemplateId.BACKUP_RESTORED,
                         mapOf(
-                            "WORKERS_COUNT" to s.workersCount.toString(),
-                            "OPERATIONS_COUNT" to s.operationsCount.toString(),
+                            "WORKERS_COUNT" to maxOf(summary.workersCount, restoredWorkers.size).toString(),
+                            "OPERATIONS_COUNT" to operationsCount.toString(),
                             "DATE" to com.example.util.MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
                         )
                     )
                 ) {
                     is com.example.util.MessageRenderResult.Success -> r.message.body
-                    else -> "✅ تم استرجاع ${s.workersCount} عامل و${s.operationsCount} عملية لحسابك السحابي بدون تكرار."
+                    else -> "✅ تم استرجاع ${restoredWorkers.size} عامل و${operationsCount} عملية، بما فيها التقارير اليومية المعتمدة."
                 }
                 RestoreOutcome.Success(
-                    restoredWorkers = s.recoveredWorkers,
+                    restoredWorkers = restoredWorkers,
                     activeWorker = active,
-                    totalOperations = s.operationsCount,
+                    totalOperations = operationsCount,
                     message = restoredMsg
                 )
             }
             is com.example.sync.CloudRecoveryOutcome.Error -> {
-                RestoreOutcome.Error(outcome.message)
+                storageSuccess ?: RestoreOutcome.Error(liveOutcome.message)
             }
         }
     }

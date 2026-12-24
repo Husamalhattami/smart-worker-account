@@ -504,7 +504,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.leaveDao(),
             userDb.pieceTypeDao(),
             userDb.spendingHistoryDao(),
-            userDb
+            userDb,
+            userDb.dailyReportApprovalDao()
         )
     }
 
@@ -530,6 +531,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     val settings: StateFlow<SalarySettings?> = currentRepoFlow
         .flatMapLatest { it.salarySettings }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val dailyReportApprovals: StateFlow<List<com.example.data.DailyReportApproval>> = currentRepoFlow
+        .flatMapLatest { it.dailyReportApprovals }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val transactions: StateFlow<List<Transaction>> = currentRepoFlow
         .flatMapLatest { it.allTransactions }
@@ -2954,16 +2959,39 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Combine settings, transactions, salaryHistories, leaves, and currentDayStartMs to compute metrics in real-time
-        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, dayStartMs ->
-            val actualSettings = settingsVal ?: SalarySettings()
+        val metricsInputs = combine(settings, transactions, salaryHistoriesState, leavesState) { settingsVal, txList, historiesList, leavesList ->
+            Triple(settingsVal, txList, Pair(historiesList, leavesList))
+        }
+        metrics = combine(metricsInputs, dailyReportApprovals, _currentDayStartMs) { inputs, approvals, dayStartMs ->
+            val actualSettings = inputs.first ?: SalarySettings()
             val effectiveNowMs = maxOf(System.currentTimeMillis(), dayStartMs)
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs)
+            calculateSalaryMetrics(
+                actualSettings, inputs.second, inputs.third.first, inputs.third.second, effectiveNowMs, approvals
+            )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
         viewModelScope.launch {
             settings.collect { actual ->
                 if (actual != null) {
+                    if (actual.dailyApprovalStartDate == null) {
+                        val initializedAt = System.currentTimeMillis()
+                        val activationDate = Calendar.getInstance().apply {
+                            timeInMillis = initializedAt
+                            add(Calendar.DAY_OF_YEAR, -1)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        val initializedSettings = actual.copy(
+                            dailyApprovalStartDate = activationDate,
+                            updatedAt = initializedAt
+                        )
+                        SalaryRepository.withSystemWriteAccess {
+                            repository.insertOrUpdateSalarySettings(initializedSettings)
+                        }
+                    }
                     if (actual.dailyReminderEnabled) {
                         ReminderHelper.scheduleDailyReminder(
                             application,
@@ -3607,7 +3635,25 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         for (userName in userList) {
             try {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), userName)
-                val uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
+                var uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
+                if (uSettings.dailyApprovalStartDate == null) {
+                    val initializedAt = System.currentTimeMillis()
+                    val activationDate = Calendar.getInstance().apply {
+                        timeInMillis = initializedAt
+                        add(Calendar.DAY_OF_YEAR, -1)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    uSettings = uSettings.copy(
+                        dailyApprovalStartDate = activationDate,
+                        updatedAt = initializedAt
+                    )
+                    SalaryRepository.withSystemWriteAccess {
+                        uDb.salaryDao().insertOrUpdateSalarySettings(uSettings)
+                    }
+                }
                 // مزامنة الصرفيات التلقائية اليومية لهذا العامل أولاً قبل احتساب الرصيد لمنع أي فروقات في الصرفة اليومية
                 if (uSettings.autoAddDailySpending && uSettings.standardSpendingAmount > 0) {
                     syncAutoDailySpendingsForWorker(userName, uDb, uSettings)
@@ -3616,8 +3662,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val txList = uDb.transactionDao().getAllTransactionsDirect()
                 val histories = uDb.salaryHistoryDao().getAllSalaryHistoriesDirect()
                 val leaves = uDb.leaveDao().getAllLeavesDirect()
+                val dailyApprovals = uDb.dailyReportApprovalDao().getAllApprovalsDirect()
 
-                val breakdown = calculateWorkerBalanceBreakdownAtCutoff(uSettings, txList, histories, leaves, effectiveCutoff)
+                val breakdown = calculateWorkerBalanceBreakdownAtCutoff(
+                    uSettings, txList, histories, leaves, effectiveCutoff, dailyApprovals
+                )
                 val balance = breakdown.netBalance
 
                 val curr = if (uSettings.currency.isBlank()) "ريال" else uSettings.currency
@@ -3664,14 +3713,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
-        cutoffDateMs: Long
+        cutoffDateMs: Long,
+        dailyReportApprovals: List<com.example.data.DailyReportApproval> = emptyList()
     ): WorkerBalanceBreakdown {
         val result = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
             settings = settings,
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            cutoffDateMs = cutoffDateMs
+            cutoffDateMs = cutoffDateMs,
+            dailyReportApprovals = dailyReportApprovals
         )
         return WorkerBalanceBreakdown(
             netBalance = result.netBalance,
@@ -3688,14 +3739,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        dailyReportApprovals: List<com.example.data.DailyReportApproval> = emptyList()
     ): SalaryMetrics {
         return SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
             txList = txList,
             salaryHistories = salaryHistories,
             leaves = leaves,
-            nowMs = nowMs
+            nowMs = nowMs,
+            dailyReportApprovals = dailyReportApprovals
         )
     }
 
@@ -3746,6 +3799,153 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         return currentSettings
+    }
+
+    private val dailyReportApprovalMutex = Mutex()
+
+    /** Approves a completed local-calendar day; the current day is rejected. */
+    fun approveDailyReport(reportDateMs: Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, -1)
+    }.timeInMillis) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dailyReportApprovalMutex.withLock {
+                if (!enforceWriteAccess()) return@withLock
+                try {
+                    val dayStart = SalaryCalculationEngine.startOfDayMs(reportDateMs)
+                    val todayStart = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+                    if (dayStart >= todayStart) {
+                        _userNotice.tryEmit("⚠️ لا يمكن اعتماد تقرير اليوم قبل انتهاء اليوم. اعتمد تقرير يوم مكتمل.")
+                        return@withLock
+                    }
+                    var currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                    val activationDate = currentSettings.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs)
+                        ?: Calendar.getInstance().apply {
+                            timeInMillis = System.currentTimeMillis()
+                            add(Calendar.DAY_OF_YEAR, -1)
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis.also { activation ->
+                            currentSettings = currentSettings.copy(
+                                dailyApprovalStartDate = activation,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                            SalaryRepository.withSystemWriteAccess {
+                                repository.insertOrUpdateSalarySettings(currentSettings)
+                            }
+                        }
+                    if (dayStart < activationDate) {
+                        _userNotice.tryEmit("⚠️ هذا التاريخ يسبق تاريخ تفعيل اعتماد التقارير اليومية.")
+                        return@withLock
+                    }
+                    if (dayStart < SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
+                        _userNotice.tryEmit("⚠️ تاريخ التقرير يسبق بداية فترة العمل الحالية.")
+                        return@withLock
+                    }
+                    if (repository.getDailyReportApprovalForDate(dayStart) != null) {
+                        _userNotice.tryEmit("ℹ️ تقرير هذا اليوم معتمد مسبقاً، ولم يتم إنشاء اعتماد مكرر.")
+                        return@withLock
+                    }
+                    if (isFinancialDateClosed(dayStart)) {
+                        _userNotice.tryEmit("🔒 لا يمكن اعتماد تقرير يوم يقع داخل فترة مالية مقفلة. اعتماد التقرير اليومي يسبق إقفال الفترة.")
+                        return@withLock
+                    }
+                    val inserted = repository.withDailyReportApprovalTransaction {
+                        val snapshotSettings = repository.getSalarySettingsDirect() ?: currentSettings
+                        val transactionActivationDate = snapshotSettings.dailyApprovalStartDate
+                            ?.let(SalaryCalculationEngine::startOfDayMs) ?: activationDate
+                        if (dayStart < transactionActivationDate ||
+                            dayStart < SalaryCalculationEngine.startOfDayMs(snapshotSettings.startWorkDate)
+                        ) {
+                            throw IllegalStateException("تغيرت إعدادات فترة العمل أثناء اعتماد التقرير. أعد المحاولة.")
+                        }
+                        if (repository.getDailyReportApprovalForDate(dayStart) != null) {
+                            return@withDailyReportApprovalTransaction false
+                        }
+                        if (isFinancialDateClosed(dayStart)) {
+                            throw IllegalStateException("الفترة المالية أُقفلت أثناء اعتماد التقرير، ولم يتم حفظ اعتماد.")
+                        }
+                    val dayEnd = SalaryCalculationEngine.endOfDayMs(dayStart)
+                    val allTx = repository.getAllTransactionsDirect()
+                    val dayTx = allTx.filter {
+                        !it.isDeleted && it.timestamp in dayStart..dayEnd &&
+                            SalaryCalculationEngine.isValidFinancialTransaction(it) &&
+                            it.type != "SETTLEMENT" && it.type != "OPENING_BALANCE"
+                    }
+                    val histories = repository.getAllSalaryHistoriesDirect()
+                    val leaves = repository.getAllLeavesDirect().filter { !it.isDeleted }
+                    val isPieceMode = snapshotSettings.workMode == "PIECE"
+                    val isLeaveDay = LeaveUtils.isDayInLeave(dayStart, leaves)
+                    // Match the salary engine: piece-work actually produced is payable even on a leave-marked day.
+                    // Monthly-mode leave days, by contrast, earn no daily wage.
+                    val grossEarned = if (isPieceMode) {
+                        dayTx.filter { it.type == "PIECE_WORK" }.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
+                    } else if (isLeaveDay) {
+                        0.0
+                    } else {
+                        SalaryCalculationEngine.resolveDailyRateForDay(dayStart, snapshotSettings, histories)
+                    }
+                    val absenceHours = if (isPieceMode || isLeaveDay) 0.0 else {
+                        dayTx.filter { it.type == "ABSENCE" }.sumOf { AbsenceHours.normalize(it.amount) }
+                    }
+                    val deductions = if (isPieceMode || isLeaveDay) 0.0 else {
+                        val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayStart, snapshotSettings, histories)
+                        absenceHours * (dailyRate / 12.0)
+                    }
+                    val netEarned = MoneyUtils.roundMoney2(maxOf(0.0, grossEarned - deductions))
+                    val txSnapshot = JSONArray()
+                    dayTx.sortedBy { it.timestamp }.forEach { tx ->
+                        txSnapshot.put(JSONObject().apply {
+                            put("type", tx.type)
+                            put("amount", tx.amount)
+                            put("timestamp", tx.timestamp)
+                            put("clientUuid", tx.clientUuid)
+                            put("pieceName", tx.pieceName ?: JSONObject.NULL)
+                            put("pieceQuantity", tx.pieceQuantity)
+                            put("pieceUnitPrice", tx.pieceUnitPrice)
+                        })
+                    }
+                    val approvedAt = System.currentTimeMillis()
+                    val snapshot = JSONObject().apply {
+                        put("schemaVersion", 1)
+                        put("reportDate", dayStart)
+                        put("approvedAt", approvedAt)
+                        put("workerName", snapshotSettings.employeeName)
+                        put("currency", snapshotSettings.currency)
+                        put("workMode", snapshotSettings.workMode)
+                        put("isLeaveDay", isLeaveDay)
+                        put("grossEarned", MoneyUtils.roundMoney2(grossEarned))
+                        put("absenceHours", absenceHours)
+                        put("deductions", MoneyUtils.roundMoney2(deductions))
+                        put("netEarned", netEarned)
+                        put("transactions", txSnapshot)
+                    }
+                    val approval = DailyReportApproval(
+                        reportDate = dayStart,
+                        approvedAt = approvedAt,
+                        reportSnapshotJson = snapshot.toString(),
+                        grossEarned = MoneyUtils.roundMoney2(grossEarned),
+                        deductions = MoneyUtils.roundMoney2(deductions),
+                        netEarned = netEarned,
+                        currency = snapshotSettings.currency,
+                        workMode = snapshotSettings.workMode
+                    )
+                    repository.insertDailyReportApprovalWithinTransaction(approval)
+
+                    }
+                    if (inserted) {
+                        val dateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(dayStart))
+                        _userNotice.tryEmit("✅ تم اعتماد تقرير $dateLabel وحفظ نسخة ثابتة منه.")
+                    } else {
+                        _userNotice.tryEmit("ℹ️ تقرير هذا اليوم معتمد مسبقاً، ولم يتم تكرار الاعتماد.")
+                    }
+                } catch (e: Exception) {
+                    Log.e("SalaryViewModel", "Daily report approval failed", e)
+                    _userNotice.tryEmit("⚠️ تعذر اعتماد التقرير: " + (e.message ?: "حدث خطأ غير معروف"))
+                }
+            }
+        }
     }
 
     // Explicitly settle a completed period. Current-day work is never included before its daily close.
@@ -3807,12 +4007,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val txList = repository.getAllTransactionsDirect()
                 val salaryHistories = repository.getAllSalaryHistoriesDirect()
                 val leaves = repository.getAllLeavesDirect()
+                val dailyApprovals = repository.getAllDailyReportApprovalsDirect()
                 val plan = SalaryCalculationEngine.computeSettlementPlan(
                     settings = currentSettings,
                     txList = txList,
                     salaryHistories = salaryHistories,
                     leaves = leaves,
-                    cutOffDateMs = cutoffDayMs
+                    cutOffDateMs = cutoffDayMs,
+                    dailyReportApprovals = dailyApprovals
                 )
 
                 val settlementTx = existingSettlement?.takeUnless { it.isDeleted } ?: Transaction(
@@ -3866,11 +4068,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
         val salaryHistories = repo.getAllSalaryHistoriesDirect()
         val leaves = repo.getAllLeavesDirect()
+        val dailyApprovals = repo.getAllDailyReportApprovalsDirect()
         val repair = SalaryCalculationEngine.computeSettlementRepairs(
             settings = currentSettings,
             txList = txList,
             salaryHistories = salaryHistories,
-            leaves = leaves
+            leaves = leaves,
+            dailyReportApprovals = dailyApprovals
         )
         if (!repair.changed) return
 
@@ -3912,6 +4116,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⏸️ تم إيقاف احتساب العمل والتراكم اليومي مؤقتاً (وضع الإجازة)")
                 speakOutText("تم إيقاف احتساب العمل مؤقتاً")
             } else {
+                if (hasApprovedReportInRange(currentSettings.startWorkDate, null)) {
+                    _userNotice.tryEmit("🔒 لا يمكن استئناف العمل بتغيير تاريخ بداية الفترة بعد اعتماد تقارير هذه الفترة. أغلق الفترة المالية أولاً.")
+                    return@launch
+                }
                 val pauseStart = currentSettings.stopWorkDate
                 val newStartWorkDate = if (pauseStart != null && now > pauseStart) {
                     val pausedDuration = now - pauseStart
@@ -3956,6 +4164,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }.timeInMillis
             }
 
+            if (hasApprovedReportInRange(startMidnight, endMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة إجازة تشمل يومًا اعتمد تقريره اليومي.")
+                return@launch
+            }
             val leave = LeaveRecord(
                 startDate = startMidnight,
                 endDate = endMidnight,
@@ -3989,6 +4201,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
+                val affectedEnd = if (target.endDate == null) null else maxOf(target.endDate, endMidnight)
+                if (hasApprovedReportInRange(startMidnight, affectedEnd)) {
+                    _userNotice.tryEmit("🔒 لا يمكن تمديد أو إنهاء إجازة تؤثر على يوم تقريره معتمد.")
+                    return@launch
+                }
                 val updated = target.copy(
                     endDate = endMidnight,
                     updatedAt = System.currentTimeMillis(),
@@ -4007,6 +4224,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getLeaveByIdDirect(leaveId)
+            if (existing != null && hasApprovedReportInRange(existing.startDate, existing.endDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف إجازة تؤثر على يوم تقريره معتمد.")
+                return@launch
+            }
             repository.deleteLeaveById(leaveId)
             if (existing != null) {
                 SyncManager.enqueueLeave(getApplication(), activeUser.value, existing, "DELETE")
@@ -4019,6 +4240,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun updateLeavePeriod(leave: LeaveRecord) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val existing = repository.getLeaveByIdDirect(leave.id)
+            val combinedStart = minOf(existing?.startDate ?: leave.startDate, leave.startDate)
+            val combinedEnd = when {
+                existing == null -> leave.endDate
+                existing.endDate == null || leave.endDate == null -> null
+                else -> maxOf(existing.endDate, leave.endDate)
+            }
+            if (hasApprovedReportInRange(combinedStart, combinedEnd)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل إجازة تؤثر على يوم تقريره معتمد.")
+                return@launch
+            }
             val updated = leave.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
             repository.updateLeave(updated)
             SyncManager.enqueueLeave(getApplication(), activeUser.value, updated)
@@ -4113,6 +4345,25 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val roundedStandardSpending = MoneyUtils.roundMoney2(standardSpending)
             val roundedPriorSpendings = MoneyUtils.roundMoney2(priorSpendings)
             val roundedPriorDraws = MoneyUtils.roundMoney2(priorDraws)
+            val approvedReportsExist = hasApprovedReportInRange(current.startWorkDate, null)
+            val changesApprovedHistory = approvedReportsExist && (
+                resolvedWorkMode != current.workMode ||
+                    startDate != current.startWorkDate ||
+                    (salary.isFinite() && current.monthlySalary.isFinite() &&
+                        kotlin.math.abs(roundedSalaryInput - MoneyUtils.roundMoney2(current.monthlySalary)) > 0.01) ||
+                    (standardSpending.isFinite() && current.standardSpendingAmount.isFinite() &&
+                        kotlin.math.abs(roundedStandardSpending - MoneyUtils.roundMoney2(current.standardSpendingAmount)) > 0.01) ||
+                    (openingBalance.isFinite() && current.openingBalance.isFinite() &&
+                        kotlin.math.abs(MoneyUtils.roundMoney2(openingBalance) - MoneyUtils.roundMoney2(current.openingBalance)) > 0.01) ||
+                    priorAbsences != current.priorAbsenceCount ||
+                    kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
+                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01 ||
+                    isSpendingDeductedFromSalary != current.isSpendingDeductedFromSalary
+                )
+            if (changesApprovedHistory) {
+                _userNotice.tryEmit("🔒 توجد تقارير يومية معتمدة. لا يمكن تغيير الراتب أو الصرفية أو نمط العمل أو تاريخ البداية أو إعدادات الأرصدة التي تؤثر في الحساب التاريخي.")
+                return@launch
+            }
             val financialInputsValid =
                 resolvedWorkMode in setOf("MONTHLY", "PIECE") &&
                     (resolvedWorkMode == "PIECE" ||
@@ -4414,6 +4665,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة إنتاج بتاريخ داخلها.")
                 return@launch
             }
+            if (isDailyReportApproved(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 تقرير هذا اليوم معتمد وثابت. لا يمكن إضافة إنتاج إليه.")
+                return@launch
+            }
             val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(normalizedUnitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
@@ -4457,6 +4712,33 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return SalaryCalculationEngine.isFinancialDateClosed(timestampMs, repository.getAllTransactionsDirect())
     }
 
+    /** Daily approvals freeze their source-day transactions so the saved snapshot stays immutable. */
+    private suspend fun isDailyReportApproved(timestampMs: Long): Boolean {
+        val dayStart = SalaryCalculationEngine.startOfDayMs(timestampMs)
+        return repository.getDailyReportApprovalForDate(dayStart) != null
+    }
+
+    /** Prevent leave edits from changing the historical inputs of an approved daily report. */
+    private suspend fun hasApprovedReportInRange(startDateMs: Long, endDateMs: Long?): Boolean {
+        val start = SalaryCalculationEngine.startOfDayMs(startDateMs)
+        val end = endDateMs?.let(SalaryCalculationEngine::startOfDayMs)
+        return repository.hasDailyReportApprovalInRange(start, end)
+    }
+
+    /** A history row controls its effective day up to (but not including) the next row. */
+    private suspend fun hasApprovedReportAffectedByHistory(
+        effectiveDateMs: Long,
+        laterEffectiveDates: List<Long>
+    ): Boolean {
+        val start = SalaryCalculationEngine.startOfDayMs(effectiveDateMs)
+        val nextStart = laterEffectiveDates
+            .map { SalaryCalculationEngine.startOfDayMs(it) }
+            .filter { it > start }
+            .minOrNull()
+        val end = nextStart?.minus(1L)
+        return hasApprovedReportInRange(start, end)
+    }
+
     // Add Direct Transaction
     fun addTransaction(
         type: String,
@@ -4471,6 +4753,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
             if (isFinancialDateClosed(transactionTimestamp)) {
                 _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة عملية بتاريخ داخلها.")
+                return@launch
+            }
+            if (isDailyReportApproved(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 تقرير هذا اليوم معتمد وثابت. لا يمكن إضافة عملية إليه.")
                 return@launch
             }
             if (type !in setOf("SPENDING", "DRAW", "DEPOSIT", "ABSENCE", "BONUS", "DEDUCTION")) {
@@ -4676,6 +4962,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
                 return@launch
             }
+            if (isDailyReportApproved(currentTx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف عملية من تقرير يومي معتمد وثابت.")
+                return@launch
+            }
             if (!SalaryCalculationEngine.canDeleteFinancialTransaction(currentTx, currentTransactions)) {
                 _userNotice.tryEmit(
                     if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(currentTx)) {
@@ -4737,8 +5027,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 لا يمكن تعديل الرصيد الافتتاحي أو حركة التصفية.")
                 return@launch
             }
-            if (isFinancialDateClosed(oldTx.timestamp)) {
-                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة.")
+            if (isFinancialDateClosed(oldTx.timestamp) || isFinancialDateClosed(tx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة أو نقلها إليها.")
+                return@launch
+            }
+            if (isDailyReportApproved(oldTx.timestamp) || isDailyReportApproved(tx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من تقرير يومي معتمد أو نقلها إلى يوم معتمد.")
                 return@launch
             }
             val normalizedPiecePrice = if (tx.type == "PIECE_WORK" && tx.pieceUnitPrice.isFinite()) {
@@ -5513,6 +5807,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSalaryHistoriesDirect()
+            val nextSalaryDates = existingList.filter {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) > effectiveMidnight
+            }.map { it.effectiveStartDate }
+            if (hasApprovedReportAffectedByHistory(effectiveMidnight, nextSalaryDates)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة أو تغيير سجل راتب يؤثر على تقرير يومي معتمد.")
+                return@launch
+            }
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
             if (currentSettings.monthlySalary.isFinite() &&
@@ -5572,6 +5873,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر في فترة مالية مقفلة.")
                 return@launch
             }
+            if (existing != null) {
+                val laterDates = repository.getAllSalaryHistoriesDirect()
+                    .filter { !it.isDeleted && it.id != existing.id }
+                    .map { it.effectiveStartDate }
+                if (hasApprovedReportAffectedByHistory(existing.effectiveStartDate, laterDates)) {
+                    _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر على تقرير يومي معتمد.")
+                    return@launch
+                }
+            }
             repository.deleteSalaryHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
@@ -5616,6 +5926,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSpendingHistoriesDirect()
+            val nextSpendingDates = existingList.filter {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) > effectiveMidnight
+            }.map { it.effectiveStartDate }
+            if (hasApprovedReportAffectedByHistory(effectiveMidnight, nextSpendingDates)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة أو تغيير سجل صرفية يؤثر على تقرير يومي معتمد.")
+                return@launch
+            }
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
             if (currentSettings.standardSpendingAmount.isFinite() &&
@@ -5671,6 +5988,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
                 _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر في فترة مالية مقفلة.")
                 return@launch
+            }
+            if (existing != null) {
+                val laterDates = repository.getAllSpendingHistoriesDirect()
+                    .filter { !it.isDeleted && it.id != existing.id }
+                    .map { it.effectiveStartDate }
+                if (hasApprovedReportAffectedByHistory(existing.effectiveStartDate, laterDates)) {
+                    _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر على تقرير يومي معتمد.")
+                    return@launch
+                }
             }
             repository.deleteSpendingHistoryById(id)
             if (existing != null) {

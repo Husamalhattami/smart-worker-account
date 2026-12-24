@@ -12,6 +12,7 @@ import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
+import com.example.data.DailyReportApproval
 import com.example.data.LeaveRecord
 import com.example.data.PieceType
 import com.example.data.SalaryHistory
@@ -512,6 +513,7 @@ object BackupManager {
                 val spendingHistories = db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect()
                 val leaves = db.leaveDao().getAllLeavesIncludingDeletedDirect()
                 val pieceTypes = db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect()
+                val dailyReportApprovals = db.dailyReportApprovalDao().getAllApprovalsDirect()
                 val deletedDates = prefs.getStringSet("deleted_spending_dates_${rawKey ?: "default"}", emptySet())
                     ?.toList()
                     ?.sorted()
@@ -529,7 +531,8 @@ object BackupManager {
                     leaves = leaves,
                     pieceTypes = pieceTypes,
                     currencies = currencies,
-                    spendingHistories = spendingHistories
+                    spendingHistories = spendingHistories,
+                    dailyReportApprovals = dailyReportApprovals
                 )
                 totalOperations += wp.activeOperationsCount
                 workerPayloads.add(wp)
@@ -1829,7 +1832,8 @@ object BackupManager {
                                     incomingLeaves = w.leaves,
                                     incomingPieceTypes = w.pieceTypes,
                                     syncStateForRestored = "PENDING",
-                                    incomingSpendingHistories = w.spendingHistories
+                                    incomingSpendingHistories = w.spendingHistories,
+                                    incomingDailyReportApprovals = w.dailyReportApprovals
                                 )
                                 if (mergeWithExisting) {
                                     mergeLiveSnapshotIntoRestoredDb(

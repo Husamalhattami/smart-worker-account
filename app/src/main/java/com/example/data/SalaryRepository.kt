@@ -25,7 +25,8 @@ class SalaryRepository(
     private val leaveDao: LeaveDao,
     private val pieceTypeDao: PieceTypeDao,
     private val spendingHistoryDao: SpendingHistoryDao? = null,
-    private val database: AppDatabase? = null
+    private val database: AppDatabase? = null,
+    private val dailyReportApprovalDao: DailyReportApprovalDao? = null
 ) {
     private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
         object Key : CoroutineContext.Key<SystemWriteElement>
@@ -129,6 +130,53 @@ class SalaryRepository(
             Log.e("SalaryRepository", "Error reading piece types", e)
             emit(emptyList())
         }
+
+    /** Approved daily reports are stored separately from financial settlement transactions. */
+    val dailyReportApprovals: Flow<List<DailyReportApproval>> =
+        (dailyReportApprovalDao?.observeAllApprovals() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
+            .catch { e ->
+                Log.e("SalaryRepository", "Error reading daily report approvals", e)
+                emit(emptyList())
+            }
+
+    suspend fun getDailyReportApprovalForDate(reportDate: Long): DailyReportApproval? =
+        dailyReportApprovalDao?.getApprovalForDate(reportDate)
+
+    suspend fun getAllDailyReportApprovalsDirect(): List<DailyReportApproval> =
+        dailyReportApprovalDao?.getAllApprovalsDirect() ?: emptyList()
+
+    suspend fun hasDailyReportApprovalInRange(startDate: Long, endDate: Long?): Boolean =
+        dailyReportApprovalDao?.hasApprovalInRange(startDate, endDate) ?: false
+
+    /** Runs report snapshot reads and approval insertion in one Room transaction. */
+    suspend fun <T> withDailyReportApprovalTransaction(block: suspend () -> T): T {
+        val db = database ?: throw IllegalStateException("Room database is required for daily report approval.")
+        return db.withTransaction { block() }
+    }
+
+    /** Inserts an approval inside an existing report transaction; callers must use the transaction wrapper. */
+    suspend fun insertDailyReportApprovalWithinTransaction(approval: DailyReportApproval): Boolean {
+        checkWriteAllowed()
+        require(approval.reportDate > 0L) { "Invalid daily report date." }
+        require(approval.approvedAt > 0L) { "Invalid daily report approval timestamp." }
+        require(approval.reportSnapshotJson.isNotBlank()) { "Daily report snapshot is required." }
+        val dao = dailyReportApprovalDao ?: throw IllegalStateException("Daily report approval storage is not available.")
+        return dao.insertApprovalIfAbsent(approval.copy(id = 0, syncState = "PENDING")) != -1L
+    }
+
+    /** Saves an immutable daily-report snapshot once, with date check and insert in one Room transaction. */
+    suspend fun insertDailyReportApprovalIfAbsent(approval: DailyReportApproval): Boolean {
+        checkWriteAllowed()
+        require(approval.reportDate > 0L) { "Invalid daily report date." }
+        require(approval.approvedAt > 0L) { "Invalid daily report approval timestamp." }
+        require(approval.reportSnapshotJson.isNotBlank()) { "Daily report snapshot is required." }
+        val dao = dailyReportApprovalDao ?: throw IllegalStateException("Daily report approval storage is not available.")
+        val db = database ?: throw IllegalStateException("Room database is required for daily report approval.")
+        return db.withTransaction {
+            if (dao.getApprovalForDate(approval.reportDate) != null) false
+            else dao.insertApprovalIfAbsent(approval.copy(id = 0, syncState = "PENDING")) != -1L
+        }
+    }
 
     suspend fun getAllPieceTypesDirect(): List<PieceType> {
         return try {
