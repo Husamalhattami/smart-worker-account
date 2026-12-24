@@ -184,6 +184,41 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun financialTransactionValidationRejectsInvalidAndSystemManagedOperations() {
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("DRAW", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("DEPOSIT", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 0.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("DRAW", -1.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("DEPOSIT", Double.NaN))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", Double.POSITIVE_INFINITY))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", -0.1))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.1))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SETTLEMENT", 100.0))
+
+        val settlement = Transaction(type = "SETTLEMENT", amount = 500.0)
+        val opening = Transaction(type = "OPENING_BALANCE", amount = -500.0)
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(opening))
+
+        assertTrue(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SPENDING", amount = 25.75)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SPENDING", amount = Double.NaN)
+        ))
+        assertTrue(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 300.0, pieceQuantity = 2.0, pieceUnitPrice = 150.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 300.0, pieceQuantity = Double.POSITIVE_INFINITY, pieceUnitPrice = 150.0)
+        ))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
