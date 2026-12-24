@@ -1735,6 +1735,7 @@ object SyncManager {
                 val meta = DeviceIdentityProvider.getDeviceMetadata(context)
                 val bootRes = transport.bootstrapOfflineAccount(context, authRes.data, outboundAccount, meta, dao.getFirstInstallEvent())
                 var syncWarning: String? = null
+                var referralProfileResolved = bootRes is TransportCallResult.Success
                 var finalAcc = when (bootRes) {
                     is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, bootRes.data, authRes.data)
                     is TransportCallResult.HttpError -> {
@@ -1750,6 +1751,7 @@ object SyncManager {
                             actionLabel = "تم إنشاء الحساب"
                         )) {
                             is ProfileBootstrapRecoveryResult.Recovered -> {
+                                referralProfileResolved = true
                                 syncWarning = rec.warning
                                 applyServerStatus(context, dao, updatedLocal, rec.status, authRes.data)
                             }
