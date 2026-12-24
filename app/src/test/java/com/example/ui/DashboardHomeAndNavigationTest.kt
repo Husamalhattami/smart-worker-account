@@ -243,4 +243,23 @@ class DashboardHomeAndNavigationTest {
         composeRule.runOnIdle { workMode.value = "PIECE" }
         composeRule.onNodeWithText("✂️ Piece types & prices").assertExists()
     }
+    @Test
+    fun reportAndShareActionsFollowSelectedLanguageAndRouteCallbacks() {
+        var printCount = 0
+        var shareCount = 0
+        composeRule.setContent {
+            MyApplicationTheme {
+                ReportActionSection(
+                    onShareClick = { shareCount++ },
+                    onPrintClick = { printCount++ },
+                    appLanguage = "en"
+                )
+            }
+        }
+        composeRule.onNodeWithText("Print and export statement as PDF").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Share as text").assertIsDisplayed().performClick()
+        assertEquals(1, printCount)
+        assertEquals(1, shareCount)
+    }
+
 }
