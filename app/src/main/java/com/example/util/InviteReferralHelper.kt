@@ -152,10 +152,19 @@ object InviteReferralHelper {
         const val CANCELLED = "CANCELLED"
     }
 
+    fun isValidYemeniSmsPhone(rawPhone: String?): Boolean {
+        val digits = rawPhone.orEmpty()
+            .replace(Regex("[٠-٩]")) { (it.value[0] - '٠').toString() }
+            .replace(Regex("[۰-۹]")) { (it.value[0] - '۰').toString() }
+            .filter(Char::isDigit)
+        return digits.matches(Regex("^(?:967)?7[0-9]{8}$"))
+    }
+
     fun canRetrySms(
         status: String,
         isAuthorized: Boolean,
         sourceApp: String,
+        phone: String,
         retryCount: Int,
         maxRetries: Int
     ): Boolean {
@@ -165,6 +174,7 @@ object InviteReferralHelper {
         return normStatus == SmsRequestStatus.FAILED &&
             isAuthorized &&
             normSource == SOURCE_APP_SMART_WORKER &&
+            isValidYemeniSmsPhone(phone) &&
             underLimit
     }
 
