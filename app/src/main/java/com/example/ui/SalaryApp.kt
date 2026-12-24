@@ -766,13 +766,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             )
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "🔒 وضع القراءة فقط — الاشتراك مطلوب",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "🔒 وضع القراءة فقط — الاشتراك مطلوب", "🔒 Read-only mode — subscription required", "🔒 Mode lecture seule — abonnement requis", "🔒 صرف پڑھنے کا موڈ — سبسکرپشن درکار"),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = CrimsonRed
                                 )
                                 Text(
-                                    text = com.example.sync.SyncManager.TRIAL_EXPIRED_MESSAGE,
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", com.example.sync.SyncManager.TRIAL_EXPIRED_MESSAGE, "Your trial or access period has expired. Subscribe to continue making changes.", "Votre période d’essai ou d’accès a expiré. Abonnez-vous pour continuer les modifications.", "آپ کی آزمائشی یا رسائی کی مدت ختم ہو گئی ہے۔ تبدیلیاں جاری رکھنے کے لیے سبسکرائب کریں۔"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.text
                                 )
@@ -794,7 +794,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("اشترك / جدد الاشتراك الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "اشترك / جدد الاشتراك الآن", "Subscribe / renew now", "S’abonner / renouveler maintenant", "ابھی سبسکرائب / تجدید کریں"), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -870,13 +870,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "تنبيه: صلاحية الحساب على وشك الانتهاء",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تنبيه: صلاحية الحساب على وشك الانتهاء", "Warning: account access is about to expire", "Attention : l’accès au compte expire bientôt", "خبردار: اکاؤنٹ کی رسائی ختم ہونے والی ہے"),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = AmberOrange
                             )
                             Text(
-                                text = "متبقي $remDays يوم تقريباً. جدد اشتراكك الآن للحفاظ على المزايا دون انقطاع.",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "متبقي $remDays يوم تقريباً. جدد اشتراكك الآن للحفاظ على المزايا دون انقطاع.", "About $remDays days left. Renew now to keep your features uninterrupted.", "Environ $remDays jours restants. Renouvelez pour conserver vos fonctionnalités sans interruption.", "تقریباً $remDays دن باقی ہیں۔ خصوصیات جاری رکھنے کے لیے ابھی تجدید کریں۔"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.text
                             )
@@ -888,7 +888,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("تجديد", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تجديد", "Renew", "Renouveler", "تجدید"), color = Color.Black, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1018,13 +1018,13 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "⏸️ احتساب العمل متوقف مؤقتاً",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "⏸️ احتساب العمل متوقف مؤقتاً", "⏸️ Work accrual is temporarily paused", "⏸️ Le calcul du travail est temporairement suspendu", "⏸️ کام کا حساب عارضی طور پر رکا ہوا ہے"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = "تراكم الأجر اليومي متوقف حالياً.",
+                                text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "تراكم الأجر اليومي متوقف حالياً.", "Daily earnings are not accruing right now.", "Les gains quotidiens ne s’accumulent pas actuellement.", "روزانہ کی آمدنی فی الحال جمع نہیں ہو رہی۔"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalAppColors.current.textSub
                             )
@@ -1042,7 +1042,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                text = if (canWriteOperations) "استئناف ◀️" else "اشترك للتعديل 🔒",
+                                text = if (canWriteOperations) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "استئناف ◀️", "Resume ◀️", "Reprendre ◀️", "دوبارہ شروع کریں ◀️") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "اشترك للتعديل 🔒", "Subscribe to edit 🔒", "Abonnez-vous pour modifier 🔒", "ترمیم کے لیے سبسکرائب کریں 🔒"),
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodySmall
