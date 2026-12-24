@@ -3432,7 +3432,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val delta = txEffect(newTx) - txEffect(oldTx)
         if (kotlin.math.abs(delta) > 0.0001) {
             return currentSettings.copy(
-                openingBalance = MoneyUtils.roundMoney2(currentSettings.openingBalance + delta)
+                openingBalance = MoneyUtils.roundMoney2((currentSettings.openingBalance.takeIf { it.isFinite() } ?: 0.0) + delta)
             )
         }
         return currentSettings
