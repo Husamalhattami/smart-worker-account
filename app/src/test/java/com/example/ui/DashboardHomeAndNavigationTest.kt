@@ -169,7 +169,8 @@ class DashboardHomeAndNavigationTest {
                     settings = SalarySettings(
                         standardSpendingAmount = 12.75,
                         currency = "ر.ي",
-                        workMode = "MONTHLY"
+                        workMode = "MONTHLY",
+                        appLanguage = "en"
                     ),
                     onSpendingClick = { receivedAmount = it },
                     onAbsenceClick = {}
@@ -177,7 +178,7 @@ class DashboardHomeAndNavigationTest {
             }
         }
         composeRule.onNodeWithText("12.75 ر.ي").assertIsDisplayed()
-        composeRule.onNodeWithText("صرفة اليوم المعتادة").performClick()
+        composeRule.onNodeWithText("Usual daily expense").performClick()
         assertEquals(12.75, receivedAmount!!, 0.001)
     }
 
@@ -192,15 +193,19 @@ class DashboardHomeAndNavigationTest {
                     isPlaying = false,
                     onPlayVoice = {},
                     onStopAudio = {},
-                    onCardClick = {}
+                    onCardClick = {},
+                    appLanguage = "en"
                 )
             }
         }
         composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
+        composeRule.onNodeWithText("Expense").assertIsDisplayed()
         composeRule.runOnIdle { transaction.value = Transaction(type = "DEPOSIT", amount = 12.75) }
         composeRule.onNodeWithText("+12.75 ر.ي").assertIsDisplayed()
+        composeRule.onNodeWithText("Deposit").assertIsDisplayed()
         composeRule.runOnIdle { transaction.value = Transaction(type = "OPENING_BALANCE", amount = -12.75) }
         composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
+        composeRule.onNodeWithText("Opening balance (debt)").assertIsDisplayed()
     }
     @Test
     fun negativeOpeningBalanceUsesDebtLabelAndKeepsCents() {
