@@ -34,7 +34,9 @@ object SecurePrefsHelper {
     }
 
     fun isEncryptedSecret(stored: String?): Boolean {
-        return stored?.trim().orEmpty().startsWith(PREFIX_KEYSTORE)
+        val value = stored?.trim().orEmpty()
+        return value.startsWith(PREFIX_KEYSTORE) ||
+            (isJvmFallbackAllowedForRuntime() && value.startsWith(PREFIX_FALLBACK))
     }
 
     internal fun isLegacyInsecureFallbackSecret(stored: String?): Boolean {
