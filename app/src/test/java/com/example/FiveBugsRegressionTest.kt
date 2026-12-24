@@ -308,17 +308,17 @@ class FiveBugsRegressionTest {
     @Test
     fun phoneNumberNormalizationHandlesArabicNumeralsAndRejectsInvalidInputs() {
         val (norm1, phone1) = SupabaseClient.normalizeAuthEmail("\u200F٧٧٠٣١٥١٧٣")
-        assertEquals("user_967770315173@phone.smartworker.app", norm1)
-        assertEquals("+967770315173", phone1)
-        assertTrue(SupabaseClient.isValidAuthContact("٧٧٠٣١٥١٧٣"))
+        assertEquals("Arabic local phone digits should normalize to the Yemeni synthetic email", "user_967770315173@phone.smartworker.app", norm1)
+        assertEquals("Arabic local phone digits should normalize to +967 E.164", "+967770315173", phone1)
+        assertTrue("Valid local Yemeni number should be recognized", SupabaseClient.isValidAuthContact("٧٧٠٣١٥١٧٣"))
 
         val (norm2, phone2) = SupabaseClient.normalizeAuthEmail("+٩٦٧ ٧٧٠ ٣١٥ ١٧٣")
-        assertEquals("user_967770315173@phone.smartworker.app", norm2)
-        assertEquals("+967770315173", phone2)
-        assertTrue(SupabaseClient.isValidAuthContact("+٩٦٧٧٧٠٣١٥١٧٣"))
+        assertEquals("Arabic international phone should normalize consistently", "user_967770315173@phone.smartworker.app", norm2)
+        assertEquals("Arabic international phone should remain E.164", "+967770315173", phone2)
+        assertTrue("Valid Yemeni E.164 number should be accepted", SupabaseClient.isValidAuthContact("+٩٦٧٧٧٠٣١٥١٧٣"))
 
-        assertFalse(SupabaseClient.isValidAuthContact("١٢٣"))
-        assertFalse(SupabaseClient.isValidAuthContact("abc"))
+        assertFalse("Short phone number must be rejected", SupabaseClient.isValidAuthContact("١٢٣"))
+        assertFalse("Alphabetic contact must be rejected", SupabaseClient.isValidAuthContact("abc"))
 
         runBlocking(Dispatchers.IO) {
             val fakeSignUpErr = SupabaseClient.signUpWithCredentialsWithReferral(
@@ -329,11 +329,11 @@ class FiveBugsRegressionTest {
                 phone = "١٢٣"
             )
             if (fakeSignUpErr is TransportCallResult.HttpError) {
-                assertTrue(fakeSignUpErr.message.contains("INVALID_PHONE_FORMAT"))
+                assertTrue("Signup transport must reject invalid phone format", fakeSignUpErr.message.contains("INVALID_PHONE_FORMAT"))
             }
         }
         val mapped = SyncManager.friendlyAuthError("INVALID_PHONE_FORMAT")
-        assertTrue(mapped.contains("AUTH-PHONE-INVALID"))
+        assertTrue("Invalid phone error must map to a stable user-facing code", mapped.contains("AUTH-PHONE-INVALID"))
 
         // Compose UI validation in CloudAuthDialog for short Arabic numeral phone
         var registerCalled = false
