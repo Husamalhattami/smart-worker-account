@@ -3453,13 +3453,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 cutOffDateMs = cutOffDateMs
             )
 
-            // 1. Preserve pre-settlement baseline if not yet stored as OPENING_BALANCE
-            plan.openingBaselineTxToInsert?.let { baselineTx ->
-                repository.insertTransaction(baselineTx)
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
-            }
-
-            // 2. Record chronological SETTLEMENT transaction into database with effective cutoff timestamp
+            // Prepare the entire close operation, then commit all local financial rows atomically.
             val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
             val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
             val settlementTx = Transaction(
@@ -3468,10 +3462,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 timestamp = plan.effectiveCutoffMs,
                 voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد"
             )
-            repository.insertTransaction(settlementTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
-
-            // 3. Update baseline settings for the new period starting on nextPeriodStartMs
             val updated = currentSettings.copy(
                 openingBalance = plan.settlementAmount,
                 startWorkDate = plan.nextPeriodStartMs,
@@ -3483,7 +3473,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
-            repository.insertOrUpdateSalarySettings(updated)
+            repository.saveFinancialSettlementAtomically(
+                openingBaseline = plan.openingBaselineTxToInsert,
+                settlement = settlementTx,
+                nextPeriodSettings = updated
+            )
+
+            // Queue sync only after the local transaction has committed successfully.
+            plan.openingBaselineTxToInsert?.let { baselineTx ->
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+            }
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
             SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
             repairSettlementBalancesIfNeeded(repository)
             val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
@@ -3508,19 +3508,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (!repair.changed) return
 
         val now = System.currentTimeMillis()
-        repair.updatedSettlements.forEach { updatedTx ->
-            val syncedTx = updatedTx.copy(updatedAt = now, syncState = "PENDING")
-            repo.insertTransaction(syncedTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        val syncedSettlements = repair.updatedSettlements.map { updatedTx ->
+            updatedTx.copy(updatedAt = now, syncState = "PENDING")
         }
-        repair.updatedOpeningBalance?.let { newOpening ->
-            val updatedSettings = currentSettings.copy(
+        val updatedSettings = repair.updatedOpeningBalance?.let { newOpening ->
+            currentSettings.copy(
                 openingBalance = newOpening,
                 updatedAt = now,
                 syncState = "PENDING"
             )
-            repo.insertOrUpdateSalarySettings(updatedSettings)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
+        }
+        repo.saveSettlementRepairsAtomically(syncedSettlements, updatedSettings)
+        syncedSettlements.forEach { syncedTx ->
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        }
+        updatedSettings?.let { settings ->
+            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, settings)
         }
     }
 
