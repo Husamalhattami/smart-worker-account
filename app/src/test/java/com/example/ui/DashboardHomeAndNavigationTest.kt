@@ -104,4 +104,26 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("النسخ الاحتياطي والاستعادة").performClick()
         assertEquals(1, backupOpenCount)
     }
+    @Test
+    fun mainMenuHeaderAndSectionsFollowSelectedLanguage() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    appLanguage = "en",
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = {},
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("Main Menu").assertIsDisplayed()
+        composeRule.onNodeWithText("Cloud account, sync & subscription").assertIsDisplayed()
+        composeRule.onNodeWithText("Data, reports & updates").assertIsDisplayed()
+        composeRule.onNodeWithText("Help & information").assertIsDisplayed()
+    }
+
 }
