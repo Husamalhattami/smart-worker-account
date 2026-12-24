@@ -3063,9 +3063,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 AppDatabase.closeDatabaseForUser(trimmedName)
                 val newRepo = getRepoForUser(trimmedName)
 
-                if (isBrandNew && existingDbSettings == null) {
-                    newRepo.deleteAllTransactions()
-                }
+                // A fresh Room database is already empty. Never wipe transaction rows here:
+                // legacy import or an interrupted registration may have left valid rows to preserve.
                 newRepo.seedDefaultCurrenciesIfEmpty()
                 val current = newRepo.getSalarySettingsDirect() ?: SalarySettings(id = 1)
                 val lockedNumber = if (current.employeeNumber >= com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
