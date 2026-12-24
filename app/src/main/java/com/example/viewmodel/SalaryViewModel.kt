@@ -2959,10 +2959,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         // Combine settings, transactions, salaryHistories, leaves, and currentDayStartMs to compute metrics in real-time
-        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, dailyReportApprovals, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, approvals, dayStartMs ->
-            val actualSettings = settingsVal ?: SalarySettings()
+        val metricsInputs = combine(settings, transactions, salaryHistoriesState, leavesState) { settingsVal, txList, historiesList, leavesList ->
+            Triple(settingsVal, txList, Pair(historiesList, leavesList))
+        }
+        metrics = combine(metricsInputs, dailyReportApprovals, _currentDayStartMs) { inputs, approvals, dayStartMs ->
+            val actualSettings = inputs.first ?: SalarySettings()
             val effectiveNowMs = maxOf(System.currentTimeMillis(), dayStartMs)
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs, approvals)
+            calculateSalaryMetrics(
+                actualSettings, inputs.second, inputs.third.first, inputs.third.second, effectiveNowMs, approvals
+            )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
