@@ -4103,8 +4103,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                val affectedEnd = if (target.endDate == null || endMidnight > (target.endDate ?: Long.MIN_VALUE)) null
-                    else target.endDate
+                val affectedEnd = if (target.endDate == null) null else maxOf(target.endDate, endMidnight)
                 if (hasApprovedReportInRange(startMidnight, affectedEnd)) {
                     _userNotice.tryEmit("🔒 لا يمكن تمديد أو إنهاء إجازة تؤثر على يوم تقريره معتمد.")
                     return@launch
