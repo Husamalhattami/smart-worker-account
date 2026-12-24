@@ -289,19 +289,25 @@ class PhoneProfileLinkingAndRecoveryTest {
     }
 
     @Test
-    fun inAppPhoneLinkingSupportsDirectChangeAnd422ChallengeFallbackWithSessionRestore() = runBlocking {
-        val nowMs = 1_766_500_000_000L
+    fun inAppPhoneLinkingRejectsPhoneAlreadyOwnedByAnotherAuthAccountSafely() = runBlocking {
         val emailUid = "uid-email-main"
-        val existingPhoneUid = "uid-phone-stray"
-        val emailSession = SupabaseSession("tok-email", "ref-email", emailUid, nowMs + 3600_000L, false, email = "admin@example.com")
-        var activeSession: SupabaseSession? = emailSession
-        var linkedPhoneOnServer = ""
-        var simulate422PhoneExists = false
-        var failChallengeRpc = false
+        val emailSession = SupabaseSession(
+            "tok-email", "ref-email", emailUid,
+            System.currentTimeMillis() + 3_600_000L,
+            false,
+            email = "admin@example.com"
+        )
+        var challengeRpcCalls = 0
+        var otpSent = false
 
         val transport = object : FakeSupabaseTransport() {
-            override fun getSavedSession(context: Context): SupabaseSession? = SupabaseClient.getSavedSession(context)
-            override fun clearSession(context: Context) { SupabaseClient.clearSession(context) }
+            override fun getSavedSession(context: Context): SupabaseSession? =
+                SupabaseClient.getSavedSession(context)
+
+            override fun clearSession(context: Context) {
+                SupabaseClient.clearSession(context)
+            }
+
             override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
                 SupabaseClient.getSavedSession(context)?.let { TransportCallResult.Success(it) }
                     ?: TransportCallResult.HttpError(401, "No session", false)
@@ -310,152 +316,42 @@ class PhoneProfileLinkingAndRecoveryTest {
                 context: Context,
                 session: SupabaseSession,
                 phoneE164: String
-            ): TransportCallResult<Boolean> {
-                if (simulate422PhoneExists) {
-                    return TransportCallResult.HttpError(422, """{"error_code":"phone_exists","msg":"Phone number already registered"}""", false)
-                }
-                return TransportCallResult.Success(true)
-            }
-
-            override suspend fun verifyPhoneChangeOtp(
-                context: Context,
-                phoneE164: String,
-                otpCode: String
-            ): TransportCallResult<SupabaseSession> {
-                val updated = SupabaseClient.getSavedSession(context)!!.copy(phone = phoneE164)
-                SupabaseClient.saveSession(context, updated)
-                return TransportCallResult.Success(updated)
-            }
-
-            override suspend fun linkCurrentAuthPhoneIdentity(
-                context: Context,
-                session: SupabaseSession
-            ): TransportCallResult<ServerAccountStatus> {
-                linkedPhoneOnServer = session.phone
-                return TransportCallResult.Success(
-                    ServerAccountStatus(
-                        profileId = "prof-admin-1",
-                        localUserId = "loc-admin-1",
-                        displayName = "حسام",
-                        email = "admin@example.com",
-                        phone = linkedPhoneOnServer,
-                        accountStatus = "ACTIVE",
-                        canWrite = true,
-                        isAdmin = true,
-                        accessUntil = nowMs + 365L * 86_400_000L,
-                        serverNow = nowMs,
-                        ownerAuthUserId = emailUid,
-                        linkedAuthUserIds = listOf(emailUid)
-                    )
+            ): TransportCallResult<Boolean> =
+                TransportCallResult.HttpError(
+                    422,
+                    """{"error_code":"phone_exists","msg":"Phone number already registered"}""",
+                    false
                 )
-            }
 
             override suspend fun createPhoneLinkChallenge(
                 context: Context,
                 session: SupabaseSession,
                 phoneE164: String
             ): TransportCallResult<String> {
-                return TransportCallResult.Success("secret-challenge-xyz")
+                challengeRpcCalls++
+                return TransportCallResult.Success("must-not-be-used")
             }
 
             override suspend fun sendPhoneOtp(
                 context: Context,
                 phoneE164: String,
                 createUser: Boolean
-            ): TransportCallResult<Boolean> = TransportCallResult.Success(true)
-
-            override suspend fun verifyPhoneOtp(
-                context: Context,
-                phoneE164: String,
-                otpCode: String
-            ): TransportCallResult<SupabaseSession> {
-                val straySession = SupabaseSession("tok-stray", "ref-stray", existingPhoneUid, nowMs + 3600_000L, false, phone = phoneE164)
-                SupabaseClient.saveSession(context, straySession)
-                return TransportCallResult.Success(straySession)
+            ): TransportCallResult<Boolean> {
+                otpSent = true
+                return TransportCallResult.Success(true)
             }
-
-            override suspend fun completePhoneLinkChallenge(
-                context: Context,
-                session: SupabaseSession,
-                challengeSecret: String
-            ): TransportCallResult<ServerAccountStatus> {
-                if (failChallengeRpc) {
-                    return TransportCallResult.HttpError(400, "challenge_expired", false)
-                }
-                linkedPhoneOnServer = session.phone
-                return TransportCallResult.Success(
-                    ServerAccountStatus(
-                        profileId = "prof-admin-1",
-                        localUserId = "loc-admin-1",
-                        displayName = "حسام",
-                        email = "admin@example.com",
-                        phone = linkedPhoneOnServer,
-                        accountStatus = "ACTIVE",
-                        canWrite = true,
-                        isAdmin = true,
-                        accessUntil = nowMs + 365L * 86_400_000L,
-                        serverNow = nowMs,
-                        ownerAuthUserId = emailUid,
-                        linkedAuthUserIds = listOf(emailUid, existingPhoneUid)
-                    )
-                )
-            }
-
-            override suspend fun fetchAccountStatus(
-                context: Context,
-                session: SupabaseSession,
-                account: LocalAccountEntity
-            ): TransportCallResult<ServerAccountStatus> = TransportCallResult.Success(
-                ServerAccountStatus(
-                    profileId = "prof-admin-1",
-                    localUserId = account.localUserId,
-                    displayName = "حسام",
-                    email = "admin@example.com",
-                    phone = linkedPhoneOnServer,
-                    accountStatus = "ACTIVE",
-                    canWrite = true,
-                    isAdmin = true,
-                    accessUntil = nowMs + 365L * 86_400_000L,
-                    serverNow = nowMs,
-                    ownerAuthUserId = emailUid,
-                    linkedAuthUserIds = if (linkedPhoneOnServer.isNotBlank()) listOf(emailUid, existingPhoneUid) else listOf(emailUid)
-                )
-            )
         }
 
         SupabaseClient.saveSession(context, emailSession)
-        SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true })
         SyncManager.ensureInitializedOffline(context)
 
-        // Scenario A: Direct phone_change flow succeeds
-        val sendDirect = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
-        assertTrue(sendDirect is SyncManager.PhoneOtpSendResult.Sent)
-        val verifyDirect = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967770315173", "123456")
-        assertTrue("Direct phone_change link must succeed: $verifyDirect", verifyDirect is AuthActionResult.Success)
-        assertEquals("+967770315173", (verifyDirect as AuthActionResult.Success).account.phone)
+        val result = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
 
-        // Scenario B: 422 phone_exists challenge fallback — failure restores original Email session!
-        simulate422PhoneExists = true
-        failChallengeRpc = true
-        activeSession = emailSession
-        SupabaseClient.saveSession(context, emailSession)
-        val sendChallenge = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
-        assertTrue(sendChallenge is SyncManager.PhoneOtpSendResult.Sent)
-        val failComplete = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967770315173", "654321")
-        assertTrue(failComplete is AuthActionResult.Error)
-        assertEquals(
-            "On challenge failure, original email session userId must be restored",
-            emailUid,
-            SupabaseClient.getSavedSession(context)?.userId
-        )
-
-        // Scenario C: 422 phone_exists challenge fallback succeeds and links both UIDs!
-        failChallengeRpc = false
-        val sendChallengeOk = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
-        assertTrue(sendChallengeOk is SyncManager.PhoneOtpSendResult.Sent)
-        val okChallenge = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967770315173", "654321")
-        assertTrue("422 challenge link must succeed: $okChallenge", okChallenge is AuthActionResult.Success)
-        assertTrue(SyncManager.getKnownLinkedAuthUserIds(context).containsAll(listOf(emailUid, existingPhoneUid)))
+        assertTrue("Existing phone identity must be rejected until the server identity-link contract exists", result is SyncManager.PhoneOtpSendResult.Error)
+        assertEquals("The original email session must remain active", emailUid, SupabaseClient.getSavedSession(context)?.userId)
+        assertEquals("No unsupported challenge RPC may be called", 0, challengeRpcCalls)
+        assertFalse("Do not send OTP into an unimplemented cross-account merge flow", otpSent)
     }
 
     @Test
