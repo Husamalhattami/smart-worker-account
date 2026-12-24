@@ -1,0 +1,107 @@
+package com.example.ui
+
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.example.ui.theme.MyApplicationTheme
+import com.example.viewmodel.SalaryMetrics
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w412dp-h915dp-xxhdpi")
+class DashboardHomeAndNavigationTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun homeStatsDisplayFractionalAmountsWithoutTruncation() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                StatsSection(
+                    metrics = SalaryMetrics(
+                        openingBalance = 12.75,
+                        accumulatedEarned = 1234.50,
+                        todayPendingEarned = 0.25,
+                        totalSpendings = 10.75,
+                        totalDraws = 2.50,
+                        totalDeposits = 5.25,
+                        workMode = "MONTHLY"
+                    ),
+                    currency = "ر.ي"
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("12.75").assertIsDisplayed()
+        composeRule.onNodeWithText("1,234.50").assertIsDisplayed()
+        composeRule.onNodeWithText("0.25").assertIsDisplayed()
+        composeRule.onNodeWithText("10.75").assertIsDisplayed()
+        composeRule.onNodeWithText("2.50").assertIsDisplayed()
+        composeRule.onNodeWithText("+5.25").assertIsDisplayed()
+    }
+
+    @Test
+    fun adminNavigationEntryIsHiddenForNonAdminAndShownForAdmin() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    isAdmin = false,
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = {},
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("open_admin_dashboard_button").assertDoesNotExist()
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    isAdmin = true,
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = {},
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+        composeRule.onNodeWithTag("open_admin_dashboard_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun backupMenuEntryRoutesToBackupCallbackExactlyOnce() {
+        var backupOpenCount = 0
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = { backupOpenCount++ },
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("النسخ الاحتياطي والاستعادة").performClick()
+        assertEquals(1, backupOpenCount)
+    }
+}
