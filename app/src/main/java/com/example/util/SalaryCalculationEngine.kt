@@ -84,9 +84,11 @@ object SalaryCalculationEngine {
         if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return tx.amount.isFinite()
         if (tx.type == "ABSENCE") return tx.amount.isFinite() && tx.amount >= 0.0 && tx.amount <= 12.0
         if (tx.type == "PIECE_WORK") {
-            val structured = tx.pieceQuantity > 0.0 && tx.pieceQuantity.isFinite() &&
-                tx.pieceUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
-            if (structured) {
+            val hasPieceDetails = tx.pieceQuantity != 0.0 || tx.pieceUnitPrice != 0.0
+            if (hasPieceDetails) {
+                if (!tx.pieceQuantity.isFinite() || tx.pieceQuantity <= 0.0 ||
+                    !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice <= 0.0
+                ) return false
                 val calculated = tx.pieceQuantity * tx.pieceUnitPrice
                 return calculated.isFinite() && MoneyUtils.roundMoney2(calculated) > 0.0
             }
