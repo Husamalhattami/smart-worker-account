@@ -81,6 +81,11 @@ object SalaryCalculationEngine {
         return startOfDayMs(ms1) == startOfDayMs(ms2)
     }
 
+    /** A settlement timestamp is the immutable end boundary for all earlier financial rows. */
+    fun isFinancialDateClosed(timestampMs: Long, txList: List<Transaction>): Boolean {
+        return txList.any { !it.isDeleted && it.type == "SETTLEMENT" && it.amount.isFinite() && timestampMs <= it.timestamp }
+    }
+
     /** Reject malformed ledger rows before they can poison financial totals. */
     fun isValidFinancialTransaction(tx: Transaction): Boolean {
         if (tx.isDeleted) return false
