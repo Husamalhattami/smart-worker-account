@@ -3,6 +3,7 @@ package com.example.backup
 import com.example.BuildConfig
 import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
+import com.example.data.DailyReportApproval
 import com.example.data.LeaveRecord
 import com.example.data.PieceType
 import com.example.data.SalaryHistory
@@ -34,14 +35,16 @@ data class GzipJsonWorkerPayload(
     val leaves: List<LeaveRecord>,
     val pieceTypes: List<PieceType>,
     val currencies: List<CurrencyItem>,
-    val spendingHistories: List<SpendingHistory> = emptyList()
+    val spendingHistories: List<SpendingHistory> = emptyList(),
+    val dailyReportApprovals: List<DailyReportApproval> = emptyList()
 ) {
     val activeOperationsCount: Int
         get() = transactions.count { !it.isDeleted } +
             salaryHistories.count { !it.isDeleted } +
             spendingHistories.count { !it.isDeleted } +
             leaves.count { !it.isDeleted } +
-            pieceTypes.count { !it.isDeleted }
+            pieceTypes.count { !it.isDeleted } +
+            dailyReportApprovals.size
 }
 
 data class GzipJsonBackupPayload(
@@ -251,6 +254,22 @@ object CompressedJsonBackupCodec {
                         put("spendingHistories", sphArr)
                         put("leaves", lvArr)
                         put("pieceTypes", ptArr)
+                        put("dailyReportApprovals", JSONArray().apply {
+                            w.dailyReportApprovals.forEach { approval ->
+                                put(JSONObject().apply {
+                                    put("reportDate", approval.reportDate)
+                                    put("approvedAt", approval.approvedAt)
+                                    put("approvalUuid", approval.approvalUuid)
+                                    put("reportSnapshotJson", approval.reportSnapshotJson)
+                                    put("grossEarned", approval.grossEarned)
+                                    put("deductions", approval.deductions)
+                                    put("netEarned", approval.netEarned)
+                                    put("currency", approval.currency)
+                                    put("workMode", approval.workMode)
+                                    put("createdByUserId", approval.createdByUserId ?: JSONObject.NULL)
+                                })
+                            }
+                        })
                     }
                 )
             }
@@ -464,6 +483,34 @@ object CompressedJsonBackupCodec {
                 }
             }
 
+            val dailyReportApprovals = mutableListOf<DailyReportApproval>()
+            wObj.optJSONArray("dailyReportApprovals")?.let { approvalsArr ->
+                for (j in 0 until approvalsArr.length()) {
+                    val a = approvalsArr.optJSONObject(j) ?: continue
+                    val reportDate = a.optLong("reportDate", 0L)
+                    val approvedAt = a.optLong("approvedAt", 0L)
+                    val snapshot = a.optString("reportSnapshotJson", "")
+                    val approvalUuid = a.optString("approvalUuid", "").trim()
+                    if (reportDate <= 0L || approvedAt <= 0L || snapshot.isBlank() || approvalUuid.isBlank()) continue
+                    dailyReportApprovals.add(
+                        DailyReportApproval(
+                            id = 0,
+                            reportDate = reportDate,
+                            approvedAt = approvedAt,
+                            approvalUuid = approvalUuid,
+                            reportSnapshotJson = snapshot,
+                            grossEarned = a.optDouble("grossEarned", 0.0),
+                            deductions = a.optDouble("deductions", 0.0),
+                            netEarned = a.optDouble("netEarned", 0.0),
+                            currency = a.optString("currency", settings.currency),
+                            workMode = a.optString("workMode", settings.workMode),
+                            createdByUserId = a.optString("createdByUserId", "").takeIf { it.isNotBlank() },
+                            syncState = "PENDING"
+                        )
+                    )
+                }
+            }
+
             workers.add(
                 GzipJsonWorkerPayload(
                     workerName = workerName,
@@ -476,7 +523,8 @@ object CompressedJsonBackupCodec {
                     leaves = leaves,
                     pieceTypes = pieceTypes,
                     currencies = currencies,
-                    spendingHistories = spendingHistories
+                    spendingHistories = spendingHistories,
+                    dailyReportApprovals = dailyReportApprovals
                 )
             )
         }
@@ -564,7 +612,8 @@ object CompressedJsonBackupCodec {
         incomingLeaves: List<LeaveRecord>,
         incomingPieceTypes: List<PieceType>,
         syncStateForRestored: String = "PENDING",
-        incomingSpendingHistories: List<SpendingHistory> = emptyList()
+        incomingSpendingHistories: List<SpendingHistory> = emptyList(),
+        incomingDailyReportApprovals: List<DailyReportApproval> = emptyList()
     ): Int {
         // 1) Settings LWW (always overwrite blank placeholder row from uninitialized default DB)
         val existingSettings = roomDb.salaryDao().getSalarySettingsDirect()
@@ -812,6 +861,17 @@ object CompressedJsonBackupCodec {
         val sphCount = sphDao.getAllSpendingHistoriesDirect().count { !it.isDeleted }
         val lvCount = lvDao.getAllLeavesDirect().count { !it.isDeleted }
         val ptCount = ptDao.getAllPieceTypesDirect().count { !it.isDeleted }
-        return txCount + shCount + sphCount + lvCount + ptCount
+
+        // Daily approvals are immutable snapshots: restore only when neither the date nor UUID exists.
+        val approvalDao = roomDb.dailyReportApprovalDao()
+        incomingDailyReportApprovals.forEach { incoming ->
+            if (approvalDao.getApprovalForDate(incoming.reportDate) == null) {
+                approvalDao.insertApprovalIfAbsent(
+                    incoming.copy(id = 0, syncState = syncStateForRestored)
+                )
+            }
+        }
+        val approvalCount = approvalDao.getAllApprovalsDirect().size
+        return txCount + shCount + sphCount + lvCount + ptCount + approvalCount
     }
 }
