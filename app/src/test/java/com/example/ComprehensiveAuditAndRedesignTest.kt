@@ -633,16 +633,12 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val fixedReleaseGuard = Regex("""if:\s*github\.event_name\s*==\s*['"]push['"]\s*&&\s*github\.ref\s*==\s*['"]refs/heads/main['"]\s*&&\s*success\(\)\s*&&\s*steps\.build\.outcome\s*==\s*['"]success['"]\s*&&\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
-        val workflowFile = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
-            .map { File(it, ".github/workflows/build-debug-apk.yml") }
-            .firstOrNull { candidate ->
-                candidate.isFile && candidate.readText().let { content ->
-                    content.contains("name: Build debug APK") &&
-                        content.contains("testDebugUnitTest") &&
-                        fixedReleaseGuard.containsMatchIn(content)
-                }
-            } ?: error("Could not locate the build workflow containing the test step and fixed-keystore release guard")
+        val candidates = listOf(
+            File(".github/workflows/build-debug-apk.yml"),
+            File("../.github/workflows/build-debug-apk.yml")
+        )
+        val workflowFile = candidates.firstOrNull { it.exists() }
+            ?: error("Missing .github/workflows/build-debug-apk.yml")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
@@ -655,10 +651,7 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(
-            "Direct APK publication must be guarded by a fixed keystore in $workflowFile",
-            fixedReleaseGuard.containsMatchIn(yml)
-        )
+        assertTrue(yml.contains("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'"))
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
