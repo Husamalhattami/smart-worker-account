@@ -3306,7 +3306,7 @@ object SyncManager {
             }
 
         val recoveredKeys = linkedSetOf<String>()
-        val deletedKeysLower = mutableSetOf<String>()
+        val deletedCloudKeysLower = mutableSetOf<String>()
         val deletedCloudAliasesToClear = linkedSetOf<String>()
         val defaultAliasTargets = linkedMapOf<String, String>()
 
@@ -3392,8 +3392,11 @@ object SyncManager {
                     removeRegisteredCanonical(key)
                     archivedSet.removeAll { it.equals(key, ignoreCase = true) }
                     prefs.edit().putStringSet("archived_workers", archivedSet).apply()
-                    deletedKeysLower.add(key.lowercase())
-                    if (rawKey.isNotBlank()) deletedKeysLower.add(rawKey.lowercase())
+                    if (rawKey.isNotBlank() && !rawKey.equals("default", ignoreCase = true)) {
+                        deletedCloudKeysLower.add(rawKey.lowercase())
+                    } else {
+                        deletedCloudKeysLower.add(key.lowercase())
+                    }
                     deletedCloudAliasesToClear.add(key)
                     return@forEach
                 }
@@ -3481,6 +3484,7 @@ object SyncManager {
 
             fun resolveCanonicalChildKey(rawKey: String): String {
                 val trimmed = rawKey.trim()
+                if (trimmed.isNotBlank() && deletedCloudKeysLower.contains(trimmed.lowercase())) return ""
                 if (trimmed.isBlank() || trimmed.equals("default", ignoreCase = true)) {
                     defaultAliasTargets[trimmed.lowercase()]?.let { return it }
                     defaultAliasTargets["default"]?.let { return it }
@@ -3491,7 +3495,7 @@ object SyncManager {
 
             suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
                 val key = resolveCanonicalChildKey(rawKey)
-                if (key.isBlank() || deletedKeysLower.contains(key.lowercase())) return null
+                if (key.isBlank()) return null
                 val db = AppDatabase.getDatabaseForUser(context, key)
                 if (recoveredKeys.none { it.equals(key, ignoreCase = true) }) {
                     val existingSettings = db.salaryDao().getSalarySettingsDirect()
