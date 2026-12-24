@@ -969,6 +969,22 @@ object SyncManager {
         return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
     }
 
+    /**
+     * New workers receive an opaque stable cloud key, separate from their editable display name.
+     * This prevents deleting and recreating a same-named worker from resurrecting an old cloud row.
+     */
+    fun ensureWorkerCloudIdentity(context: Context, localWorkerName: String): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val currentKey = resolveCloudWorkerKey(context, localName)
+        if (!currentKey.equals(localName, ignoreCase = true)) return true
+        return recordWorkerRenameAlias(
+            context = context,
+            localWorkerName = localName,
+            cloudWorkerKey = "worker_" + java.util.UUID.randomUUID().toString()
+        )
+    }
+
     fun resolveCloudWorkerKey(context: Context, localWorkerName: String): String {
         val localName = localWorkerName.trim()
         if (localName.isBlank() || localName.equals("default", ignoreCase = true)) return localName
