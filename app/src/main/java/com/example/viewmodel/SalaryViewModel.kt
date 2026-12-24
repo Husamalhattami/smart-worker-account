@@ -3150,19 +3150,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-                // Queue the worker before its child piece rows, after all local setup is complete.
-                try {
-                    SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
-                } catch (syncError: Exception) {
+                // Give every new worker a stable cloud identity before queuing its worker/child rows.
+                val cloudIdentitySaved = SyncManager.ensureWorkerCloudIdentity(getApplication(), trimmedName)
+                if (!cloudIdentitySaved) {
                     cloudSyncQueued = false
-                    Log.e("SalaryViewModel", "Failed to queue new worker settings for $trimmedName", syncError)
-                }
-                initialPiecesToSync.forEach { piece ->
+                    Log.e("SalaryViewModel", "Could not persist stable cloud identity for new worker $trimmedName")
+                } else {
+                    // Queue the worker before its child piece rows, after all local setup is complete.
                     try {
-                        SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                        SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
                     } catch (syncError: Exception) {
                         cloudSyncQueued = false
-                        Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
+                        Log.e("SalaryViewModel", "Failed to queue new worker settings for $trimmedName", syncError)
+                    }
+                    initialPiecesToSync.forEach { piece ->
+                        try {
+                            SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                        } catch (syncError: Exception) {
+                            cloudSyncQueued = false
+                            Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
+                        }
                     }
                 }
                 usersSet.add(trimmedName)
