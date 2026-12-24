@@ -3805,8 +3805,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val latestSettlement = txList.filter { !it.isDeleted && it.type == "SETTLEMENT" }.maxOfOrNull { it.timestamp }
             val priorInputsChangedAfterClose = latestSettlement != null && (
                 priorAbsences != current.priorAbsenceCount ||
-                    kotlin.math.abs(priorSpendings - current.priorSpendingsAmount) > 0.01 ||
-                    kotlin.math.abs(priorDraws - current.priorDrawsAmount) > 0.01
+                    kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
+                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01
                 )
             if (priorInputsChangedAfterClose) {
                 _userNotice.tryEmit("🔒 لا يمكن تعديل الأرصدة السابقة بعد إقفال الفترة المالية. سجّل التعديل كحركة مالية جديدة.")
