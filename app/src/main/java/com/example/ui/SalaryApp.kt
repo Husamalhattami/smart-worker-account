@@ -1415,6 +1415,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onArchiveWorker = { name -> viewModel.archiveWorker(name) },
             onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
+            onRenameWorker = { oldName, newName -> viewModel.renameWorker(oldName, newName) },
             onUpgradeEnterprise = {
                 showWorkerAccountsDialog = false
                 viewModel.openSubscriptionPaywall()
@@ -7133,6 +7134,7 @@ fun WorkerAccountsDialog(
     onRequireSubscription: () -> Unit = {},
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
+    onRenameWorker: (String, String) -> Unit = { _, _ -> },
     onUpgradeEnterprise: () -> Unit = {},
     nextEmployeeNumber: Int = com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER,
     employeeNumbers: Map<String, Int> = emptyMap(),
@@ -7144,6 +7146,17 @@ fun WorkerAccountsDialog(
     val canAddMoreWorkers = canWriteOperations && activeWorkersList.size < maxAllowedWorkers
     var showCreateForm by remember { mutableStateOf(canWriteOperations && registeredUsers.isEmpty()) }
     var userToDelete by remember { mutableStateOf<String?>(null) }
+    var workerToRename by remember { mutableStateOf<String?>(null) }
+    var renameWorkerInput by remember { mutableStateOf("") }
+    var workerSearchQuery by remember { mutableStateOf("") }
+    val filteredActiveWorkers = activeWorkersList.filter { worker ->
+        worker.contains(workerSearchQuery.trim(), ignoreCase = true) ||
+            employeeNumbers[worker]?.toString()?.contains(workerSearchQuery.trim()) == true
+    }
+    val filteredArchivedWorkers = archivedWorkersList.filter { worker ->
+        worker.contains(workerSearchQuery.trim(), ignoreCase = true) ||
+            employeeNumbers[worker]?.toString()?.contains(workerSearchQuery.trim()) == true
+    }
 
     var nameInput by remember { mutableStateOf("") }
     var employeeNumberInput by remember(nextEmployeeNumber) { mutableStateOf(nextEmployeeNumber.toString()) }
@@ -7202,6 +7215,44 @@ fun WorkerAccountsDialog(
         ) {
             DatePicker(state = datePickerState)
         }
+    }
+
+    if (workerToRename != null) {
+        AlertDialog(
+            onDismissRequest = { workerToRename = null },
+            title = { Text("تعديل اسم العامل", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameWorkerInput,
+                    onValueChange = { renameWorkerInput = it },
+                    singleLine = true,
+                    label = { Text("اسم العامل الجديد") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val oldName = workerToRename!!
+                        val newName = renameWorkerInput.trim()
+                        if (newName.isBlank()) {
+                            Toast.makeText(context, "أدخل اسم العامل الجديد", Toast.LENGTH_SHORT).show()
+                        } else if (!canWriteOperations) {
+                            workerToRename = null
+                            onRequireSubscription()
+                        } else {
+                            workerToRename = null
+                            onRenameWorker(oldName, newName)
+                        }
+                    }
+                ) { Text("حفظ", color = EmeraldGreen, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { workerToRename = null }) {
+                    Text("إلغاء", color = LocalAppColors.current.textSub)
+                }
+            }
+        )
     }
 
     if (userToDelete != null) {
@@ -7503,7 +7554,22 @@ fun WorkerAccountsDialog(
                             color = LocalAppColors.current.text
                         )
 
-                        activeWorkersList.forEach { user ->
+                        OutlinedTextField(
+                            value = workerSearchQuery,
+                            onValueChange = { workerSearchQuery = it },
+                            modifier = Modifier.fillMaxWidth().testTag("worker_search_input"),
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            placeholder = { Text("ابحث باسم العامل أو رقمه الوظيفي") }
+                        )
+                        if (filteredActiveWorkers.isEmpty() && filteredArchivedWorkers.isEmpty()) {
+                            Text(
+                                text = "لا توجد حسابات تطابق البحث.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = LocalAppColors.current.textSub
+                            )
+                        }
+                        filteredActiveWorkers.forEach { user ->
                             val isActive = (user == currentActiveUser)
                             val isLockedForSwitch = isIndividualSwitchLocked &&
                                 !cloudLinkedWorker.isNullOrBlank() &&
@@ -7551,6 +7617,13 @@ fun WorkerAccountsDialog(
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isLockedForSwitch) LocalAppColors.current.textSub else LocalAppColors.current.text
                                             )
+                                            employeeNumbers[user]?.let { number ->
+                                                Text(
+                                                    text = "رقم الموظف: $number",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LocalAppColors.current.textSub
+                                                )
+                                            }
                                             if (isActive) {
                                                 Text(
                                                     text = "💚 مفعل الآن",
@@ -7592,6 +7665,14 @@ fun WorkerAccountsDialog(
                                             }
                                         }
 
+                                        if (!isLockedForSwitch) {
+                                            IconButton(onClick = {
+                                                renameWorkerInput = user
+                                                workerToRename = user
+                                            }) {
+                                                Icon(imageVector = Icons.Default.Edit, contentDescription = "تعديل اسم العامل", tint = EarnedBlue)
+                                            }
+                                        }
                                         if (activeWorkersList.size > 1 && !isLockedForSwitch) {
                                             IconButton(onClick = {
                                                 if (!canWriteOperations) onRequireSubscription() else onArchiveWorker(user)
@@ -7600,10 +7681,18 @@ fun WorkerAccountsDialog(
                                             }
                                         }
 
-                                        IconButton(onClick = {
-                                            if (!canWriteOperations) onRequireSubscription() else userToDelete = user
-                                        }) {
-                                            Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        IconButton(
+                                            onClick = {
+                                                if (isLockedForSwitch) return@IconButton
+                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = user
+                                            },
+                                            enabled = !isLockedForSwitch
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "حذف العامل",
+                                                tint = if (isLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                            )
                                         }
                                     }
                                 }
@@ -7617,7 +7706,10 @@ fun WorkerAccountsDialog(
                                 fontWeight = FontWeight.Bold,
                                 color = AmberOrange
                             )
-                            archivedWorkersList.forEach { archivedUser ->
+                            filteredArchivedWorkers.forEach { archivedUser ->
+                                val isArchivedLockedForSwitch = isIndividualSwitchLocked &&
+                                    !cloudLinkedWorker.isNullOrBlank() &&
+                                    !archivedUser.equals(cloudLinkedWorker, ignoreCase = true)
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg.copy(alpha = 0.45f)),
@@ -7631,22 +7723,58 @@ fun WorkerAccountsDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = archivedUser,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = LocalAppColors.current.textSub,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            TextButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
-                                            }) {
-                                                Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = archivedUser,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = LocalAppColors.current.textSub
+                                            )
+                                            employeeNumbers[archivedUser]?.let { number ->
+                                                Text(
+                                                    text = "رقم الموظف: $number",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = LocalAppColors.current.textSub
+                                                )
                                             }
-                                            IconButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
-                                            }) {
-                                                Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            IconButton(
+                                                onClick = {
+                                                    renameWorkerInput = archivedUser
+                                                    workerToRename = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = "تعديل اسم العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EarnedBlue
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Text(
+                                                    if (isArchivedLockedForSwitch) "مقفل" else "استعادة",
+                                                    color = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EmeraldGreen,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isArchivedLockedForSwitch) return@IconButton
+                                                    if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "حذف العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                                )
                                             }
                                         }
                                     }
@@ -8105,7 +8233,16 @@ fun WorkerAccountsDialog(
                                     val rawOpBal = openingBalanceInput.toDoubleOrNull() ?: 0.0
                                     val opBal = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
-                                    val parsedEmpNum = employeeNumberInput.trim().toIntOrNull()
+                                    val rawEmployeeNumber = employeeNumberInput.trim()
+                                    val parsedEmpNum = rawEmployeeNumber.toIntOrNull()
+                                    if (rawEmployeeNumber.isNotBlank() && parsedEmpNum == null) {
+                                        Toast.makeText(context, "رقم الموظف غير صالح أو أكبر من الحد المسموح", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (parsedEmpNum != null && parsedEmpNum < com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                                        Toast.makeText(context, "يجب أن يبدأ رقم الموظف من 101", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
                                     if (onRegisterWithDetails != null) {
                                         onRegisterWithDetails(
                                             nameInput.trim(),
