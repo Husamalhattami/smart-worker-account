@@ -1148,6 +1148,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         editingTransaction = tx
                     }
                 }
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             // --- SHARE BUTTON (Reset button completely removed) ---
@@ -3089,7 +3090,7 @@ fun QuickActionsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "إضافة سريعة بلمسة واحدة 👇",
+            text = localizedDashboardLabel(settings.appLanguage, "إضافة سريعة بلمسة واحدة 👇", "Quick add with one tap 👇", "Ajout rapide en un toucher 👇", "ایک ٹچ سے فوری اضافہ 👇"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = LocalAppColors.current.text,
@@ -3102,7 +3103,7 @@ fun QuickActionsSection(
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 QuickActionCard(
-                    title = "صرفة اليوم المعتادة",
+                    title = localizedDashboardLabel(settings.appLanguage, "صرفة اليوم المعتادة", "Usual daily expense", "Dépense quotidienne habituelle", "معمول کا روزانہ خرچ"),
                     amountText = "${formatDashboardMoney(standardSpending)} $cur",
                     accentColor = CrimsonRed,
                     icon = Icons.Default.ReceiptLong,
@@ -3113,8 +3114,8 @@ fun QuickActionsSection(
             Box(modifier = Modifier.weight(1f)) {
                 if (isPieceMode) {
                     QuickActionCard(
-                        title = "تسجيل إنتاج قطع ✂️",
-                        amountText = "إدخال كمية",
+                        title = localizedDashboardLabel(settings.appLanguage, "تسجيل إنتاج قطع ✂️", "Record piece production ✂️", "Enregistrer la production à la pièce ✂️", "پیس ورک کی پیداوار درج کریں ✂️"),
+                        amountText = localizedDashboardLabel(settings.appLanguage, "إدخال كمية", "Enter quantity", "Saisir la quantité", "مقدار درج کریں"),
                         accentColor = EmeraldGreen,
                         icon = Icons.Default.ContentCut,
                         onClick = onPieceWorkClick,
@@ -3122,8 +3123,8 @@ fun QuickActionsSection(
                     )
                 } else {
                     QuickActionCard(
-                        title = "تسجيل غياب يوم كامل",
-                        amountText = "١٢ ساعة غياب",
+                        title = localizedDashboardLabel(settings.appLanguage, "تسجيل غياب يوم كامل", "Record full-day absence", "Enregistrer une absence d’une journée", "پورے دن کی غیر حاضری درج کریں"),
+                        amountText = localizedDashboardLabel(settings.appLanguage, "١٢ ساعة غياب", "12 hours absence", "12 heures d’absence", "۱۲ گھنٹے غیر حاضری"),
                         accentColor = Color(0xFF6B7280),
                         icon = Icons.Default.EventBusy,
                         onClick = onAbsenceClick,
@@ -3212,14 +3213,15 @@ fun TransactionsFeedSection(
     isPlayingId: Int?,
     onPlayVoice: (Transaction) -> Unit,
     onStopAudio: () -> Unit,
-    onCardClick: (Transaction) -> Unit
+    onCardClick: (Transaction) -> Unit,
+    appLanguage: String = "ar"
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "شريط العمليات الأخيرة 📜",
+            text = localizedDashboardLabel(appLanguage, "شريط العمليات الأخيرة 📜", "Recent transactions 📜", "Transactions récentes 📜", "حالیہ لین دین 📜"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = LocalAppColors.current.text,
@@ -3232,7 +3234,7 @@ fun TransactionsFeedSection(
                 colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
             ) {
                 Text(
-                    text = "لا توجد أي عمليات مسجلة حتى الآن",
+                    text = localizedDashboardLabel(appLanguage, "لا توجد أي عمليات مسجلة حتى الآن", "No transactions recorded yet", "Aucune transaction enregistrée", "ابھی تک کوئی لین دین درج نہیں"),
                     color = LocalAppColors.current.textMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -3255,7 +3257,8 @@ fun TransactionsFeedSection(
                         isPlaying = isPlayingId == tx.id,
                         onPlayVoice = { onPlayVoice(tx) },
                         onStopAudio = onStopAudio,
-                        onCardClick = { onCardClick(tx) }
+                        onCardClick = { onCardClick(tx) },
+                        appLanguage = appLanguage
                     )
                 }
             }
@@ -3270,9 +3273,16 @@ fun TransactionItem(
     isPlaying: Boolean,
     onPlayVoice: () -> Unit,
     onStopAudio: () -> Unit,
-    onCardClick: () -> Unit
+    onCardClick: () -> Unit,
+    appLanguage: String = "ar"
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val transactionDateLocale = when (AppLanguage.fromCode(appLanguage)) {
+        AppLanguage.ARABIC -> Locale("ar")
+        AppLanguage.ENGLISH -> Locale.US
+        AppLanguage.FRENCH -> Locale("fr")
+        AppLanguage.URDU -> Locale("ur")
+    }
+    val sdf = SimpleDateFormat("yyyy/MM/dd", transactionDateLocale)
     val dateStr = sdf.format(Date(transaction.timestamp))
 
     val color = when (transaction.type) {
@@ -3304,32 +3314,32 @@ fun TransactionItem(
     }
 
     val typeLabel = when (transaction.type) {
-        "SPENDING" -> "صرفة"
-        "DRAW" -> "سحبية"
-        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
-        "DEPOSIT" -> "إيداع للحساب"
+        "SPENDING" -> localizedDashboardLabel(appLanguage, "صرفة", "Expense", "Dépense", "خرچ")
+        "DRAW" -> localizedDashboardLabel(appLanguage, "سحبية", "Advance / withdrawal", "Avance / retrait", "پیشگی / نکاسی")
+        "ABSENCE" -> if (transaction.withSpending) localizedDashboardLabel(appLanguage, "تسجيل غياب (مع صرفية)", "Absence (with expense)", "Absence (avec dépense)", "غیر حاضری (خرچ کے ساتھ)") else localizedDashboardLabel(appLanguage, "تسجيل غياب (بدون صرفية)", "Absence (without expense)", "Absence (sans dépense)", "غیر حاضری (بغیر خرچ)")
+        "DEPOSIT" -> localizedDashboardLabel(appLanguage, "إيداع للحساب", "Deposit", "Dépôt", "جمع")
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
-            "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
+            localizedDashboardLabel(appLanguage, "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)", "Production: ${transaction.pieceName} ($pieceQtyDisplay pieces)", "Production : ${transaction.pieceName} ($pieceQtyDisplay pièces)", "پیداوار: ${transaction.pieceName} ($pieceQtyDisplay ٹکڑے)")
         } else {
-            "إنتاج بالقطعة"
+            localizedDashboardLabel(appLanguage, "إنتاج بالقطعة", "Piece-work production", "Production à la pièce", "پیس ورک کی پیداوار")
         }
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه سلف)"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية حساب (تدوير له)" else "تصفية حساب (تدوير عليه)"
-        else -> "عملية"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "رصيد افتتاحي (له)", "Opening balance (credit)", "Solde initial (crédit)", "ابتدائی بیلنس (کریڈٹ)") else localizedDashboardLabel(appLanguage, "رصيد افتتاحي (عليه سلف)", "Opening balance (debt)", "Solde initial (dette)", "ابتدائی بیلنس (قرض)")
+        "SETTLEMENT" -> if (transaction.amount >= 0) localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير له)", "Settlement (carryover credit)", "Règlement (crédit reporté)", "حساب بند (کریڈٹ منتقل)") else localizedDashboardLabel(appLanguage, "تصفية حساب (تدوير عليه)", "Settlement (carryover debt)", "Règlement (dette reportée)", "حساب بند (قرض منتقل)")
+        else -> localizedDashboardLabel(appLanguage, "عملية", "Transaction", "Transaction", "لین دین")
     }
 
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
             val hrs = transaction.amount
-            val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
-            if (transaction.withSpending) base else "$base • لا يُخصم"
+            val base = if (hrs >= 12.0 || hrs <= 0.0) localizedDashboardLabel(appLanguage, "غياب يوم كامل", "Full-day absence", "Absence d’une journée", "پورے دن کی غیر حاضری") else localizedDashboardLabel(appLanguage, "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "Absence ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}", "غیر حاضری ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}")
+            if (transaction.withSpending) base else "$base • ${localizedDashboardLabel(appLanguage, "لا يُخصم", "No deduction", "Aucune déduction", "کوئی کٹوتی نہیں")}"
         }
         "SPENDING" -> "-${formatDashboardMoney(transaction.amount)} $currency"
         "DRAW" -> "-${formatDashboardMoney(transaction.amount)} $currency"
         "DEPOSIT" -> "+${formatDashboardMoney(transaction.amount)} $currency"
         "PIECE_WORK" -> "+${formatDashboardMoney(transaction.amount)} $currency"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${formatDashboardMoney(transaction.amount)} $currency" else "-${formatDashboardMoney(Math.abs(transaction.amount))} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${formatDashboardMoney(transaction.amount)} $currency" else "تدوير عليه: -${formatDashboardMoney(Math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "${localizedDashboardLabel(appLanguage, "تدوير له", "Carryover credit", "Crédit reporté", "کریڈٹ منتقل")}: +${formatDashboardMoney(transaction.amount)} $currency" else "${localizedDashboardLabel(appLanguage, "تدوير عليه", "Carryover debt", "Dette reportée", "قرض منتقل")}: -${formatDashboardMoney(Math.abs(transaction.amount))} $currency"
         else -> "${formatDashboardMoney(transaction.amount)} $currency"
     }
 
