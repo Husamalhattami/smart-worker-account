@@ -3414,7 +3414,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, currentSettings, salaryHistories)
             val hourlyRate = dailyRate / 12.0
             return when (tx.type) {
-                "DEPOSIT", "PIECE_WORK" -> +tx.amount
+                "DEPOSIT", "PIECE_WORK", "BONUS" -> +tx.amount
+                "DEDUCTION" -> -tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
@@ -3776,6 +3777,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
             val resolvedWorkMode = workMode ?: current.workMode
+            val financialInputsValid =
+                resolvedWorkMode in setOf("MONTHLY", "PIECE") &&
+                    (resolvedWorkMode == "PIECE" || (salary.isFinite() && salary >= 0.0)) &&
+                    standardSpending.isFinite() && standardSpending >= 0.0 &&
+                    openingBalance.isFinite() &&
+                    priorAbsences >= 0 &&
+                    priorSpendings.isFinite() && priorSpendings >= 0.0 &&
+                    priorDraws.isFinite() && priorDraws >= 0.0 &&
+                    startDate > 0L
+            if (!financialInputsValid) {
+                _userNotice.tryEmit("⚠️ توجد قيمة مالية أو تاريخ غير صالح. لم يتم حفظ التعديلات.")
+                return@launch
+            }
             val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
             val txList = repository.getAllTransactionsDirect()
             val historiesList = repository.getAllSalaryHistoriesDirect()
@@ -3990,7 +4004,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Piece Types & Piece Work Operations
     fun addPieceType(name: String, unitPrice: Double) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || unitPrice <= 0.0) return
+        if (trimmedName.isBlank() || !unitPrice.isFinite() || unitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل اسم صنف وسعرًا صحيحًا")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
@@ -4003,7 +4020,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePieceType(pieceType: PieceType) {
-        if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
+        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ اسم الصنف والسعر يجب أن يكونا صالحين")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
@@ -4035,11 +4055,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         note: String? = null,
         customTimestamp: Long? = null
     ) {
-        if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
+        if (!quantity.isFinite() || quantity <= 0.0 || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين")
+            return
+        }
+        val rawTotal = quantity * pieceType.unitPrice
+        val totalAmount = if (rawTotal.isFinite()) MoneyUtils.roundMoney2(rawTotal) else 0.0
+        if (totalAmount <= 0.0) {
+            _userNotice.tryEmit("⚠️ إجمالي الإنتاج خارج النطاق المالي المسموح")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val totalAmount = MoneyUtils.roundMoney2(quantity * pieceType.unitPrice)
-            val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
+            val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
@@ -4088,6 +4116,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            if (type !in setOf("SPENDING", "DRAW", "DEPOSIT", "ABSENCE", "BONUS", "DEDUCTION")) {
+                _userNotice.tryEmit("⚠️ نوع العملية المالية غير مدعوم")
+                return@launch
+            }
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)
             val tx = Transaction(
                 type = type,
@@ -4097,6 +4129,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
             )
+            if (!SalaryCalculationEngine.isValidFinancialTransaction(tx)) {
+                _userNotice.tryEmit("⚠️ قيمة العملية غير صالحة. تحقق من المبلغ أو مدة الغياب.")
+                return@launch
+            }
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
             recordGuestOperationIfNeeded("tx:${tx.clientUuid}")
@@ -4122,6 +4158,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "SPENDING" -> "تم تسجيل صرفة بقيمة $amountInWords $cur"
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
                 "DEPOSIT" -> "تم تسجيل إيداع للحساب بقيمة $amountInWords $cur"
+                "BONUS" -> "تم تسجيل مكافأة بقيمة $amountInWords $cur"
+                "DEDUCTION" -> "تم تسجيل خصم مالي بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
                     val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
                     if (amount >= 12.0 || amount <= 0.0) {
@@ -4272,24 +4310,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteTransaction(tx: Transaction) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (tx.type == "SPENDING") {
+            val currentTx = repository.getAllTransactionsDirect().firstOrNull {
+                it.id == tx.id && it.clientUuid == tx.clientUuid
+            } ?: run {
+                _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
+                return@launch
+            }
+            if (currentTx.type == "SPENDING") {
                 val cal = Calendar.getInstance().apply {
-                    timeInMillis = tx.timestamp
+                    timeInMillis = currentTx.timestamp
                 }
                 val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
                 val dateStr = sdf.format(cal.time)
                 saveDeletedSpendingDate(activeUser.value, dateStr)
             }
 
-            repository.deleteTransaction(tx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx, "DELETE")
+            repository.deleteTransaction(currentTx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, currentTx, "DELETE")
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
                 val allTxs = repository.getAllTransactionsDirect()
                 val histories = repository.getAllSalaryHistoriesDirect()
                 val hasSettlements = allTxs.any { !it.isDeleted && it.type == "SETTLEMENT" }
-                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, tx, null, histories, hasSettlements)
+                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, currentTx, null, histories, hasSettlements)
                 if (adjusted != currentSettings) {
                     val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
                     repository.insertOrUpdateSalarySettings(syncedAdj)
@@ -4299,7 +4343,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             repairSettlementBalancesIfNeeded(repository)
 
             // Delete voice file if exists
-            tx.voiceNotePath?.let { path ->
+            currentTx.voiceNotePath?.let { path ->
                 val file = File(path)
                 if (file.exists()) {
                     file.delete()
@@ -4314,12 +4358,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
-            val oldTx = oldTxList.find { it.id == tx.id }
+            val oldTx = oldTxList.firstOrNull { it.id == tx.id && it.clientUuid == tx.clientUuid }
+            if (oldTx == null || oldTx.type != tx.type) {
+                _userNotice.tryEmit("⚠️ تعذر تعديل العملية: السجل غير موجود أو تغير نوعه")
+                return@launch
+            }
+            val calculatedPieceAmount = if (tx.type == "PIECE_WORK" && tx.pieceQuantity > 0.0 && tx.pieceUnitPrice > 0.0) {
+                val raw = tx.pieceQuantity * tx.pieceUnitPrice
+                if (raw.isFinite()) MoneyUtils.roundMoney2(raw) else 0.0
+            } else {
+                tx.amount
+            }
             val updatedTx = tx.copy(
-                amount = if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount),
+                amount = if (tx.type == "ABSENCE") calculatedPieceAmount else MoneyUtils.roundMoney2(calculatedPieceAmount),
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
+            if (!SalaryCalculationEngine.isValidFinancialTransaction(updatedTx)) {
+                _userNotice.tryEmit("⚠️ لم يتم حفظ العملية: المبلغ أو تفاصيل الإنتاج غير صالحة")
+                return@launch
+            }
             repository.insertTransaction(updatedTx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, updatedTx)
 
@@ -5046,7 +5104,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (monthlySalary <= 0.0) {
+            if (!monthlySalary.isFinite() || monthlySalary <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
                 return@launch
             }
@@ -5139,7 +5197,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (dailyAmount <= 0.0) {
+            if (!dailyAmount.isFinite() || dailyAmount <= 0.0) {
                 _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
                 return@launch
             }
