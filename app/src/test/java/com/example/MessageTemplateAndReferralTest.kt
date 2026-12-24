@@ -248,6 +248,16 @@ class MessageTemplateAndReferralTest {
     }
 
     @Test
+    fun rewardSmsQueueStatusDoesNotTreatSkippedRequestsAsQueued() {
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("PENDING"))
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("FAILED"))
+        assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("SENT"))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued(""))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued("SKIPPED_INVALID_PHONE"))
+        assertFalse(InviteReferralHelper.isRewardSmsRequestQueued("SKIPPED_NO_PHONE"))
+    }
+
+    @Test
     fun pendingReferralCodeCanBeClearedAfterProfileBootstrapOrSignOut() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val prefs = context.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
