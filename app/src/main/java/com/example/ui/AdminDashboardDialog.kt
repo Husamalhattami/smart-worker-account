@@ -1736,7 +1736,7 @@ private fun AdminTrialConfigTab(
     ) {
         Text("نظام الفترة المجانية", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
         Text(
-            text = "المدة الافتراضية القياسية للمستخدمين الجدد هي 15 يوماً ويمكنك تعديلها هنا في أي وقت.",
+            text = "الإعدادات الحالية للتجربة: ${config.defaultTrialDays} يوم، ${config.defaultOperationsLimit} عملية، وفترة سماح ${config.defaultGraceDays} أيام. يمكنك تعديلها هنا في أي وقت.",
             style = MaterialTheme.typography.bodySmall,
             color = LocalAppColors.current.textMuted
         )
