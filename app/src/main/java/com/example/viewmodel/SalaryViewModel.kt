@@ -522,6 +522,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val ttsHelper: ArabicTtsHelper = ArabicTtsHelper(application)
     private val recorderHelper: VoiceRecorderHelper = VoiceRecorderHelper(application)
     private var isCheckingAutoSpendings = false
+    private val settlementMutex = Mutex()
 
     val settings: StateFlow<SalarySettings?> = currentRepoFlow
         .flatMapLatest { it.salarySettings }
@@ -3433,59 +3434,102 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return currentSettings
     }
 
-    // Explicitly Settle and Lock current active period: turns current net balance into new opening balance, resets active counters
+    // Explicitly settle a completed period. Current-day work is never included before its daily close.
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
-            if (!enforceWriteAccess()) return@launch
-            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
-            val txList = repository.getAllTransactionsDirect()
-            val salaryHistories = repository.getAllSalaryHistoriesDirect()
-            val leaves = repository.getAllLeavesDirect()
+            settlementMutex.withLock {
+                if (!enforceWriteAccess()) return@withLock
 
-            val plan = SalaryCalculationEngine.computeSettlementPlan(
-                settings = currentSettings,
-                txList = txList,
-                salaryHistories = salaryHistories,
-                leaves = leaves,
-                cutOffDateMs = cutOffDateMs
-            )
+                val cutoffDayMs = SalaryCalculationEngine.startOfDayMs(cutOffDateMs)
+                val todayStartMs = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
+                if (cutoffDayMs >= todayStartMs) {
+                    _userNotice.tryEmit("⚠️ لا يمكن إقفال الفترة على اليوم الحالي؛ مستحقات اليوم تبقى معلّقة حتى إغلاق تقريره.")
+                    return@withLock
+                }
 
-            // 1. Preserve pre-settlement baseline if not yet stored as OPENING_BALANCE
-            plan.openingBaselineTxToInsert?.let { baselineTx ->
-                repository.insertTransaction(baselineTx)
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+                val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                val workerKey = activeUser.value?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: currentSettings.employeeName.trim().ifBlank { "default" }
+                val settlementClientUuid = UUID.nameUUIDFromBytes(
+                    "settlement:$workerKey:$cutoffDayMs".toByteArray(Charsets.UTF_8)
+                ).toString()
+                val nextPeriodStartMs = Calendar.getInstance().apply {
+                    timeInMillis = cutoffDayMs
+                    add(Calendar.DAY_OF_YEAR, 1)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+
+                val existingSettlement = repository.getTransactionByClientUuid(settlementClientUuid)
+                if (existingSettlement != null && currentSettings.startWorkDate >= nextPeriodStartMs) {
+                    _userNotice.tryEmit("ℹ️ هذا اليوم مُقفل ومُرحّل مسبقاً. لم يتم إنشاء ترحيل مكرر.")
+                    return@withLock
+                }
+
+                val txList = repository.getAllTransactionsDirect()
+                val salaryHistories = repository.getAllSalaryHistoriesDirect()
+                val leaves = repository.getAllLeavesDirect()
+                val plan = SalaryCalculationEngine.computeSettlementPlan(
+                    settings = currentSettings,
+                    txList = txList,
+                    salaryHistories = salaryHistories,
+                    leaves = leaves,
+                    cutOffDateMs = cutoffDayMs
+                )
+
+                plan.openingBaselineTxToInsert?.let { baselineTx ->
+                    repository.insertTransaction(baselineTx)
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+                }
+
+                val settlementTx = existingSettlement ?: Transaction(
+                    type = "SETTLEMENT",
+                    amount = plan.settlementAmount,
+                    timestamp = plan.effectiveCutoffMs,
+                    voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد",
+                    clientUuid = settlementClientUuid
+                )
+                val insertedOrExisting = if (existingSettlement != null) {
+                    existingSettlement
+                } else {
+                    val inserted = repository.insertTransactionIfAbsent(settlementTx)
+                    if (inserted) {
+                        settlementTx
+                    } else {
+                        repository.getTransactionByClientUuid(settlementClientUuid)
+                            ?: throw IllegalStateException("تعذر التحقق من سجل إقفال الفترة")
+                    }
+                }
+
+                if (existingSettlement == null) {
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, insertedOrExisting)
+                }
+
+                // Recover safely if the process stopped after writing the closure marker.
+                val updated = currentSettings.copy(
+                    openingBalance = insertedOrExisting.amount,
+                    startWorkDate = nextPeriodStartMs,
+                    stopWorkDate = null,
+                    isWorkPaused = false,
+                    priorAbsenceCount = 0,
+                    priorSpendingsAmount = 0.0,
+                    priorDrawsAmount = 0.0,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                )
+                repository.insertOrUpdateSalarySettings(updated)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
+                repairSettlementBalancesIfNeeded(repository)
+
+                val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+                val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
+                val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
+                _userNotice.tryEmit("🔒 تم إقفال الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(insertedOrExisting.amount)} $currLabel) دون تكرار.")
+                speakOutText("تم إقفال الفترة وتدوير الرصيد بنجاح")
             }
-
-            // 2. Record chronological SETTLEMENT transaction into database with effective cutoff timestamp
-            val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
-            val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
-            val settlementTx = Transaction(
-                type = "SETTLEMENT",
-                amount = plan.settlementAmount,
-                timestamp = plan.effectiveCutoffMs,
-                voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد"
-            )
-            repository.insertTransaction(settlementTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
-
-            // 3. Update baseline settings for the new period starting on nextPeriodStartMs
-            val updated = currentSettings.copy(
-                openingBalance = plan.settlementAmount,
-                startWorkDate = plan.nextPeriodStartMs,
-                stopWorkDate = null,
-                isWorkPaused = false,
-                priorAbsenceCount = 0,
-                priorSpendingsAmount = 0.0,
-                priorDrawsAmount = 0.0,
-                updatedAt = System.currentTimeMillis(),
-                syncState = "PENDING"
-            )
-            repository.insertOrUpdateSalarySettings(updated)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
-            repairSettlementBalancesIfNeeded(repository)
-            val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
-            _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح")
-            speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
         }
     }
 
