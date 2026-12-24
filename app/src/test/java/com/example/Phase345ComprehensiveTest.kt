@@ -8,6 +8,7 @@ import com.example.backup.CompressedJsonBackupCodec
 import com.example.backup.GzipJsonBackupPayload
 import com.example.backup.GzipJsonWorkerPayload
 import com.example.data.AppDatabase
+import com.example.data.DailyReportApproval
 import com.example.data.CurrencyItem
 import com.example.data.LeaveRecord
 import com.example.data.PieceType
@@ -42,6 +43,32 @@ class Phase345ComprehensiveTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test
+    fun dailyReportApprovalDao_detectsApprovedDaysInsideAndAfterRangeStart() = kotlinx.coroutines.runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            db.dailyReportApprovalDao().insertApprovalIfAbsent(
+                DailyReportApproval(
+                    reportDate = 1_700_000_000_000L,
+                    approvedAt = 1_700_086_400_000L,
+                    reportSnapshotJson = """{"schemaVersion":1}""",
+                    grossEarned = 100.0,
+                    deductions = 10.0,
+                    netEarned = 90.0,
+                    currency = "ريال",
+                    workMode = "MONTHLY"
+                )
+            )
+            assertTrue(db.dailyReportApprovalDao().hasApprovalInRange(1_699_900_000_000L, 1_700_100_000_000L))
+            assertTrue(db.dailyReportApprovalDao().hasApprovalInRange(1_700_000_000_000L, null))
+            assertFalse(db.dailyReportApprovalDao().hasApprovalInRange(1_700_100_000_000L, null))
+        } finally {
+            db.close()
+        }
     }
 
     @Test
