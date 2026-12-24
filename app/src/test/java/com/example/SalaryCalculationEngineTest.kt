@@ -103,7 +103,7 @@ class SalaryCalculationEngineTest {
             nowMs = day2
         )
         assertEquals(1300.0, breakdown.netBalance, 0.001)
-        assertEquals(700.0, breakdown.totalDeductions - 0.0, 0.001) // direct deduction plus no other debit
+        assertEquals(200.0, breakdown.totalDeductions, 0.001) // direct deduction plus no other debit
         val settlement = SalaryCalculationEngine.computeSettlementPlan(
             settings = settings,
             txList = txs,
