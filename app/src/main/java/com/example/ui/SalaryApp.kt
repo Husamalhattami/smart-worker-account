@@ -2282,25 +2282,36 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onConfirmPrint = { cutoffDateMs, selectedWorkers ->
                 showPrintWorkersOptionsDialog = false
                 coroutineScope.launch {
-                    val balances = viewModel.getAllWorkersBalances(
-                        cutoffDateMs = cutoffDateMs,
-                        selectedWorkerNames = selectedWorkers
-                    )
-                    if (balances.isEmpty()) {
-                        Toast.makeText(
-                            context,
-                            AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        val act = context.findActivity()
-                        if (act != null) {
-                            AdMobManager.showInterstitialAd(act) {
+                    try {
+                        val balances = viewModel.getAllWorkersBalances(
+                            cutoffDateMs = cutoffDateMs,
+                            selectedWorkerNames = selectedWorkers
+                        )
+                        if (balances.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val act = context.findActivity()
+                            if (act != null) {
+                                AdMobManager.showInterstitialAd(act) {
+                                    PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
+                                }
+                            } else {
                                 PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                             }
-                        } else {
-                            PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                         }
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            context,
+                            AppErrorFormatter.withCode(
+                                "تعذر احتساب التقرير الكامل. لم تتم الطباعة حتى لا يظهر كشف ناقص.",
+                                "PDF-WORKER-CALC"
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
