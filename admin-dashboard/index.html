@@ -581,13 +581,13 @@
         accessIso = parsedDate.toISOString();
       }
       const opsRaw = document.getElementById("editOpsLimit").value.trim();
-      const parsedOps = opsRaw === "" ? null : (/^\\d+$/.test(opsRaw) ? Number(opsRaw) : NaN);
+      const parsedOps = opsRaw === "" ? null : (/^\d+$/.test(opsRaw) ? Number(opsRaw) : NaN);
       if (opsRaw !== "" && (!Number.isSafeInteger(parsedOps) || parsedOps < 0)) {
         alert("حد العمليات يجب أن يكون رقماً صحيحاً");
         return;
       }
       const graceRaw = document.getElementById("editGraceDays").value.trim();
-      const parsedGrace = graceRaw === "" ? 0 : (/^\\d+$/.test(graceRaw) ? Number(graceRaw) : NaN);
+      const parsedGrace = graceRaw === "" ? 0 : (/^\d+$/.test(graceRaw) ? Number(graceRaw) : NaN);
       if (!Number.isSafeInteger(parsedGrace) || parsedGrace < 0 || parsedGrace > 365) {
         alert("أيام السماح يجب أن تكون رقماً غير سالب");
         return;
@@ -720,9 +720,12 @@
 
     async function saveTrialConfig() {
       const cleanWa = document.getElementById("cfgWhatsapp").value.replace(/[^0-9]/g, "");
-      const daysRaw = document.getElementById("cfgDays").value.trim();\n      const days = /^\\d+$/.test(daysRaw) ? Number(daysRaw) : NaN;
-      const opsRaw = document.getElementById("cfgOps").value.trim();\n      const ops = /^\\d+$/.test(opsRaw) ? Number(opsRaw) : NaN;
-      const graceRaw = document.getElementById("cfgGrace").value.trim();\n      const grace = /^\\d+$/.test(graceRaw) ? Number(graceRaw) : NaN;
+      const daysRaw = document.getElementById("cfgDays").value.trim();
+      const days = /^\d+$/.test(daysRaw) ? Number(daysRaw) : NaN;
+      const opsRaw = document.getElementById("cfgOps").value.trim();
+      const ops = /^\d+$/.test(opsRaw) ? Number(opsRaw) : NaN;
+      const graceRaw = document.getElementById("cfgGrace").value.trim();
+      const grace = /^\d+$/.test(graceRaw) ? Number(graceRaw) : NaN;
       if (!Number.isSafeInteger(days) || days < 1 || days > 3650 || !Number.isSafeInteger(ops) || ops < 0 || !Number.isSafeInteger(grace) || grace < 0 || grace > 365) {
         alert("يرجى إدخال قيم رقمية غير سالبة لإعدادات التجربة");
         return;
