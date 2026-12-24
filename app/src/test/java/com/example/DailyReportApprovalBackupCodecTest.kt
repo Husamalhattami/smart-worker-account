@@ -87,10 +87,13 @@ class DailyReportApprovalBackupCodecTest {
             workMode = "MONTHLY"
         )
         val root = JSONObject(CompressedJsonBackupCodec.encodeToJson(payload(approval)))
-        root.getJSONArray("workers").getJSONObject(0).remove("dailyReportApprovals")
+        val legacyWorker = root.getJSONArray("workers").getJSONObject(0)
+        legacyWorker.remove("dailyReportApprovals")
+        legacyWorker.getJSONObject("settings").remove("dailyApprovalStartDate")
 
         val decoded = CompressedJsonBackupCodec.decodeFromJson(root.toString())
         assertTrue(decoded.workers.single().dailyReportApprovals.isEmpty())
+        assertNull(decoded.workers.single().settings.dailyApprovalStartDate)
     }
 
     @Test
