@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.sync.SyncDatabase
 import com.example.sync.SyncManager
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +24,8 @@ class SalaryRepository(
     private val salaryHistoryDao: SalaryHistoryDao,
     private val leaveDao: LeaveDao,
     private val pieceTypeDao: PieceTypeDao,
-    private val spendingHistoryDao: SpendingHistoryDao? = null
+    private val spendingHistoryDao: SpendingHistoryDao? = null,
+    private val database: AppDatabase? = null
 ) {
     private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
         object Key : CoroutineContext.Key<SystemWriteElement>
@@ -272,6 +274,38 @@ class SalaryRepository(
     suspend fun insertTransaction(transaction: Transaction) {
         checkWriteAllowed()
         transactionDao.insertTransaction(transaction)
+    }
+
+    /**
+     * Commits the opening baseline, settlement marker, and next-period settings as one
+     * local Room transaction. Sync events are enqueued by the caller only after this returns.
+     */
+    suspend fun saveFinancialSettlementAtomically(
+        openingBaseline: Transaction?,
+        settlement: Transaction,
+        nextPeriodSettings: SalarySettings
+    ) {
+        checkWriteAllowed()
+        val db = database ?: throw IllegalStateException("Database transaction support is required for settlement.")
+        db.withTransaction {
+            openingBaseline?.let { transactionDao.insertTransaction(it) }
+            transactionDao.insertTransaction(settlement)
+            salaryDao.insertOrUpdateSalarySettings(nextPeriodSettings)
+        }
+    }
+
+    /** Keeps repaired settlement markers and their matching opening balance in one commit. */
+    suspend fun saveSettlementRepairsAtomically(
+        settlements: List<Transaction>,
+        updatedSettings: SalarySettings?
+    ) {
+        if (settlements.isEmpty() && updatedSettings == null) return
+        checkWriteAllowed()
+        val db = database ?: throw IllegalStateException("Database transaction support is required for settlement repair.")
+        db.withTransaction {
+            settlements.forEach { transactionDao.insertTransaction(it) }
+            updatedSettings?.let { salaryDao.insertOrUpdateSalarySettings(it) }
+        }
     }
 
     suspend fun deleteTransaction(transaction: Transaction) {
