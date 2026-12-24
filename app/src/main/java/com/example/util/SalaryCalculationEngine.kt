@@ -137,10 +137,11 @@ object SalaryCalculationEngine {
         if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return tx.amount.isFinite()
         if (tx.type == "ABSENCE") return tx.amount.isFinite() && tx.amount >= 0.0 && tx.amount <= 12.0
         if (tx.type == "PIECE_WORK") {
+            val normalizedUnitPrice = MoneyUtils.roundMoney2(tx.pieceUnitPrice)
             val structured = tx.pieceQuantity > 0.0 && tx.pieceQuantity.isFinite() &&
-                tx.pieceUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
+                normalizedUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
             if (structured) {
-                val calculated = tx.pieceQuantity * tx.pieceUnitPrice
+                val calculated = tx.pieceQuantity * normalizedUnitPrice
                 return calculated.isFinite() && calculated > 0.0
             }
             // Legacy local rows may contain a stored amount without a unit-price snapshot.
@@ -153,10 +154,11 @@ object SalaryCalculationEngine {
     /** Use quantity × unit price as the authoritative value for structured piece-work rows. */
     fun resolvePieceWorkAmount(tx: Transaction): Double {
         if (tx.type != "PIECE_WORK") return 0.0
+        val normalizedUnitPrice = MoneyUtils.roundMoney2(tx.pieceUnitPrice)
         if (tx.pieceQuantity > 0.0 && tx.pieceQuantity.isFinite() &&
-            tx.pieceUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
+            normalizedUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
         ) {
-            val raw = tx.pieceQuantity * tx.pieceUnitPrice
+            val raw = tx.pieceQuantity * normalizedUnitPrice
             if (!raw.isFinite() || raw <= 0.0) return 0.0
             return raw
         }
