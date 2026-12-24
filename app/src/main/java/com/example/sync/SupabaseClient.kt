@@ -425,6 +425,10 @@ interface SupabaseTransport {
     fun isConfigured(): Boolean
     fun getSavedSession(context: Context): SupabaseSession?
     fun clearSession(context: Context)
+    suspend fun revokeCurrentSession(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
 
     suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession>
     suspend fun signUpWithCredentials(
@@ -946,6 +950,39 @@ object SupabaseClient : SupabaseTransport {
 
     override fun clearSession(context: Context) {
         context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    override suspend fun revokeCurrentSession(
+        context: Context,
+        session: SupabaseSession
+    ): TransportCallResult<Boolean> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        if (session.accessToken.isBlank()) {
+            return TransportCallResult.HttpError(401, "Missing access token", false)
+        }
+        return try {
+            val request = Request.Builder()
+                .url("${baseUrl()}/auth/v1/logout?scope=local")
+                .addHeader("apikey", publishableKey())
+                .addHeader("Authorization", "Bearer ${session.accessToken}")
+                .addHeader("Content-Type", "application/json")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    TransportCallResult.Success(true)
+                } else {
+                    TransportCallResult.HttpError(
+                        response.code,
+                        body.ifBlank { "Supabase sign-out failed" },
+                        response.code >= 500 || response.code == 429
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
     }
 
     fun normalizeDigitsAndStripBidi(input: String): String {
