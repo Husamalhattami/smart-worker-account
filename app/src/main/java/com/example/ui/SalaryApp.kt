@@ -6368,7 +6368,7 @@ fun EditTransactionDialog(
     var editAbsenceWithSpending by remember(transaction.id) {
         mutableStateOf(transaction.withSpending)
     }
-    val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
+    val isStructuredPieceTx = transaction.type == "PIECE_WORK" && transaction.pieceQuantity > 0.0 && transaction.pieceUnitPrice > 0.0
     var pieceQtyInput by remember(transaction.id) {
         mutableStateOf(SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity))
     }
