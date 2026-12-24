@@ -4921,6 +4921,10 @@ object SyncManager {
 
     private fun txPayload(user: String?, t: Transaction, isDeleted: Boolean = t.isDeleted): String {
         val key = user?.trim().orEmpty().ifBlank { "default" }
+        val hasStructuredPieceSnapshot = com.example.util.SalaryCalculationEngine.hasValidPieceWorkSnapshot(t)
+        val syncPieceQuantity = if (t.type == "PIECE_WORK" && !hasStructuredPieceSnapshot) 0.0 else t.pieceQuantity
+        val syncPieceUnitPrice = if (t.type == "PIECE_WORK" && !hasStructuredPieceSnapshot) 0.0
+            else MoneyUtils.roundMoney2(t.pieceUnitPrice)
         return JSONObject()
             .put("client_uuid", t.clientUuid)
             .put("local_worker_key", key)
@@ -4929,8 +4933,8 @@ object SyncManager {
             .put("timestamp", t.timestamp)
             .put("voice_text", t.voiceText ?: JSONObject.NULL)
             .put("piece_name", t.pieceName ?: JSONObject.NULL)
-            .put("piece_quantity", t.pieceQuantity)
-            .put("piece_unit_price", t.pieceUnitPrice)
+            .put("piece_quantity", syncPieceQuantity)
+            .put("piece_unit_price", syncPieceUnitPrice)
             .put("with_spending", t.withSpending)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
