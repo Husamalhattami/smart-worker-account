@@ -116,6 +116,27 @@ class Phase345ComprehensiveTest {
     }
 
     @Test
+    fun cloudWorkerRename_movesEmployeeNumberMappingWithoutReusingTheNumber() {
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val oldNumber = EmployeeRegistryManager.allocateOrGetLockedNumber(
+            prefs = prefs,
+            workerName = "الاسم القديم"
+        ).getOrThrow()
+        assertEquals(101, oldNumber)
+
+        EmployeeRegistryManager.mergeExternalRegistryState(
+            prefs = prefs,
+            externalUsedNumbers = listOf(oldNumber),
+            externalNextCounter = oldNumber + 1,
+            externalWorkerNumbers = mapOf("الاسم الجديد" to oldNumber)
+        )
+
+        val map = EmployeeRegistryManager.readWorkerNumberMap(prefs)
+        assertEquals(mapOf("الاسم الجديد" to oldNumber), map)
+        assertTrue(EmployeeRegistryManager.readUsedNumbers(prefs).contains(oldNumber))
+    }
+
+    @Test
     fun employeeAutoNumbering_startsAt101_preventsDuplicates_neverReusesDeletedOrArchived_andLocksAfterSave() {
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
 
