@@ -52,6 +52,35 @@ class OfflineSyncAndDatabaseHardeningTest {
     }
 
     @Test
+    fun retryableQueueCountExcludesDeferredAccessAndSyncedItems() = runTest {
+        val dao = SyncDatabase.getInstance(context).syncDao()
+        suspend fun enqueue(eventId: String, status: String) {
+            dao.enqueue(
+                SyncQueueItemEntity(
+                    eventId = eventId,
+                    entityType = "TRANSACTION",
+                    operation = "UPSERT",
+                    localEntityKey = "worker-1",
+                    payloadJson = "{}",
+                    status = status
+                )
+            )
+        }
+
+        enqueue("queue-pending", SyncQueueStatus.PENDING)
+        enqueue("queue-retry", SyncQueueStatus.FAILED_RETRYABLE)
+        enqueue("queue-deferred", SyncQueueStatus.DEFERRED_ACCESS)
+        enqueue("queue-synced", SyncQueueStatus.SYNCED)
+
+        assertEquals(2, dao.getRetryablePendingCountDirect())
+        assertEquals(3, dao.getPendingCountDirect())
+
+        dao.markDeferredAccess(listOf("queue-pending"), "access locked")
+        assertEquals(1, dao.getRetryablePendingCountDirect())
+        assertEquals(3, dao.getPendingCountDirect())
+    }
+
+    @Test
     fun deferredAccessQueueItemsDoNotLoseDataAndRequeueOnSubscriptionUnlock() = runTest {
         val nowMs = 1_760_000_000_000L
         var accountActiveOnServer = false
