@@ -626,6 +626,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     val phoneLinkState: StateFlow<PhoneLinkUiState> = _phoneLinkState.asStateFlow()
     private var phoneLinkCooldownJob: Job? = null
 
+    private val _requiresPhoneLink = MutableStateFlow(false)
+    val requiresPhoneLink: StateFlow<Boolean> = _requiresPhoneLink.asStateFlow()
+    private var phoneLinkRequirementJob: Job? = null
+
     private val _passwordResetState = MutableStateFlow(PasswordResetUiState())
     val passwordResetState: StateFlow<PasswordResetUiState> = _passwordResetState.asStateFlow()
     private var passwordResetCooldownJob: Job? = null
@@ -883,7 +887,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _phoneOtpState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-OTP-LEN"
@@ -1038,6 +1042,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _phoneLinkState.value = PhoneLinkUiState(step = PhoneLinkStep.IDLE)
     }
 
+    fun refreshPhoneLinkRequirement() {
+        val account = localAccountState.value
+        if (account?.isAuthenticatedUser != true || account.supabaseUserId.isNullOrBlank()) {
+            phoneLinkRequirementJob?.cancel()
+            _requiresPhoneLink.value = false
+            return
+        }
+        if (phoneLinkRequirementJob?.isActive == true) return
+        phoneLinkRequirementJob = viewModelScope.launch(Dispatchers.IO) {
+            val verified = SyncManager.currentAuthPhoneLinkVerified(getApplication())
+            if (verified != null) {
+                _requiresPhoneLink.value = !verified
+            }
+        }
+    }
+
     private fun startPhoneLinkCooldown(seconds: Int = 60) {
         phoneLinkCooldownJob?.cancel()
         phoneLinkCooldownJob = viewModelScope.launch {
@@ -1096,7 +1116,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _phoneLinkState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-LINK-OTP-LEN"
@@ -1113,12 +1133,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 when (val res = SyncManager.verifyAndCompletePhoneLinkOtp(getApplication(), phoneE164, cleanOtp)) {
                     is AuthActionResult.Success -> {
-                        val baseMsg = "✅ تم توثيق وربط رقم الهاتف بحسابك بنجاح"
-                        val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
-                        withContext(Dispatchers.Main) {
-                            resetPhoneLinkFlow()
-                            _userNotice.tryEmit(msg)
-                            onSuccess()
+                        val verified = SyncManager.currentAuthPhoneLinkVerified(getApplication())
+                        if (verified == true) {
+                            _requiresPhoneLink.value = false
+                            val baseMsg = "✅ تم توثيق وربط رقم الهاتف بحسابك بنجاح"
+                            val msg = res.cloudSyncWarning?.takeIf { it.isNotBlank() }?.let { "$baseMsg\n⚠️ $it" } ?: baseMsg
+                            withContext(Dispatchers.Main) {
+                                resetPhoneLinkFlow()
+                                _userNotice.tryEmit(msg)
+                                onSuccess()
+                            }
+                        } else {
+                            _requiresPhoneLink.value = true
+                            val message = if (verified == false) {
+                                "تم توثيق الرقم في Auth، لكن لم يؤكد الخادم ربطه بملف الحساب. أعد المحاولة أو تواصل مع الدعم."
+                            } else {
+                                "تم إرسال التحقق، لكن تعذر التأكد من اكتمال ربط الهاتف بسبب الاتصال بالخادم."
+                            }
+                            withContext(Dispatchers.Main) {
+                                resetPhoneLinkFlow()
+                                _cloudAuthError.value = AppErrorFormatter.withCode(message, "AUTH-LINK-VERIFY-STATUS")
+                                _userNotice.tryEmit("⚠️ $message")
+                            }
                         }
                     }
                     is AuthActionResult.Error -> {
@@ -1254,7 +1290,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (_cloudAuthBusy.value) return
         val current = _passwordResetState.value
         val cleanOtp = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(otpCode)
-        if (cleanOtp.length < 4) {
+        if (cleanOtp.length != 6) {
             _cloudAuthError.value = AppErrorFormatter.withCode(
                 "يرجى إدخال رمز التحقق المكون من 6 أرقام",
                 "AUTH-RESET-OTP-LEN"
@@ -1445,6 +1481,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         onSuccess: () -> Unit = {}
     ) {
         if (_cloudAuthBusy.value) return
+        val normalizedEmail = SupabaseClient.normalizeDigitsAndStripBidi(emailOrPhone).trim()
+        if (!SupabaseClient.isValidEmailAddress(normalizedEmail)) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "التسجيل عبر البريد يقبل البريد الإلكتروني فقط. استخدم مسار الهاتف لإكمال التسجيل برمز OTP.",
+                "AUTH-REGISTER-EMAIL-ONLY"
+            )
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _activeAuthMethod.value = "EMAIL"
             _cloudAuthBusy.value = true
