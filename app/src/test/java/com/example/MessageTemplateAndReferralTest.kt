@@ -226,7 +226,7 @@ class MessageTemplateAndReferralTest {
     @Test
     fun rewardSmsRetryRequiresAuthorizedSourceValidYemeniPhoneAndRemainingAttempts() {
         assertTrue(InviteReferralHelper.isValidYemeniSmsPhone("+967770315173"))
-        assertTrue(InviteReferralHelper.isValidYemeniSmsPhone("٧٧٠٣١٥١٧٣"))
+        assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("٧٧٠٣١٥١٧٣")) // DB RPC requires canonical ASCII digits
         assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("husam@example.com"))
         assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("77031517"))
         assertFalse(InviteReferralHelper.isValidYemeniSmsPhone("00967770315173"))
