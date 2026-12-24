@@ -119,6 +119,18 @@ class Phase345ReviewFixesTest {
         assertEquals("الاسم الأحدث", SyncManager.resolveCloudWorkerKey(context, "الاسم الأحدث"))
     }
 
+    @Test
+    fun recreatedWorkerWithSameDisplayName_getsANewCloudIdentity() {
+        assertTrue(SyncManager.ensureWorkerCloudIdentity(context, "عامل قابل لإعادة الإنشاء"))
+        val firstCloudKey = SyncManager.resolveCloudWorkerKey(context, "عامل قابل لإعادة الإنشاء")
+        assertNotEquals("عامل قابل لإعادة الإنشاء", firstCloudKey)
+
+        assertTrue(SyncManager.clearWorkerRenameAlias(context, "عامل قابل لإعادة الإنشاء"))
+        assertTrue(SyncManager.ensureWorkerCloudIdentity(context, "عامل قابل لإعادة الإنشاء"))
+        val secondCloudKey = SyncManager.resolveCloudWorkerKey(context, "عامل قابل لإعادة الإنشاء")
+        assertNotEquals(firstCloudKey, secondCloudKey)
+    }
+
     // -------------------------------------------------------------------------
     // Finding #1: Onboarding choice MUST NOT confirm or dismiss onboarding
     // -------------------------------------------------------------------------
