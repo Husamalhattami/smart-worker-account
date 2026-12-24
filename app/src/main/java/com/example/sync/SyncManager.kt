@@ -4691,6 +4691,7 @@ object SyncManager {
                     operationsUsed = d.operationsUsed,
                     operationsLimit = d.operationsLimit,
                     maxWorkers = d.maxWorkers,
+                    trialMode = d.trialMode,
                     rejectedReason = d.reason.takeIf { it.isNotBlank() }
                 )
                 Result.success(updated)
