@@ -928,14 +928,14 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "🏖️ العامل في فترة إجازة حالياً",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "🏖️ العامل في فترة إجازة حالياً", "🏖️ Worker is currently on leave", "🏖️ Le travailleur est actuellement en congé", "🏖️ کارکن اس وقت چھٹی پر ہے"),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = LocalAppColors.current.text
                                 )
-                                val endTxt = if (activeLeave.endDate != null) "حتى ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}" else "مفتوحة حتى الآن"
+                                val endTxt = if (activeLeave.endDate != null) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "حتى ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "until ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "jusqu’au ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}", "${LeaveUtils.formatLeaveDate(activeLeave.endDate)} تک") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "مفتوحة حتى الآن", "open-ended", "sans date de fin", "ابھی تک کھلی ہے")
                                 Text(
-                                    text = "بدأت من: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}",
+                                    text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "بدأت من: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "Started: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "Début : ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}", "شروع: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = LocalAppColors.current.textSub,
                                     fontWeight = FontWeight.SemiBold
@@ -943,7 +943,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                         }
                         Text(
-                            text = "💡 الأجر اليومي والصرفيات التلقائية متوقفة خلال الإجازة. يمكنك تسجيل السحبيات أو الحوالات أو صرفة يوم السفر بصورة طبيعية.",
+                            text = localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "💡 الأجر اليومي والصرفيات التلقائية متوقفة خلال الإجازة. يمكنك تسجيل السحبيات أو الحوالات أو صرفة يوم السفر بصورة طبيعية.", "💡 Daily earnings and automatic expenses are paused during leave. Advances, transfers, or travel-day expenses can still be recorded.", "💡 Les gains quotidiens et les dépenses automatiques sont suspendus pendant le congé. Les avances, transferts ou frais du jour de voyage restent enregistrables.", "💡 چھٹی کے دوران روزانہ کی آمدنی اور خودکار اخراجات رکے رہتے ہیں۔ پیشگی رقم، منتقلی یا سفر کے دن کے اخراجات درج کیے جا سکتے ہیں۔"),
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalAppColors.current.textMuted
                         )
@@ -969,7 +969,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                         .testTag("active_leave_end_button_${activeLeave.id}")
                                 ) {
                                     Text(
-                                        text = if (canWriteOperations) "إنهاء الإجازة والعودة ◀️" else "مغلق — اشترك للتعديل 🔒",
+                                        text = if (canWriteOperations) localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "إنهاء الإجازة والعودة ◀️", "End leave and return ◀️", "Terminer le congé et reprendre ◀️", "چھٹی ختم کرکے واپس آئیں ◀️") else localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "مغلق — اشترك للتعديل 🔒", "Locked — subscribe to edit 🔒", "Verrouillé — abonnez-vous pour modifier 🔒", "مقفل — ترمیم کے لیے سبسکرائب کریں 🔒"),
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.bodySmall
@@ -984,7 +984,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                             ) {
-                                Text("إدارة الإجازات ⚙️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(localizedDashboardLabel(settingsState?.appLanguage ?: "ar", "إدارة الإجازات ⚙️", "Manage leave ⚙️", "Gérer les congés ⚙️", "چھٹیوں کا انتظام ⚙️"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
