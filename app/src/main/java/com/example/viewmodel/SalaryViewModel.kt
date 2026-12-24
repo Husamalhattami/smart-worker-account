@@ -3371,9 +3371,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val archived = _archivedWorkers.value.map {
                     if (it.equals(oldTrim, ignoreCase = true)) newTrim else it
                 }.toSet()
+                val oldDeletedSpendingDates = sharedPrefs
+                    .getStringSet("deleted_spending_dates_$oldTrim", emptySet())
+                    .orEmpty()
+                    .toSet()
                 val editor = sharedPrefs.edit()
                     .putStringSet("registered_users", usersSet)
                     .putStringSet("archived_workers", archived)
+                    .putStringSet("deleted_spending_dates_$newTrim", oldDeletedSpendingDates)
+                    .remove("deleted_spending_dates_$oldTrim")
                 if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
                     editor.putString("active_user", newTrim)
                 }
