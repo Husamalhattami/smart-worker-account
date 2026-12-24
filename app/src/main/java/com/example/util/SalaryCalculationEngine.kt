@@ -9,6 +9,7 @@ import com.example.sync.MoneyUtils
 import com.example.viewmodel.PieceProductionSummary
 import com.example.viewmodel.SalaryMetrics
 import java.util.Calendar
+import java.util.UUID
 
 data class WorkerBalanceBreakdownResult(
     val netBalance: Double,
@@ -43,6 +44,18 @@ object SalaryCalculationEngine {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+
+    fun canClosePeriodThrough(cutoffDateMs: Long, nowMs: Long): Boolean {
+        return startOfDayMs(cutoffDateMs) < startOfDayMs(nowMs)
+    }
+
+    fun settlementClosureClientUuid(workerKey: String, cutoffDateMs: Long): String {
+        val normalizedWorkerKey = workerKey.trim().ifBlank { "default" }
+        val normalizedDay = startOfDayMs(cutoffDateMs)
+        return UUID.nameUUIDFromBytes(
+            "settlement:$normalizedWorkerKey:$normalizedDay".toByteArray(Charsets.UTF_8)
+        ).toString()
     }
 
     fun endOfDayMs(timestampMs: Long): Long {
