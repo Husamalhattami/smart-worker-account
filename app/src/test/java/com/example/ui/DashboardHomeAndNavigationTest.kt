@@ -1,8 +1,8 @@
 package com.example.ui
 
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -69,7 +69,7 @@ class DashboardHomeAndNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("open_admin_dashboard_button").assertDoesNotExist()
+        assertEquals(0, composeRule.onAllNodesWithTag("open_admin_dashboard_button").fetchSemanticsNodes().size)
 
         composeRule.setContent {
             MyApplicationTheme {
