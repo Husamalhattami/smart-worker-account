@@ -1,5 +1,6 @@
 package com.example.util
 
+import com.example.data.DailyReportApproval
 import com.example.data.LeaveRecord
 import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
@@ -263,12 +264,75 @@ object SalaryCalculationEngine {
         return activeHist?.dailyRate ?: if (settings.monthlySalary.isFinite() && settings.monthlySalary > 0) settings.monthlySalary / 30.0 else 0.0
     }
 
+    /**
+     * Once the first daily report is approved, only approved completed days accrue.
+     * Earnings before that activation boundary retain the legacy calculation so existing balances
+     * are not silently erased. Today's work remains pending and is never included here.
+     */
+    private fun applyDailyApprovalGate(
+        legacyAutoAccrued: Double,
+        isPieceMode: Boolean,
+        startDateMs: Long,
+        accrualEndExclusiveMs: Long,
+        dailyReportApprovals: List<DailyReportApproval>,
+        settings: SalarySettings,
+        salaryHistories: List<SalaryHistory>,
+        leaves: List<LeaveRecord>,
+        pieceWorkTransactions: List<Transaction>,
+        absenceTransactions: List<Transaction>,
+        priorGrossEarned: Double,
+        priorAbsenceDeduction: Double
+    ): Double {
+        val firstApprovalDate = dailyReportApprovals.asSequence()
+            .map { startOfDayMs(it.reportDate) }
+            .filter { it >= startOfDayMs(startDateMs) && it < accrualEndExclusiveMs }
+            .minOrNull() ?: return legacyAutoAccrued
+        val boundary = maxOf(startOfDayMs(startDateMs), firstApprovalDate)
+
+        val legacyBeforeBoundary = if (isPieceMode) {
+            pieceWorkTransactions.asSequence()
+                .filter { startOfDayMs(it.timestamp) < boundary }
+                .sumOf(::resolvePieceWorkAmount)
+        } else {
+            var grossAfterBoundary = 0.0
+            val dayCal = Calendar.getInstance().apply { timeInMillis = boundary }
+            while (dayCal.timeInMillis < accrualEndExclusiveMs) {
+                val dayMs = dayCal.timeInMillis
+                if (!LeaveUtils.isDayInLeave(dayMs, leaves)) {
+                    grossAfterBoundary += resolveDailyRateForDay(dayMs, settings, salaryHistories)
+                }
+                dayCal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            val absenceAfterBoundary = absenceTransactions.asSequence()
+                .filter {
+                    val day = startOfDayMs(it.timestamp)
+                    day >= boundary && day < accrualEndExclusiveMs
+                }
+                .sumOf { tx ->
+                    val day = startOfDayMs(tx.timestamp)
+                    AbsenceHours.normalize(tx.amount) *
+                        (resolveDailyRateForDay(day, settings, salaryHistories) / 12.0)
+                }
+            maxOf(0.0, priorGrossEarned - priorAbsenceDeduction - grossAfterBoundary + absenceAfterBoundary)
+        }
+
+        val approvedAfterBoundary = dailyReportApprovals.asSequence()
+            .filter {
+                val day = startOfDayMs(it.reportDate)
+                day >= boundary && day < accrualEndExclusiveMs
+            }
+            .sumOf { approval -> safeNonNegativeAmount(approval.netEarned) }
+
+        return MoneyUtils.roundMoney2(legacyBeforeBoundary + approvedAfterBoundary)
+    }
+
     fun calculateSalaryMetrics(
         settings: SalarySettings,
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        dailyReportApprovals: List<DailyReportApproval> = emptyList()
     ): SalaryMetrics {
         val calStartRaw = Calendar.getInstance().apply { timeInMillis = settings.startWorkDate }
         val isIntradayStart = calStartRaw.get(Calendar.HOUR_OF_DAY) != 0 ||
@@ -375,11 +439,28 @@ object SalaryCalculationEngine {
         // - Prior days (< todayMidnightMs) are accumulated and included in netBalance.
         // - Today's earnings (== todayMidnightMs) remain pending and are NOT added to accumulatedEarned
         //   or netBalance until the date automatically transitions to the next day.
-        val accumulatedEarned = if (isPieceMode) {
+        val automaticPriorAccrued = if (isPieceMode) {
             priorPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
             maxOf(0.0, priorGrossEarned - priorAbsenceDeduction)
         }
+        val validAbsenceTxsForApprovalGate = activeTxList.filter { tx ->
+            tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+        }
+        val accumulatedEarned = applyDailyApprovalGate(
+            legacyAutoAccrued = automaticPriorAccrued,
+            isPieceMode = isPieceMode,
+            startDateMs = startMidnightMs,
+            accrualEndExclusiveMs = todayMidnightMs,
+            dailyReportApprovals = dailyReportApprovals,
+            settings = settings,
+            salaryHistories = activeHistories,
+            leaves = activeLeaves,
+            pieceWorkTransactions = priorPieceWorkTxs,
+            absenceTransactions = validAbsenceTxsForApprovalGate,
+            priorGrossEarned = priorGrossEarned,
+            priorAbsenceDeduction = priorAbsenceDeduction
+        )
         val todayPendingEarned = if (isPieceMode) {
             todayPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
