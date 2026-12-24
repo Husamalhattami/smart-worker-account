@@ -498,18 +498,6 @@ interface SupabaseTransport {
         session: SupabaseSession
     ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
 
-    suspend fun createPhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        phoneE164: String
-    ): TransportCallResult<String> = TransportCallResult.NotConfigured
-
-    suspend fun completePhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        challengeSecret: String
-    ): TransportCallResult<ServerAccountStatus> = TransportCallResult.NotConfigured
-
     suspend fun sendPasswordResetEmail(
         context: Context,
         email: String
@@ -1664,44 +1652,6 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<ServerAccountStatus> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         return when (val res = callRpc(session, "link_current_auth_phone_identity", JSONObject())) {
-            is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
-            is TransportCallResult.HttpError -> res
-            is TransportCallResult.NetworkError -> res
-            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
-        }
-    }
-
-    override suspend fun createPhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        phoneE164: String
-    ): TransportCallResult<String> {
-        if (!isConfigured()) return TransportCallResult.NotConfigured
-        val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        val params = JSONObject().put("p_phone", cleanPhone)
-        return when (val res = callRpc(session, "create_phone_link_challenge", params)) {
-            is TransportCallResult.Success -> {
-                val secret = res.data.optString("challenge_secret", "").trim()
-                if (secret.isBlank()) {
-                    TransportCallResult.HttpError(500, "Missing challenge_secret from create_phone_link_challenge", false)
-                } else {
-                    TransportCallResult.Success(secret)
-                }
-            }
-            is TransportCallResult.HttpError -> res
-            is TransportCallResult.NetworkError -> res
-            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
-        }
-    }
-
-    override suspend fun completePhoneLinkChallenge(
-        context: Context,
-        session: SupabaseSession,
-        challengeSecret: String
-    ): TransportCallResult<ServerAccountStatus> {
-        if (!isConfigured()) return TransportCallResult.NotConfigured
-        val params = JSONObject().put("p_challenge_secret", challengeSecret.trim())
-        return when (val res = callRpc(session, "complete_phone_link_challenge", params)) {
             is TransportCallResult.Success -> TransportCallResult.Success(parseAccountStatus(res.data))
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
@@ -2928,32 +2878,6 @@ object SupabaseClient : SupabaseTransport {
             is TransportCallResult.NetworkError -> existing
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
         }
-    }
-
-    internal fun resolveEnsureProfileFallbackError(
-        rpcRes: TransportCallResult<JSONObject>,
-        restStatusCode: Int,
-        restBody: String
-    ): TransportCallResult.HttpError {
-        val cleanRestBody = restBody.trim()
-        val restRetryable = restStatusCode >= 500 || restStatusCode == 429
-        // Never mask the actual POST /rest/v1/profiles failure (e.g. 403/42501 or 400/PGRST204)
-        // behind an earlier ensure_current_profile RPC error (e.g. 404/PGRST202).
-        if (cleanRestBody.isNotBlank()) {
-            return TransportCallResult.HttpError(
-                restStatusCode,
-                cleanRestBody,
-                restRetryable
-            )
-        }
-        val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
-            val detail = AppErrorFormatter.extractServerCode(rpcRes.message)
-            if (detail.isNullOrBlank()) "RPC ${rpcRes.code}" else "RPC ${rpcRes.code}/$detail"
-        } else {
-            null
-        }
-        val msg = listOfNotNull("POST /profiles failed (HTTP $restStatusCode)", rpcNote).joinToString(" | ")
-        return TransportCallResult.HttpError(restStatusCode, msg, restRetryable)
     }
 
     override suspend fun checkProfileIsAdmin(
