@@ -685,7 +685,8 @@ object SalaryCalculationEngine {
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord>,
-        cutOffDateMs: Long
+        cutOffDateMs: Long,
+        dailyReportApprovals: List<DailyReportApproval> = emptyList()
     ): SettlementComputation {
         val activeTxsAll = txList.filter(::isValidFinancialTransaction)
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -750,7 +751,28 @@ object SalaryCalculationEngine {
         val totalBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
         val totalOtherDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
-        val netEarnedAfterAbsence = maxOf(0.0, totalEarnedSalary - absenceDeduction)
+        val cutoffNextDayMs = Calendar.getInstance().apply {
+            timeInMillis = cutoffMidnightMs
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+        val isPieceMode = settings.workMode == "PIECE"
+        val approvedAwareEarned = applyDailyApprovalGate(
+            legacyAutoAccrued = maxOf(0.0, totalEarnedSalary - absenceDeduction),
+            isPieceMode = isPieceMode,
+            startDateMs = startMidnightMs,
+            accrualEndExclusiveMs = cutoffNextDayMs,
+            dailyReportApprovals = dailyReportApprovals,
+            settings = settings,
+            salaryHistories = activeHistories,
+            leaves = activeLeaves,
+            pieceWorkTransactions = activeTxList.filter { it.type == "PIECE_WORK" },
+            absenceTransactions = activeTxList.filter { tx ->
+                tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+            },
+            priorGrossEarned = totalEarnedSalary,
+            priorAbsenceDeduction = absenceDeduction
+        )
+        val netEarnedAfterAbsence = approvedAwareEarned
         val netSettlementBalance = if (settings.isSpendingDeductedFromSalary) {
             safeSignedAmount(settings.openingBalance) + netEarnedAfterAbsence + totalDeposits + totalBonuses - totalSpendings - totalDraws - totalOtherDeductions
         } else {
@@ -781,7 +803,8 @@ object SalaryCalculationEngine {
         settings: SalarySettings,
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
-        leaves: List<LeaveRecord> = emptyList()
+        leaves: List<LeaveRecord> = emptyList(),
+        dailyReportApprovals: List<DailyReportApproval> = emptyList()
     ): SettlementRepairResult {
         val activeAll = txList.filter(::isValidFinancialTransaction)
         val settlementTxs = activeAll.filter { it.type == "SETTLEMENT" }.sortedBy { it.timestamp }
@@ -866,7 +889,28 @@ object SalaryCalculationEngine {
             val periodBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
             val periodOtherDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
-            val netEarned = maxOf(0.0, periodEarned - periodAbsenceDeduction)
+            val periodEndExclusiveMs = Calendar.getInstance().apply {
+                timeInMillis = cutoffMidnightMs
+                add(Calendar.DAY_OF_YEAR, 1)
+            }.timeInMillis
+            val isPieceMode = settings.workMode == "PIECE"
+            val approvedAwarePeriodEarned = applyDailyApprovalGate(
+                legacyAutoAccrued = maxOf(0.0, periodEarned - periodAbsenceDeduction),
+                isPieceMode = isPieceMode,
+                startDateMs = startMidnightMs,
+                accrualEndExclusiveMs = periodEndExclusiveMs,
+                dailyReportApprovals = dailyReportApprovals,
+                settings = settings,
+                salaryHistories = activeHistories,
+                leaves = activeLeaves,
+                pieceWorkTransactions = activeTxList.filter { it.type == "PIECE_WORK" },
+                absenceTransactions = activeTxList.filter { tx ->
+                    tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+                },
+                priorGrossEarned = periodEarned,
+                priorAbsenceDeduction = periodAbsenceDeduction
+            )
+            val netEarned = approvedAwarePeriodEarned
             val calculatedNetBalance = MoneyUtils.roundMoney2(
                 if (settings.isSpendingDeductedFromSalary) {
                     prevOpening + netEarned + periodDeposits + periodBonuses - periodSpendings - periodDraws - periodOtherDeductions
