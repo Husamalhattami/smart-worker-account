@@ -4004,11 +4004,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⚠️ تعذر حساب أجر الإنتاج. تحقق من الكمية والسعر")
                 return@launch
             }
-            val qtyDisplay = if (quantity % 1.0 == 0.0 && quantity <= Long.MAX_VALUE.toDouble()) {
-                quantity.toLong().toString()
-            } else {
-                String.format(Locale.US, "%.2f", quantity).trimEnd('0').trimEnd('.')
-            }
+            val qtyDisplay = SalaryCalculationEngine.formatPieceValue(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
