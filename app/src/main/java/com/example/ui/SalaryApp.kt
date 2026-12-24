@@ -1559,9 +1559,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(approval.reportDate)), fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
-                                        Text("الإجمالي: ${MoneyUtils.formatMoney(approval.grossEarned)} ${approval.currency}", color = LocalAppColors.current.textSub, style = MaterialTheme.typography.bodySmall)
-                                        Text("الخصومات: ${MoneyUtils.formatMoney(approval.deductions)} ${approval.currency}", color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
-                                        Text("الصافي المعتمد: ${MoneyUtils.formatMoney(approval.netEarned)} ${approval.currency}", color = EmeraldGreen, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                                        Text("الإجمالي: ${MoneyUtils.formatMoney2(approval.grossEarned)} ${approval.currency}", color = LocalAppColors.current.textSub, style = MaterialTheme.typography.bodySmall)
+                                        Text("الخصومات: ${MoneyUtils.formatMoney2(approval.deductions)} ${approval.currency}", color = CrimsonRed, style = MaterialTheme.typography.bodySmall)
+                                        Text("الصافي المعتمد: ${MoneyUtils.formatMoney2(approval.netEarned)} ${approval.currency}", color = EmeraldGreen, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
