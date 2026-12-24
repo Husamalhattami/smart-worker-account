@@ -3235,11 +3235,11 @@ fun TransactionItem(
     val dateStr = sdf.format(Date(transaction.timestamp))
 
     val color = when (transaction.type) {
-        "SPENDING" -> CrimsonRed
+        "SPENDING", "DEDUCTION" -> CrimsonRed
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
-        "PIECE_WORK" -> EmeraldGreen
+        "PIECE_WORK", "BONUS" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
@@ -3250,23 +3250,23 @@ fun TransactionItem(
         "DRAW" -> Icons.Default.AccountBalanceWallet
         "ABSENCE" -> Icons.Default.EventBusy
         "DEPOSIT" -> Icons.Default.Paid
+        "BONUS" -> Icons.Default.CardGiftcard
+        "DEDUCTION" -> Icons.Default.RemoveCircle
         "PIECE_WORK" -> Icons.Default.ContentCut
         "OPENING_BALANCE" -> Icons.Default.AccountBalance
         "SETTLEMENT" -> Icons.Default.Lock
         else -> Icons.Default.CheckCircle
     }
 
-    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
-        transaction.pieceQuantity.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-    }
+    val pieceQtyDisplay = SalaryCalculationEngine.formatDecimalInput(transaction.pieceQuantity)
 
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
         "DRAW" -> "سحبية"
         "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
         "DEPOSIT" -> "إيداع للحساب"
+        "BONUS" -> "مكافأة"
+        "DEDUCTION" -> "خصم مالي"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
         } else {
@@ -3283,13 +3283,11 @@ fun TransactionItem(
             val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
             if (transaction.withSpending) base else "$base • لا يُخصم"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING", "DRAW", "DEDUCTION" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DEPOSIT", "PIECE_WORK", "BONUS" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "-${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "تدوير عليه: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        else -> "${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
     }
 
     Card(
@@ -3506,6 +3504,10 @@ fun AddTransactionDialog(
             amountInput = formatSpendingAmount(effectiveSpendingForDate)
         } else if (selectedType == "DEPOSIT") {
             noteInput = "إيداع للحساب"
+        } else if (selectedType == "BONUS") {
+            noteInput = "مكافأة"
+        } else if (selectedType == "DEDUCTION") {
+            noteInput = "خصم مالي"
         } else {
             noteInput = ""
         }
@@ -3604,13 +3606,17 @@ fun AddTransactionDialog(
                     val types = if (isPieceMode) {
                         listOf(
                             Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange),
-                            Triple("PIECE_WORK", "إنتاج قطع", EmeraldGreen)
+                            Triple("PIECE_WORK", "إنتاج", EmeraldGreen)
                         )
                     } else {
                         listOf(
-                            Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
+                            Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("ABSENCE", "غياب", Color.Gray),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange)
@@ -3638,7 +3644,7 @@ fun AddTransactionDialog(
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isSelected) Color.White else color,
                                 textAlign = TextAlign.Center,
@@ -3831,6 +3837,8 @@ fun AddTransactionDialog(
                         text = when (selectedType) {
                             "DRAW" -> "مبلغ السحبية / السلفة (${settings.currency}):"
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب (${settings.currency}):"
+                            "BONUS" -> "مبلغ المكافأة (${settings.currency}):"
+                            "DEDUCTION" -> "مبلغ الخصم المالي (${settings.currency}):"
                             else -> "مبلغ الصرفة (${settings.currency}):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3863,6 +3871,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 else -> Color.Gray
                             },
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -3948,6 +3958,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> "مثال: صرفة غداء، باص..."
                                     "DEPOSIT" -> "مثال: تسليم دفعة للعم، فوق الحساب..."
+                                    "BONUS" -> "مثال: مكافأة إنجاز، حافز..."
+                                    "DEDUCTION" -> "مثال: خصم مالي متفق عليه..."
                                     else -> "مثال: سلفة لمصاريف العيد..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -4255,6 +4267,8 @@ fun AddTransactionDialog(
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
                                     "DEPOSIT" -> "إيداع للحساب"
+                                    "BONUS" -> "مكافأة"
+                                    "DEDUCTION" -> "خصم مالي"
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
@@ -4265,10 +4279,10 @@ fun AddTransactionDialog(
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = when (selectedType) {
-                                "SPENDING" -> CrimsonRed
+                                "SPENDING", "DEDUCTION" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
-                                "PIECE_WORK" -> EmeraldGreen
+                                "BONUS", "PIECE_WORK" -> EmeraldGreen
                                 else -> Color.Gray
                             }
                         ),
@@ -4896,6 +4910,8 @@ fun PdfOptionsDialog(
                     listOf(
                         "ALL" to "📋 جميع العمليات (شامل)",
                         "PIECE_WORK" to "🧵 إنتاج وأجور القطع فقط",
+                        "BONUS" to "🎁 المكافآت المالية فقط",
+                        "DEDUCTION" to "➖ الخصومات المالية فقط",
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
@@ -4907,6 +4923,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت المالية فقط",
+                        "DEDUCTION" to "➖ الخصومات المالية فقط",
                         "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
@@ -6363,6 +6381,8 @@ fun EditTransactionDialog(
         "DRAW" -> "سحبية / سلفة"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع / دفعة للحساب"
+        "BONUS" -> "مكافأة مالية"
+        "DEDUCTION" -> "خصم مالي"
         "PIECE_WORK" -> "إنتاج بالقطعة (${transaction.pieceName ?: ""})"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية وإقفال حساب (تدوير له)" else "تصفية وإقفال حساب (تدوير عليه)"
@@ -6370,11 +6390,11 @@ fun EditTransactionDialog(
     }
 
     val typeColor = when (transaction.type) {
-        "SPENDING" -> CrimsonRed
+        "SPENDING", "DEDUCTION" -> CrimsonRed
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
-        "PIECE_WORK" -> EmeraldGreen
+        "BONUS", "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         else -> EarnedBlue
