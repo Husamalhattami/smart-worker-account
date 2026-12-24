@@ -2341,7 +2341,13 @@ fun WelcomeSection(
     onManagePiecesClick: () -> Unit = {},
     onAddPieceWorkClick: () -> Unit = {}
 ) {
-    val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ar"))
+    val dateLocale = when (AppLanguage.fromCode(settings.appLanguage)) {
+        AppLanguage.ARABIC -> Locale("ar")
+        AppLanguage.ENGLISH -> Locale.US
+        AppLanguage.FRENCH -> Locale("fr")
+        AppLanguage.URDU -> Locale("ur")
+    }
+    val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", dateLocale)
     val dateString = sdf.format(Date())
     val isPieceMode = settings.workMode == "PIECE"
 
@@ -2387,7 +2393,7 @@ fun WelcomeSection(
                     border = BorderStroke(1.dp, (if (isPieceMode) EmeraldGreen else EarnedBlue).copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = if (isPieceMode) "🧵 بالقطعة" else "📅 بالشهر",
+                        text = if (isPieceMode) localizedDashboardLabel(settings.appLanguage, "🧵 بالقطعة", "🧵 Piece-work", "🧵 À la pièce", "🧵 پیس ورک") else localizedDashboardLabel(settings.appLanguage, "📅 بالشهر", "📅 Monthly", "📅 Mensuel", "📅 ماہانہ"),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = if (isPieceMode) EmeraldGreen else EarnedBlue,
@@ -2412,7 +2418,7 @@ fun WelcomeSection(
                             .testTag("add_piece_work_button")
                     ) {
                         Text(
-                            text = "➕ تسجيل إنتاج اليوم",
+                            text = localizedDashboardLabel(settings.appLanguage, "➕ تسجيل إنتاج اليوم", "➕ Record today’s production", "➕ Enregistrer la production du jour", "➕ آج کی پیداوار درج کریں"),
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
@@ -2432,7 +2438,7 @@ fun WelcomeSection(
                             .testTag("manage_piece_prices_button")
                     ) {
                         Text(
-                            text = "✂️ أسعار القطع",
+                            text = localizedDashboardLabel(settings.appLanguage, "✂️ أسعار القطع", "✂️ Piece rates", "✂️ Tarifs à la pièce", "✂️ پیس ورک کی قیمتیں"),
                             color = EmeraldGreen,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
@@ -2453,7 +2459,7 @@ fun WelcomeSection(
                     ) {
                         Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(localizedDashboardLabel(settings.appLanguage, "سجل الإجازات 🏖️", "Leave history 🏖️", "Historique des congés 🏖️", "چھٹیوں کا ریکارڈ 🏖️"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
