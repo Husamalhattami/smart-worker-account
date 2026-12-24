@@ -2653,6 +2653,7 @@ fun BalanceDial(
     }
 }
 
+// Dashboard money is rounded to cents and never truncated to an integer.
 internal fun formatDashboardMoney(value: Double): String {
     val rounded = MoneyUtils.roundMoney2(value)
     return if (kotlin.math.abs(rounded % 1.0) < 0.001) {
