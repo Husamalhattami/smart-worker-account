@@ -180,4 +180,25 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("✂️ Piece rates").assertIsDisplayed()
     }
 
+    @Test
+    fun quickSpendingActionDisplaysCentsAndRoutesExactAmount() {
+        var receivedAmount: Double? = null
+        composeRule.setContent {
+            MyApplicationTheme {
+                QuickActionsSection(
+                    settings = SalarySettings(
+                        standardSpendingAmount = 12.75,
+                        currency = "ر.ي",
+                        workMode = "MONTHLY"
+                    ),
+                    onSpendingClick = { receivedAmount = it },
+                    onAbsenceClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("12.75 ر.ي").assertIsDisplayed()
+        composeRule.onNodeWithText("صرفة اليوم المعتادة").performClick()
+        assertEquals(12.75, receivedAmount!!, 0.001)
+    }
+
 }
