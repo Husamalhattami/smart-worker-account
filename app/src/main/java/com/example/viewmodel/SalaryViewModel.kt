@@ -3097,18 +3097,38 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     syncState = "PENDING"
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
+                var cloudSyncQueued = true
                 if (resolvedWorkMode == "PIECE" && initialPieces.isNotEmpty()) {
+                    val existingPieces = newRepo.getAllPieceTypesDirect().toMutableList()
                     initialPieces.forEach { (pieceName, unitPrice) ->
-                        if (pieceName.isNotBlank() && unitPrice > 0.0) {
-                            val piece = PieceType(
-                                name = pieceName.trim(),
+                        val cleanName = pieceName.trim()
+                        if (cleanName.isNotBlank() && unitPrice.isFinite() && unitPrice > 0.0) {
+                            val existingPiece = existingPieces.firstOrNull {
+                                it.name.equals(cleanName, ignoreCase = true) &&
+                                    kotlin.math.abs(it.unitPrice - unitPrice) < 0.000001
+                            }
+                            val piece = existingPiece ?: PieceType(
+                                name = cleanName,
                                 unitPrice = unitPrice
-                            )
-                            newRepo.insertPieceType(piece)
-                            SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                            ).also {
+                                newRepo.insertPieceType(it)
+                                existingPieces.add(it)
+                            }
+                            try {
+                                SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                            } catch (syncError: Exception) {
+                                cloudSyncQueued = false
+                                Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
+                            }
                         }
                     }
+                }
+                // Queue the worker only after its local settings and initial piece types are saved.
+                try {
+                    SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
+                } catch (syncError: Exception) {
+                    cloudSyncQueued = false
+                    Log.e("SalaryViewModel", "Failed to queue new worker settings for $trimmedName", syncError)
                 }
                 usersSet.add(trimmedName)
                 sharedPrefs.edit()
@@ -3125,6 +3145,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
                 if (isBrandNew) {
                     recordGuestOperationIfNeeded("worker:$trimmedName")
+                }
+                if (!cloudSyncQueued) {
+                    _userNotice.tryEmit("⚠️ تم إنشاء العامل محلياً، لكن تعذرت جدولة بعض بياناته للمزامنة السحابية. أعد المزامنة لاحقاً.")
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
