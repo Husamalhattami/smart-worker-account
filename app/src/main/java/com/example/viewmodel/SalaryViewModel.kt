@@ -2986,8 +2986,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }.timeInMillis
                         val initializedSettings = actual.copy(
                             dailyApprovalStartDate = activationDate,
-                            updatedAt = initializedAt,
-                            syncState = "PENDING"
+                            updatedAt = initializedAt
                         )
                         SalaryRepository.withSystemWriteAccess {
                             repository.insertOrUpdateSalarySettings(initializedSettings)
@@ -3649,8 +3648,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }.timeInMillis
                     uSettings = uSettings.copy(
                         dailyApprovalStartDate = activationDate,
-                        updatedAt = initializedAt,
-                        syncState = "PENDING"
+                        updatedAt = initializedAt
                     )
                     SalaryRepository.withSystemWriteAccess {
                         uDb.salaryDao().insertOrUpdateSalarySettings(uSettings)
@@ -3831,8 +3829,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         }.timeInMillis.also { activation ->
                             currentSettings = currentSettings.copy(
                                 dailyApprovalStartDate = activation,
-                                updatedAt = System.currentTimeMillis(),
-                                syncState = "PENDING"
+                                updatedAt = System.currentTimeMillis()
                             )
                             SalaryRepository.withSystemWriteAccess {
                                 repository.insertOrUpdateSalarySettings(currentSettings)
