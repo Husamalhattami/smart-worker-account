@@ -55,7 +55,9 @@ data class SalaryMetrics(
     val accumulatedEarned: Double = 0.0,
     val todayPendingEarned: Double = 0.0,
     val todayPiecesProduced: Double = 0.0,
-    val todayAbsenceDeduction: Double = 0.0
+    val todayAbsenceDeduction: Double = 0.0,
+    val totalBonuses: Double = 0.0,
+    val totalOtherDeductions: Double = 0.0
 )
 
 data class AppSecurityState(
