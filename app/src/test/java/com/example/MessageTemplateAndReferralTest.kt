@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.example.sync.SyncManager
 import com.example.util.InMemoryMessageDeduplicationStore
 import com.example.util.InviteReferralHelper
 import com.example.util.MessageChannel
@@ -243,6 +245,19 @@ class MessageTemplateAndReferralTest {
         assertFalse(canRetry(status = "RETRY"))
         assertFalse(canRetry(attempts = 3, max = 3))
         assertTrue(canRetry(max = 0))
+    }
+
+    @Test
+    fun pendingReferralCodeCanBeClearedAfterProfileBootstrapOrSignOut() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
+        prefs.edit().remove("pending_referred_by_code").commit()
+
+        SyncManager.setPendingReferralCode(context, "sw-abcdef")
+        assertEquals("SW-ABCDEF", SyncManager.getPendingReferralCode(context))
+
+        SyncManager.setPendingReferralCode(context, null)
+        assertEquals(null, SyncManager.getPendingReferralCode(context))
     }
 
     @Test
