@@ -80,6 +80,9 @@ android {
       isIncludeAndroidResources = true
       all {
         it.maxHeapSize = "2048m"
+        // Use Maven Central's canonical host for Robolectric's runtime Android artifacts.
+        // This avoids the repo1.maven.org mirror being intermittently unreachable in CI.
+        it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
       }
     }
   }
