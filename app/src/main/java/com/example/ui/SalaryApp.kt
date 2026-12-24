@@ -2508,10 +2508,13 @@ fun BalanceDial(
             )
 
             // Calculate Angles
-            val total = metrics.accumulatedEarned
+            val total = (
+                metrics.accumulatedEarned + metrics.totalBonuses + metrics.totalDeposits +
+                    metrics.openingBalance.coerceAtLeast(0.0)
+                )
             if (total > 0f) {
                 val spentProportion = (metrics.totalSpendings / total).toFloat()
-                val drawnProportion = (metrics.totalDraws / total).toFloat()
+                val drawnProportion = ((metrics.totalDraws + metrics.totalManualDeductions) / total).toFloat()
                 val remainingProportion = (metrics.netBalance / total).toFloat().coerceIn(0f, 1f)
 
                 var currentAngle = -90f
