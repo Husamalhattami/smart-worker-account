@@ -26,6 +26,7 @@ object EmployeeRegistryManager {
         val reasonAr: String
     )
 
+    @Synchronized
     fun readUsedNumbers(prefs: SharedPreferences): MutableSet<Int> {
         val raw = prefs.getStringSet(KEY_USED_EMPLOYEE_NUMBERS, emptySet()).orEmpty()
         return raw.mapNotNull { it.trim().toIntOrNull() }
@@ -33,6 +34,7 @@ object EmployeeRegistryManager {
             .toMutableSet()
     }
 
+    @Synchronized
     fun readWorkerNumberMap(prefs: SharedPreferences): MutableMap<String, Int> {
         val jsonText = prefs.getString(KEY_WORKER_EMPLOYEE_MAP, null).orEmpty()
         if (jsonText.isBlank()) return mutableMapOf()
@@ -53,6 +55,7 @@ object EmployeeRegistryManager {
         }
     }
 
+    @Synchronized
     private fun saveRegistryState(
         prefs: SharedPreferences,
         nextNumber: Int,
@@ -68,11 +71,13 @@ object EmployeeRegistryManager {
             .apply()
     }
 
+    @Synchronized
     fun getNextCounterValue(prefs: SharedPreferences): Int {
         return prefs.getInt(KEY_NEXT_EMPLOYEE_NUMBER, FIRST_EMPLOYEE_NUMBER)
             .coerceAtLeast(FIRST_EMPLOYEE_NUMBER)
     }
 
+    @Synchronized
     fun getAssignedNumber(prefs: SharedPreferences, workerName: String): Int? {
         val normalized = workerName.trim()
         if (normalized.isBlank()) return null
@@ -80,6 +85,7 @@ object EmployeeRegistryManager {
         return map.entries.firstOrNull { it.key.equals(normalized, ignoreCase = true) }?.value
     }
 
+    @Synchronized
     fun nextAvailableNumber(
         prefs: SharedPreferences,
         additionalExistingNumbers: Collection<Int> = emptySet()
@@ -96,6 +102,7 @@ object EmployeeRegistryManager {
         return candidate
     }
 
+    @Synchronized
     fun validateNumberForNewEmployee(
         prefs: SharedPreferences,
         requestedNumber: Int,
@@ -121,6 +128,7 @@ object EmployeeRegistryManager {
      * Permanently assigns and reserves an employee number.
      * If the worker already has a saved number (>= 101), returns it unchanged (immutable).
      */
+    @Synchronized
     fun allocateOrGetLockedNumber(
         prefs: SharedPreferences,
         workerName: String,
@@ -176,6 +184,7 @@ object EmployeeRegistryManager {
      * Keeps the exact employee number reserved forever when a worker is archived or removed.
      * Removes only the live map key if fully deleted so the number stays in usedNumbers forever.
      */
+    @Synchronized
     fun releaseLiveMappingKeepReserved(prefs: SharedPreferences, workerName: String, employeeNumber: Int = 0) {
         val normalized = workerName.trim()
         val used = readUsedNumbers(prefs)
@@ -199,6 +208,7 @@ object EmployeeRegistryManager {
     /**
      * Transfers the exact locked employee number when renaming a worker without altering its number.
      */
+    @Synchronized
     fun transferNumberOnRename(prefs: SharedPreferences, oldName: String, newName: String, fallbackNumber: Int = 0) {
         val oldTrim = oldName.trim()
         val newTrim = newName.trim()
@@ -218,6 +228,7 @@ object EmployeeRegistryManager {
     /**
      * Ensures backup/restore/sync never loses reserved employee numbers or drops the counter backwards.
      */
+    @Synchronized
     fun mergeExternalRegistryState(
         prefs: SharedPreferences,
         externalUsedNumbers: Collection<Int>,
