@@ -635,8 +635,9 @@ class ComprehensiveAuditAndRedesignTest {
             File(".github/workflows/build-debug-apk.yml"),
             File("../.github/workflows/build-debug-apk.yml")
         )
-        val workflowFile = candidates.firstOrNull { it.exists() }
-            ?: error("Missing .github/workflows/build-debug-apk.yml")
+        val workflowFile = candidates.firstOrNull {
+            it.exists() && it.readText().contains("name: Build debug APK")
+        } ?: error("Missing .github/workflows/build-debug-apk.yml from the test working directory")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
@@ -649,7 +650,11 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(yml.contains("if: steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue(
+            "Direct APK publication must be guarded by a fixed keystore in $workflowFile",
+            Regex("""if:\\s*steps\\.keystore\\.outputs\\.mode\\s*==\\s*['"]fixed['"]""")
+                .containsMatchIn(yml)
+        )
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
