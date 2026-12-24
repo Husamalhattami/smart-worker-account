@@ -1364,7 +1364,7 @@ object PdfPrintHelper {
                                 "ABSENCE" -> if (!isPieceMode && !inLeave) {
                                     val absHours = AbsenceHours.normalize(tx.amount)
                                     val absDed = absHours * (dayDailyWage / 12.0)
-                                    val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
+                                    val durationText = if (absHours >= 12.0) "خصم غياب (يوم كامل)" else if (absHours <= 0.0) "غياب مسجل (0 ساعة)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})
                                     noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
                                     if (isTodayPendingDay) {
                                         noteLabel += " [ضمن حساب اليوم المعلّق]"
@@ -1578,7 +1578,7 @@ object PdfPrintHelper {
                             "ABSENCE" -> {
                                 val absHours = AbsenceHours.normalize(tx.amount)
                                 val absDed = absHours * (dayDailyWage / 12.0)
-                                val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
+                                val durationText = if (absHours >= 12.0) "خصم غياب (يوم كامل)" else if (absHours <= 0.0) "غياب مسجل (0 ساعة)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})
                                 noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
                                 absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
                             }
