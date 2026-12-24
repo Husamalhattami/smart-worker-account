@@ -48,6 +48,15 @@ object SalaryCalculationEngine {
         return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
     }
 
+    /** Resolves a piece-work amount from its immutable quantity/price snapshot when available. */
+    fun resolvePieceWorkAmount(transaction: Transaction): Double {
+        if (transaction.type != "PIECE_WORK") return 0.0
+        if (transaction.pieceQuantity == 0.0 && transaction.pieceUnitPrice == 0.0) {
+            return MoneyUtils.roundMoney2(transaction.amount).coerceAtLeast(0.0)
+        }
+        return calculatePieceWorkAmount(transaction.pieceQuantity, transaction.pieceUnitPrice) ?: 0.0
+    }
+
     /** Preserves the complete entered decimal value when displaying/editing quantities and prices. */
     fun formatPieceValue(value: Double): String {
         if (!value.isFinite()) return ""
@@ -183,7 +192,9 @@ object SalaryCalculationEngine {
                 !(it.type == "ABSENCE" && !it.withSpending)
         }
 
-        val pieceWorkTxs = activeTxList.filter { it.type == "PIECE_WORK" }
+        val pieceWorkTxs = activeTxList.filter {
+            it.type == "PIECE_WORK" && resolvePieceWorkAmount(it) > 0.0
+        }
         val priorPieceWorkTxs = pieceWorkTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }
         val todayPieceWorkTxs = pieceWorkTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }
         val totalPiecesProduced = pieceWorkTxs.sumOf { it.pieceQuantity }
@@ -258,12 +269,12 @@ object SalaryCalculationEngine {
         // - Today's earnings (== todayMidnightMs) remain pending and are NOT added to accumulatedEarned
         //   or netBalance until the date automatically transitions to the next day.
         val accumulatedEarned = if (isPieceMode) {
-            priorPieceWorkTxs.sumOf { it.amount }
+            priorPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
             maxOf(0.0, priorGrossEarned - priorAbsenceDeduction)
         }
         val todayPendingEarned = if (isPieceMode) {
-            todayPieceWorkTxs.sumOf { it.amount }
+            todayPieceWorkTxs.sumOf(::resolvePieceWorkAmount)
         } else {
             maxOf(0.0, todayGrossEarned - todayAbsenceDeduction)
         }
@@ -281,7 +292,7 @@ object SalaryCalculationEngine {
                         pieceName = name,
                         totalQuantity = items.sumOf { it.pieceQuantity },
                         unitPrice = items.lastOrNull()?.pieceUnitPrice ?: 0.0,
-                        totalEarned = MoneyUtils.roundMoney2(items.sumOf { it.amount })
+                        totalEarned = MoneyUtils.roundMoney2(items.sumOf(::resolvePieceWorkAmount))
                     )
                 }
         } else {
@@ -381,9 +392,11 @@ object SalaryCalculationEngine {
         var todayAbsenceDeduction = 0.0
 
         if (settings.workMode == "PIECE") {
-            val pieceTxs = activeTxs.filter { it.type == "PIECE_WORK" }
-            priorEarned = pieceTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }.sumOf { it.amount }
-            todayEarned = pieceTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }.sumOf { it.amount }
+            val pieceTxs = activeTxs.filter {
+                it.type == "PIECE_WORK" && resolvePieceWorkAmount(it) > 0.0
+            }
+            priorEarned = pieceTxs.filter { startOfDayMs(it.timestamp) < todayMidnightMs }.sumOf(::resolvePieceWorkAmount)
+            todayEarned = pieceTxs.filter { startOfDayMs(it.timestamp) == todayMidnightMs }.sumOf(::resolvePieceWorkAmount)
             totalPieces = pieceTxs.sumOf { it.pieceQuantity }
         } else {
             val calcCal = Calendar.getInstance().apply { timeInMillis = baseStartMs }
@@ -488,7 +501,7 @@ object SalaryCalculationEngine {
         var absenceDeduction = 0.0
 
         if (settings.workMode == "PIECE") {
-            totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+            totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf(::resolvePieceWorkAmount)
         } else {
             val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
@@ -599,7 +612,7 @@ object SalaryCalculationEngine {
             var periodAbsenceDeduction = 0.0
 
             if (settings.workMode == "PIECE") {
-                periodEarned = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+                periodEarned = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf(::resolvePieceWorkAmount)
             } else {
                 val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
                 while (calcCal.timeInMillis <= cutoffMidnightMs) {
