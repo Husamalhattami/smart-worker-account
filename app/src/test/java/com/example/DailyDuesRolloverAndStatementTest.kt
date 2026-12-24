@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.DailyReportApproval
 import com.example.data.SalarySettings
 import com.example.data.Transaction
 import com.example.util.PdfPrintHelper
@@ -48,6 +49,80 @@ class DailyDuesRolloverAndStatementTest {
 
     private fun countTdCells(rowHtml: String): Int {
         return Regex("<td\\b").findAll(rowHtml).count()
+    }
+
+    @Test
+    fun pieceModeOnlyAccruesApprovedDaysAfterFirstApprovalAndKeepsTodayPending() {
+        val day1 = timeAt(2026, Calendar.JUNE, 1)
+        val day2 = timeAt(2026, Calendar.JUNE, 2)
+        val day3 = timeAt(2026, Calendar.JUNE, 3)
+        val day4 = timeAt(2026, Calendar.JUNE, 4)
+        val settings = SalarySettings(
+            id = 1, workMode = "PIECE", monthlySalary = 0.0,
+            startWorkDate = day1, currency = "ريال", employeeName = "أحمد"
+        )
+        val txs = listOf(
+            Transaction(type = "PIECE_WORK", amount = 1_000.0, pieceQuantity = 1.0, pieceUnitPrice = 1_000.0, timestamp = timeAt(2026, Calendar.JUNE, 1, 10)),
+            Transaction(type = "PIECE_WORK", amount = 2_000.0, pieceQuantity = 2.0, pieceUnitPrice = 1_000.0, timestamp = timeAt(2026, Calendar.JUNE, 2, 10)),
+            Transaction(type = "PIECE_WORK", amount = 3_000.0, pieceQuantity = 3.0, pieceUnitPrice = 1_000.0, timestamp = timeAt(2026, Calendar.JUNE, 3, 10)),
+            Transaction(type = "PIECE_WORK", amount = 4_000.0, pieceQuantity = 4.0, pieceUnitPrice = 1_000.0, timestamp = timeAt(2026, Calendar.JUNE, 4, 10))
+        )
+        val approvals = listOf(
+            DailyReportApproval(
+                reportDate = day2, approvedAt = day3,
+                reportSnapshotJson = """{"schemaVersion":1}""",
+                grossEarned = 2_000.0, deductions = 0.0, netEarned = 2_000.0,
+                currency = "ريال", workMode = "PIECE"
+            )
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings, txList = txs,
+            nowMs = timeAt(2026, Calendar.JUNE, 4, 18),
+            dailyReportApprovals = approvals
+        )
+        assertEquals(3_000.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(4_000.0, metrics.todayPendingEarned, 0.01)
+    }
+
+    @Test
+    fun monthlyModeUsesApprovedSnapshotAndSettlementUsesSameApprovedAccrual() {
+        val day1 = timeAt(2026, Calendar.JUNE, 1)
+        val day2 = timeAt(2026, Calendar.JUNE, 2)
+        val day3 = timeAt(2026, Calendar.JUNE, 3)
+        val day4 = timeAt(2026, Calendar.JUNE, 4)
+        val settings = SalarySettings(
+            id = 1, workMode = "MONTHLY", monthlySalary = 3_000.0,
+            startWorkDate = day1, currency = "ريال", employeeName = "أحمد"
+        )
+        val approvals = listOf(
+            DailyReportApproval(
+                reportDate = day2, approvedAt = day3,
+                reportSnapshotJson = """{"schemaVersion":1}""",
+                grossEarned = 100.0, deductions = 20.0, netEarned = 80.0,
+                currency = "ريال", workMode = "MONTHLY"
+            )
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings, txList = emptyList(),
+            nowMs = timeAt(2026, Calendar.JUNE, 4, 18),
+            dailyReportApprovals = approvals
+        )
+        assertEquals(180.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(100.0, metrics.todayPendingEarned, 0.01)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings, txList = emptyList(), salaryHistories = emptyList(),
+            cutoffDateMs = day3, nowMs = timeAt(2026, Calendar.JUNE, 4, 18),
+            dailyReportApprovals = approvals
+        )
+        assertEquals(180.0, breakdown.netBalance, 0.01)
+
+        val settlement = SalaryCalculationEngine.computeSettlementPlan(
+            settings = settings, txList = emptyList(), salaryHistories = emptyList(),
+            leaves = emptyList(), cutOffDateMs = day3,
+            dailyReportApprovals = approvals
+        )
+        assertEquals(180.0, settlement.settlementAmount, 0.01)
     }
 
     @Test
