@@ -517,7 +517,8 @@ object SalaryCalculationEngine {
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
         cutoffDateMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        dailyReportApprovals: List<DailyReportApproval> = emptyList()
     ): WorkerBalanceBreakdownResult {
         val activeTxsAll = txList.filter(::isValidFinancialTransaction)
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -630,7 +631,33 @@ object SalaryCalculationEngine {
         val totalBonuses = activeTxs.filter { it.type == "BONUS" }.sumOf { it.amount }
         val totalOtherDeductions = activeTxs.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
-        val accumulatedEarned = maxOf(0.0, priorEarned - priorAbsenceDeduction)
+        val automaticPriorAccrued = maxOf(0.0, priorEarned - priorAbsenceDeduction)
+        val cutoffNextDayMs = Calendar.getInstance().apply {
+            timeInMillis = cutoffMidnightMs
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+        val accrualEndExclusiveMs = minOf(cutoffNextDayMs, todayMidnightMs)
+        val isPieceMode = settings.workMode == "PIECE"
+        val pieceWorkBeforeToday = activeTxs.filter {
+            it.type == "PIECE_WORK" && startOfDayMs(it.timestamp) < todayMidnightMs
+        }
+        val absenceTransactions = activeTxs.filter { tx ->
+            tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+        }
+        val accumulatedEarned = applyDailyApprovalGate(
+            legacyAutoAccrued = automaticPriorAccrued,
+            isPieceMode = isPieceMode,
+            startDateMs = baseStartMs,
+            accrualEndExclusiveMs = accrualEndExclusiveMs,
+            dailyReportApprovals = dailyReportApprovals,
+            settings = settings,
+            salaryHistories = activeHistories,
+            leaves = activeLeaves,
+            pieceWorkTransactions = pieceWorkBeforeToday,
+            absenceTransactions = absenceTransactions,
+            priorGrossEarned = priorEarned,
+            priorAbsenceDeduction = priorAbsenceDeduction
+        )
         val todayPendingEarned = if (settings.workMode == "PIECE") {
             todayEarned
         } else {
