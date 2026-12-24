@@ -120,6 +120,21 @@ class Phase345ReviewFixesTest {
     }
 
     @Test
+    fun deletingOldCloudWorker_doesNotClearAliasOfNewSameNameWorker() {
+        SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_old")
+        SyncManager.recordWorkerRenameAlias(context, "اسم مشترك", "worker_new")
+
+        assertTrue(
+            SyncManager.clearWorkerRenameAlias(
+                context,
+                "اسم مشترك",
+                expectedCloudWorkerKey = "worker_old"
+            )
+        )
+        assertEquals("worker_new", SyncManager.resolveCloudWorkerKey(context, "اسم مشترك"))
+    }
+
+    @Test
     fun recreatedWorkerWithSameDisplayName_getsANewCloudIdentity() {
         assertTrue(SyncManager.ensureWorkerCloudIdentity(context, "عامل قابل لإعادة الإنشاء"))
         val firstCloudKey = SyncManager.resolveCloudWorkerKey(context, "عامل قابل لإعادة الإنشاء")
