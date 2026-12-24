@@ -55,6 +55,10 @@ object LicenseSecurityManager {
                 .put("sig", sig)
                 .toString()
             val encrypted = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encrypted.isBlank()) {
+                Log.e(TAG, "License seal not persisted because secure encryption is unavailable")
+                return
+            }
             val sealKey = sealStorageKey(account.deviceId)
             prefs(context).edit()
                 .putString(sealKey, encrypted)
@@ -167,8 +171,13 @@ object LicenseSecurityManager {
                 .put("payload", payload)
                 .put("sig", signPayload(payload))
                 .toString()
+            val encrypted = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encrypted.isBlank()) {
+                Log.e(TAG, "Clock anchor not persisted because secure encryption is unavailable")
+                return bestWall to bestElapsed
+            }
             prefs(context).edit()
-                .putString(storageKey, SecurePrefsHelper.encryptSecret(wrapper))
+                .putString(storageKey, encrypted)
                 .apply()
         } catch (_: Exception) {
         }
@@ -305,7 +314,10 @@ object LicenseSecurityManager {
                 init(key)
                 doFinal(data)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (!SecurePrefsHelper.isJvmFallbackAllowedForRuntime()) {
+                throw IllegalStateException("AndroidKeyStore HMAC unavailable; refusing bundled-key fallback", t)
+            }
             val fallbackKey = getJvmFallbackHmacKey()
             Mac.getInstance("HmacSHA256").run {
                 init(fallbackKey)
