@@ -411,6 +411,7 @@ data class GuestTrialServerDecision(
     val operationsUsed: Int,
     val operationsLimit: Int,
     val maxWorkers: Int,
+    val trialMode: String = "BOTH_FIRST_EXPIRES",
     val reason: String = ""
 )
 
@@ -2063,7 +2064,9 @@ object SupabaseClient : SupabaseTransport {
             startedAtMs = startedMs,
             endsAtMs = endsMs,
             operationsUsed = obj.optInt("operations_used", 0).coerceAtLeast(0),
-            operationsLimit = obj.optInt("operations_limit", 20).coerceAtLeast(1),
+            operationsLimit = obj.optInt("operations_limit", 20).coerceAtLeast(0),
+            trialMode = obj.optString("trial_mode", "BOTH_FIRST_EXPIRES").uppercase()
+                .takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") } ?: "BOTH_FIRST_EXPIRES",
             maxWorkers = obj.optInt("max_workers", if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) 3 else 1).coerceAtLeast(1),
             reason = obj.optString("reason", "").trim()
         )
@@ -3167,7 +3170,7 @@ object SupabaseClient : SupabaseTransport {
                         accessUntilMs = parseIsoOrEpochMs(u.opt("access_until")),
                         trialOperationsUsed = u.optInt("trial_operations_used", 0),
                         trialOperationsLimit = if (u.isNull("trial_operations_limit")) null else u.optInt("trial_operations_limit"),
-                        graceDays = u.optInt("grace_days", 3),
+                        graceDays = u.optInt("grace_days", 5),
                         adminNote = u.optString("admin_note", ""),
                         appVersion = u.optString("app_version", ""),
                         lastSyncAtMs = parseIsoOrEpochMs(u.opt("last_sync_at")),
