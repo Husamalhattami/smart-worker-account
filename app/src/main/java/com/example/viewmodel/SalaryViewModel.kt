@@ -4042,8 +4042,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⏸️ تم إيقاف احتساب العمل والتراكم اليومي مؤقتاً (وضع الإجازة)")
                 speakOutText("تم إيقاف احتساب العمل مؤقتاً")
             } else {
-                if (hasApprovedReportInRange(1L, null)) {
-                    _userNotice.tryEmit("🔒 لا يمكن استئناف العمل بتغيير تاريخ بداية الفترة بعد اعتماد تقارير يومية. أغلق الفترة المالية أولاً.")
+                if (hasApprovedReportInRange(currentSettings.startWorkDate, null)) {
+                    _userNotice.tryEmit("🔒 لا يمكن استئناف العمل بتغيير تاريخ بداية الفترة بعد اعتماد تقارير هذه الفترة. أغلق الفترة المالية أولاً.")
                     return@launch
                 }
                 val pauseStart = currentSettings.stopWorkDate
@@ -4271,7 +4271,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val roundedStandardSpending = MoneyUtils.roundMoney2(standardSpending)
             val roundedPriorSpendings = MoneyUtils.roundMoney2(priorSpendings)
             val roundedPriorDraws = MoneyUtils.roundMoney2(priorDraws)
-            val approvedReportsExist = hasApprovedReportInRange(1L, null)
+            val approvedReportsExist = hasApprovedReportInRange(current.startWorkDate, null)
             val changesApprovedHistory = approvedReportsExist && (
                 resolvedWorkMode != current.workMode ||
                     startDate != current.startWorkDate ||
