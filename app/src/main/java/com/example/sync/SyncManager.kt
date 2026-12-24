@@ -391,13 +391,15 @@ object SyncManager {
                     settings?.employeeName?.trim().orEmpty().ifBlank { "default" }
                 }
                 val cloudWorkerKey = resolveCloudWorkerKey(context, normalizedKey)
+                val archivedNames = prefs.getStringSet("archived_workers", emptySet()).orEmpty()
+                val workerIsArchived = archivedNames.any { it.equals(normalizedKey, ignoreCase = true) }
                 if (settings != null && (settings.employeeName.isNotBlank() || workerKey != null)) {
                     enqueueInternal(
                         dao = dao,
                         entityType = "WORKER",
                         operation = "UPSERT",
                         localKey = cloudWorkerKey,
-                        payload = workerPayload(cloudWorkerKey, settings),
+                        payload = workerPayload(cloudWorkerKey, settings, isArchived = workerIsArchived),
                         eventId = UUID.nameUUIDFromBytes("backfill_worker:$cloudWorkerKey".toByteArray()).toString()
                     )
                 }
