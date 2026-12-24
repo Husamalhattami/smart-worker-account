@@ -950,7 +950,11 @@ object SyncManager {
         return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
     }
 
-    fun clearWorkerRenameAlias(context: Context, localWorkerName: String): Boolean {
+    fun clearWorkerRenameAlias(
+        context: Context,
+        localWorkerName: String,
+        expectedCloudWorkerKey: String? = null
+    ): Boolean {
         val localName = localWorkerName.trim()
         if (localName.isBlank()) return false
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
@@ -963,7 +967,10 @@ object SyncManager {
         val keys = aliases.keys()
         while (keys.hasNext()) {
             val key = keys.next()
-            if (key.equals(localName, ignoreCase = true)) keysToRemove.add(key)
+            val mappedCloudKey = aliases.optString(key).trim()
+            val expectedMatches = expectedCloudWorkerKey.isNullOrBlank() ||
+                mappedCloudKey.equals(expectedCloudWorkerKey.trim(), ignoreCase = true)
+            if (key.equals(localName, ignoreCase = true) && expectedMatches) keysToRemove.add(key)
         }
         keysToRemove.forEach { aliases.remove(it) }
         return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
@@ -3307,7 +3314,7 @@ object SyncManager {
 
         val recoveredKeys = linkedSetOf<String>()
         val deletedCloudKeysLower = mutableSetOf<String>()
-        val deletedCloudAliasesToClear = linkedSetOf<String>()
+        val deletedCloudAliasesToClear = linkedMapOf<String, String>()
         val defaultAliasTargets = linkedMapOf<String, String>()
 
         var txCount = 0
@@ -3397,7 +3404,7 @@ object SyncManager {
                     } else {
                         deletedCloudKeysLower.add(key.lowercase())
                     }
-                    deletedCloudAliasesToClear.add(key)
+                    if (rawKey.isNotBlank()) deletedCloudAliasesToClear[key] = rawKey
                     return@forEach
                 }
                 if (isWorkerArchived) {
@@ -3763,8 +3770,8 @@ object SyncManager {
         }
 
         // Keep aliases alive until all child tables have been mapped, then discard deleted workers' aliases.
-        deletedCloudAliasesToClear.forEach { deletedName ->
-            clearWorkerRenameAlias(context, deletedName)
+        deletedCloudAliasesToClear.forEach { (deletedName, cloudKey) ->
+            clearWorkerRenameAlias(context, deletedName, expectedCloudWorkerKey = cloudKey)
         }
 
         val finalRegistered = registeredByLower.values.toList()
