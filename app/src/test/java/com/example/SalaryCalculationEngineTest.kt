@@ -206,6 +206,43 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun structuredPieceWorkAlwaysCalculatesFromQuantityAndPriceSnapshot() {
+        val day1 = dayAt(2026, Calendar.NOVEMBER, 1)
+        val day2 = dayAt(2026, Calendar.NOVEMBER, 2)
+        val settings = SalarySettings(
+            id = 1,
+            workMode = "PIECE",
+            monthlySalary = 0.0,
+            startWorkDate = day1,
+            currency = "ريال"
+        )
+        val tx = Transaction(
+            id = 1,
+            clientUuid = "stale-piece-amount",
+            type = "PIECE_WORK",
+            amount = 1.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 1500.0,
+            timestamp = day1
+        )
+        assertEquals(3000.0, SalaryCalculationEngine.resolvePieceWorkAmount(tx), 0.001)
+
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, listOf(tx), nowMs = day2)
+        assertEquals(3000.0, metrics.accumulatedEarned, 0.001)
+        assertEquals(3000.0, metrics.netBalance, 0.001)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings,
+            txList = listOf(tx),
+            salaryHistories = emptyList(),
+            cutoffDateMs = day2,
+            nowMs = day2
+        )
+        assertEquals(3000.0, breakdown.accumulatedEarned, 0.001)
+        assertEquals(3000.0, breakdown.netBalance, 0.001)
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(
