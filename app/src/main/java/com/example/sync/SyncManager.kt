@@ -950,6 +950,25 @@ object SyncManager {
         return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
     }
 
+    fun clearWorkerRenameAlias(context: Context, localWorkerName: String): Boolean {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank()) return false
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(localName, ignoreCase = true)) keysToRemove.add(key)
+        }
+        keysToRemove.forEach { aliases.remove(it) }
+        return prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
+    }
+
     fun resolveCloudWorkerKey(context: Context, localWorkerName: String): String {
         val localName = localWorkerName.trim()
         if (localName.isBlank() || localName.equals("default", ignoreCase = true)) return localName
@@ -3335,7 +3354,8 @@ object SyncManager {
             cloud.workers.forEach { w ->
                 val rawKey = w.optString("local_worker_key").trim()
                 val rawEmpName = w.optString("employee_name").trim()
-                if (rawKey.isNotBlank() && rawEmpName.isNotBlank() &&
+                val isWorkerDeleted = w.optBoolean("is_deleted", false)
+                if (!isWorkerDeleted && rawKey.isNotBlank() && rawEmpName.isNotBlank() &&
                     !rawKey.equals(rawEmpName, ignoreCase = true)
                 ) {
                     recordWorkerRenameAlias(context, rawEmpName, rawKey)
@@ -3349,13 +3369,13 @@ object SyncManager {
                     registeredByLower.remove("default")
                 }
                 val serverUpdatedMs = resolveServerUpdatedMs(w, System.currentTimeMillis())
-                val isWorkerDeleted = w.optBoolean("is_deleted", false)
                 val isWorkerArchived = w.optBoolean("is_archived", false)
                 val archivedSet = prefs.getStringSet("archived_workers", emptySet())?.toMutableSet() ?: mutableSetOf()
                 if (isWorkerDeleted) {
                     removeRegisteredCanonical(key)
                     archivedSet.removeAll { it.equals(key, ignoreCase = true) }
                     prefs.edit().putStringSet("archived_workers", archivedSet).apply()
+                    clearWorkerRenameAlias(context, key)
                     deletedKeysLower.add(key.lowercase())
                     return@forEach
                 }
