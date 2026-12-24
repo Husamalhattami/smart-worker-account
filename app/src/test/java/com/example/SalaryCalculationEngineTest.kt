@@ -184,6 +184,17 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun localVoiceParserRecognizesBonusAndDeductionOperations() {
+        val bonus = com.example.util.LocalArabicParser.parse("أعط العامل مكافأة 500 ريال لإنجاز الطلبية")
+        assertEquals("BONUS", bonus.type)
+        assertEquals(500.0, bonus.amount, 0.001)
+
+        val deduction = com.example.util.LocalArabicParser.parse("خصم 200 ريال بسبب تلف الخامة")
+        assertEquals("DEDUCTION", deduction.type)
+        assertEquals(200.0, deduction.amount, 0.001)
+    }
+
+    @Test
     fun bonusesAndManualDeductionsFlowThroughMetricsBreakdownAndSettlement() {
         val day1 = dayAt(2026, Calendar.NOVEMBER, 1)
         val day2 = dayAt(2026, Calendar.NOVEMBER, 2)
