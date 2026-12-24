@@ -229,6 +229,25 @@ object PdfPrintHelper {
         val effectiveStartMs = startCal.timeInMillis
         val effectiveEndMs = endCal.timeInMillis
 
+        // Reject an inverted date range instead of silently producing a misleading financial statement.
+        if (effectiveStartMs > effectiveEndMs) {
+            val safeEmployee = escapeHtml(settings.employeeName.ifBlank { "العامل" })
+            val safeCompany = escapeHtml(companyName.trim())
+            return """
+                <!DOCTYPE html>
+                <html dir="rtl" lang="ar">
+                <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <title>نطاق تاريخ غير صالح</title></head>
+                <body style="font-family: sans-serif; direction: rtl; padding: 28px; color: #334155;">
+                    \${if (safeCompany.isNotBlank()) "<h3>$safeCompany</h3>" else ""}
+                    <h2>تعذر إنشاء كشف الحساب</h2>
+                    <p>للعامل: $safeEmployee</p>
+                    <p>تاريخ البداية يجب ألا يتجاوز تاريخ النهاية. يرجى تصحيح الفترة ثم إعادة المعاينة أو الطباعة.</p>
+                </body>
+                </html>
+            """.trimIndent()
+        }
+
         // The midnight timestamp of the last day to iterate through in loops
         val lastDayMidnightMs = SalaryCalculationEngine.startOfDayMs(effectiveEndMs)
 
