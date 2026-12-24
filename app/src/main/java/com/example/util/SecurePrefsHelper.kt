@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.BuildConfig
 import android.util.Log
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -30,8 +31,19 @@ object SecurePrefsHelper {
     private val secureRandom = SecureRandom()
 
     fun isEncryptedSecret(stored: String?): Boolean {
-        val trimmed = stored?.trim().orEmpty()
-        return trimmed.startsWith(PREFIX_KEYSTORE) || trimmed.startsWith(PREFIX_FALLBACK)
+        return stored?.trim().orEmpty().startsWith(PREFIX_KEYSTORE)
+    }
+
+    internal fun isLegacyInsecureFallbackSecret(stored: String?): Boolean {
+        return stored?.trim().orEmpty().startsWith(PREFIX_FALLBACK)
+    }
+
+    internal fun shouldAllowJvmFallback(debugBuild: Boolean, fingerprint: String): Boolean {
+        return debugBuild && fingerprint.contains("robolectric", ignoreCase = true)
+    }
+
+    internal fun isJvmFallbackAllowedForRuntime(): Boolean {
+        return shouldAllowJvmFallback(BuildConfig.DEBUG, Build.FINGERPRINT.orEmpty())
     }
 
     fun encryptSecret(plaintext: String): String {
@@ -40,7 +52,11 @@ object SecurePrefsHelper {
             val key = getOrCreateKeystoreSecretKey()
             encryptWithKey(key, PREFIX_KEYSTORE, plaintext)
         } catch (t: Throwable) {
-            Log.w(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); using local fallback key")
+            if (!isJvmFallbackAllowedForRuntime()) {
+                Log.e(TAG, "AndroidKeyStore encryption unavailable; refusing insecure bundled-key fallback (${t.javaClass.simpleName})")
+                return ""
+            }
+            Log.w(TAG, "Using test-only JVM fallback key under Robolectric (${t.javaClass.simpleName})")
             encryptWithKey(getJvmFallbackKey(), PREFIX_FALLBACK, plaintext)
         }
     }
@@ -55,6 +71,10 @@ object SecurePrefsHelper {
                     decryptWithKey(key, value.removePrefix(PREFIX_KEYSTORE))
                 }
                 value.startsWith(PREFIX_FALLBACK) -> {
+                    if (!isJvmFallbackAllowedForRuntime()) {
+                        Log.e(TAG, "Rejected legacy JVM fallback ciphertext outside Robolectric")
+                        return ""
+                    }
                     decryptWithKey(getJvmFallbackKey(), value.removePrefix(PREFIX_FALLBACK))
                 }
                 else -> value // Legacy plaintext secret awaiting transparent migration
