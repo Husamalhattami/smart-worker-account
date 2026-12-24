@@ -3394,7 +3394,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     false
                 } else {
                     try {
-                        SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
+                        SyncManager.enqueueWorkerSettings(
+                            getApplication(),
+                            newTrim,
+                            updatedSettings,
+                            isArchived = archived.any { it.equals(newTrim, ignoreCase = true) }
+                        )
                         true
                     } catch (syncError: Exception) {
                         Log.e("SalaryViewModel", "Worker rename saved locally but cloud enqueue failed for $newTrim", syncError)
