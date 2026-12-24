@@ -3829,8 +3829,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
             val targetWorkerForSync = employeeName.ifBlank { activeUser.value }
 
-            // A mid-period salary change is effective from the next day. Do not auto-close
-            // the current day here; daily-report approval/settlement owns that transition.
+            // A mid-period salary change is effective from the next day.
+            // Current-day earnings stay pending in the live balance. A separate daily-report
+            // approval flag is not yet represented in this financial model and must be
+            // supplied by the daily-reports module before pending earnings are released.
             val finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
             val finalStartDate = startDate
             val finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
