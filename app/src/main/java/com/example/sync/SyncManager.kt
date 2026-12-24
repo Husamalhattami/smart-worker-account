@@ -103,6 +103,7 @@ object SyncManager {
     const val KEY_CLOUD_OWNER_USER_ID = "cloud_owner_user_id"
     const val KEY_CLOUD_OWNER_EMAIL = "cloud_owner_email"
     const val KEY_CLOUD_OWNED_WORKERS = "cloud_owned_workers"
+    private const val KEY_CLOUD_WORKER_KEY_ALIASES = "cloud_worker_key_aliases"
     const val KEY_CANONICAL_PROFILE_ID = "cloud_canonical_profile_id"
     const val KEY_CLOUD_BACKUP_OWNER_UID = "cloud_backup_owner_uid"
     const val KEY_KNOWN_PROFILE_AUTH_UIDS = "cloud_known_profile_auth_uids"
@@ -389,14 +390,15 @@ object SyncManager {
                 val normalizedKey = workerKey?.trim().orEmpty().ifBlank {
                     settings?.employeeName?.trim().orEmpty().ifBlank { "default" }
                 }
+                val cloudWorkerKey = resolveCloudWorkerKey(context, normalizedKey)
                 if (settings != null && (settings.employeeName.isNotBlank() || workerKey != null)) {
                     enqueueInternal(
                         dao = dao,
                         entityType = "WORKER",
                         operation = "UPSERT",
-                        localKey = normalizedKey,
-                        payload = workerPayload(normalizedKey, settings),
-                        eventId = UUID.nameUUIDFromBytes("backfill_worker:$normalizedKey".toByteArray()).toString()
+                        localKey = cloudWorkerKey,
+                        payload = workerPayload(cloudWorkerKey, settings),
+                        eventId = UUID.nameUUIDFromBytes("backfill_worker:$cloudWorkerKey".toByteArray()).toString()
                     )
                 }
                 workerDb.transactionDao().getAllTransactionsIncludingDeletedDirect().forEach { tx ->
@@ -404,8 +406,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "TRANSACTION",
                         operation = if (tx.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = txPayload(normalizedKey, tx),
+                        localKey = cloudWorkerKey,
+                        payload = txPayload(cloudWorkerKey, tx),
                         eventId = UUID.nameUUIDFromBytes("backfill_tx:${tx.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -414,8 +416,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "SALARY_HISTORY",
                         operation = if (h.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = salaryHistoryPayload(normalizedKey, h),
+                        localKey = cloudWorkerKey,
+                        payload = salaryHistoryPayload(cloudWorkerKey, h),
                         eventId = UUID.nameUUIDFromBytes("backfill_sh:${h.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -424,8 +426,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "SPENDING_HISTORY",
                         operation = if (sp.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = spendingHistoryPayload(normalizedKey, sp),
+                        localKey = cloudWorkerKey,
+                        payload = spendingHistoryPayload(cloudWorkerKey, sp),
                         eventId = UUID.nameUUIDFromBytes("backfill_sph:${sp.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -434,8 +436,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "LEAVE",
                         operation = if (l.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = leavePayload(normalizedKey, l),
+                        localKey = cloudWorkerKey,
+                        payload = leavePayload(cloudWorkerKey, l),
                         eventId = UUID.nameUUIDFromBytes("backfill_leave:${l.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -444,8 +446,8 @@ object SyncManager {
                         dao = dao,
                         entityType = "PIECE_TYPE",
                         operation = if (pt.isDeleted) "DELETE" else "UPSERT",
-                        localKey = normalizedKey,
-                        payload = pieceTypePayload(normalizedKey, pt),
+                        localKey = cloudWorkerKey,
+                        payload = pieceTypePayload(cloudWorkerKey, pt),
                         eventId = UUID.nameUUIDFromBytes("backfill_pt:${pt.clientUuid}".toByteArray()).toString()
                     )
                 }
@@ -456,9 +458,9 @@ object SyncManager {
                             dao = dao,
                             entityType = "CURRENCY",
                             operation = "UPSERT",
-                            localKey = normalizedKey,
-                            payload = currencyPayload(normalizedKey, cur, isDeleted = false),
-                            eventId = UUID.nameUUIDFromBytes("backfill_currency:$normalizedKey:${cur.id}".toByteArray()).toString()
+                            localKey = cloudWorkerKey,
+                            payload = currencyPayload(cloudWorkerKey, cur, isDeleted = false),
+                            eventId = UUID.nameUUIDFromBytes("backfill_currency:$cloudWorkerKey:${cur.id}".toByteArray()).toString()
                         )
                     }
             }
@@ -917,6 +919,71 @@ object SyncManager {
             .putString(KEY_CLOUD_LINKED_WORKER, canonical)
             .putString("active_user", canonical)
             .apply()
+    }
+
+    /**
+     * Keeps the cloud local_worker_key stable when the user changes the employee's display name.
+     * The map is local display name -> stable cloud key, allowing child rows to stay attached.
+     */
+    fun recordWorkerRenameAlias(context: Context, localWorkerName: String, cloudWorkerKey: String) {
+        val localName = localWorkerName.trim()
+        val cloudKey = cloudWorkerKey.trim()
+        if (localName.isBlank() || cloudKey.isBlank()) return
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keysToRemove = mutableListOf<String>()
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(localName, ignoreCase = true) ||
+                aliases.optString(key).equals(cloudKey, ignoreCase = true)
+            ) {
+                keysToRemove.add(key)
+            }
+        }
+        keysToRemove.forEach { aliases.remove(it) }
+        aliases.put(localName, cloudKey)
+        prefs.edit().putString(KEY_CLOUD_WORKER_KEY_ALIASES, aliases.toString()).commit()
+    }
+
+    fun resolveCloudWorkerKey(context: Context, localWorkerName: String): String {
+        val localName = localWorkerName.trim()
+        if (localName.isBlank() || localName.equals("default", ignoreCase = true)) return localName
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals(localName, ignoreCase = true)) {
+                return aliases.optString(key).trim().ifBlank { localName }
+            }
+        }
+        return localName
+    }
+
+    fun resolveLocalWorkerNameFromCloud(context: Context, cloudWorkerKey: String): String {
+        val cloudKey = cloudWorkerKey.trim()
+        if (cloudKey.isBlank() || cloudKey.equals("default", ignoreCase = true)) return cloudKey
+        val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val aliases = try {
+            JSONObject(prefs.getString(KEY_CLOUD_WORKER_KEY_ALIASES, "{}").orEmpty())
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val keys = aliases.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (aliases.optString(key).trim().equals(cloudKey, ignoreCase = true)) return key
+        }
+        return cloudKey
     }
 
     fun clearCloudLinkedPrimaryWorker(context: Context) {
@@ -2474,6 +2541,7 @@ object SyncManager {
                 .remove("active_user")
                 .putStringSet("archived_workers", emptySet())
                 .putStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
+                .remove(KEY_CLOUD_WORKER_KEY_ALIASES)
                 .remove(KEY_CLOUD_LINKED_WORKER)
                 .remove(KEY_CANONICAL_PROFILE_ID)
                 .remove(KEY_CLOUD_BACKUP_OWNER_UID)
@@ -3231,10 +3299,11 @@ object SyncManager {
         fun normalizeWorkerKey(rawKey: String, employeeName: String = ""): String {
             val trimmedKey = rawKey.trim()
             val trimmedName = employeeName.trim()
+            // employee_name is the current display/local key; local_worker_key is a stable cloud identity.
             return when {
-                trimmedKey.equals("default", ignoreCase = true) && trimmedName.isNotBlank() -> trimmedName
-                trimmedKey.isNotBlank() -> trimmedKey
-                else -> trimmedName
+                trimmedName.isNotBlank() -> trimmedName
+                trimmedKey.isNotBlank() && !trimmedKey.equals("default", ignoreCase = true) -> trimmedKey
+                else -> ""
             }
         }
 
@@ -3266,6 +3335,11 @@ object SyncManager {
             cloud.workers.forEach { w ->
                 val rawKey = w.optString("local_worker_key").trim()
                 val rawEmpName = w.optString("employee_name").trim()
+                if (rawKey.isNotBlank() && rawEmpName.isNotBlank() &&
+                    !rawKey.equals(rawEmpName, ignoreCase = true)
+                ) {
+                    recordWorkerRenameAlias(context, rawEmpName, rawKey)
+                }
                 val key = resolveCanonicalExistingOrNew(normalizeWorkerKey(rawKey, rawEmpName))
                 if (key.isBlank()) return@forEach
                 if (rawKey.isBlank() || rawKey.equals("default", ignoreCase = true)) {
@@ -3374,7 +3448,7 @@ object SyncManager {
                     defaultAliasTargets["default"]?.let { return it }
                     if (recoveredKeys.size == 1) return recoveredKeys.first()
                 }
-                return resolveCanonicalExistingOrNew(trimmed)
+                return resolveCanonicalExistingOrNew(resolveLocalWorkerNameFromCloud(context, trimmed))
             }
 
             suspend fun resolveWorkerDbForChild(rawKey: String): AppDatabase? {
@@ -4647,7 +4721,20 @@ object SyncManager {
     private suspend fun enqueue(context: Context, type: String, user: String?, operation: String, payload: String) {
         ensureInitializedOffline(context)
         val dao = db(context).syncDao()
-        enqueueInternal(dao, type, operation, user?.trim().orEmpty().ifBlank { "default" }, payload)
+        val requestedKey = user?.trim().orEmpty().ifBlank { "default" }
+        val workerScoped = type in setOf(
+            "WORKER", "TRANSACTION", "SALARY_HISTORY", "SPENDING_HISTORY",
+            "LEAVE", "PIECE_TYPE", "CURRENCY"
+        )
+        val resolvedKey = if (workerScoped) resolveCloudWorkerKey(context, requestedKey) else requestedKey
+        val resolvedPayload = if (workerScoped) {
+            try {
+                JSONObject(payload).put("local_worker_key", resolvedKey).toString()
+            } catch (_: Exception) {
+                payload
+            }
+        } else payload
+        enqueueInternal(dao, type, operation, resolvedKey, resolvedPayload)
         SyncScheduler.scheduleOneTimeSync(context)
     }
 
