@@ -289,15 +289,20 @@ object SalaryCalculationEngine {
         priorGrossEarned: Double,
         priorAbsenceDeduction: Double
     ): DailyApprovalAwareEarnings {
-        val firstApprovalDate = dailyReportApprovals.asSequence()
-            .map { startOfDayMs(it.reportDate) }
-            .filter { it >= startOfDayMs(startDateMs) && it < accrualEndExclusiveMs }
-            .minOrNull() ?: return DailyApprovalAwareEarnings(
+        val activationDate = settings.dailyApprovalStartDate?.let(::startOfDayMs)
+            ?: return DailyApprovalAwareEarnings(
                 grossEarned = if (isPieceMode) legacyAutoAccrued else priorGrossEarned,
                 absenceDeductions = if (isPieceMode) 0.0 else priorAbsenceDeduction,
                 netEarned = legacyAutoAccrued
             )
-        val boundary = maxOf(startOfDayMs(startDateMs), firstApprovalDate)
+        if (activationDate >= accrualEndExclusiveMs) {
+            return DailyApprovalAwareEarnings(
+                grossEarned = if (isPieceMode) legacyAutoAccrued else priorGrossEarned,
+                absenceDeductions = if (isPieceMode) 0.0 else priorAbsenceDeduction,
+                netEarned = legacyAutoAccrued
+            )
+        }
+        val boundary = maxOf(startOfDayMs(startDateMs), activationDate)
 
         val legacyGrossBeforeBoundary: Double
         val legacyAbsenceBeforeBoundary: Double
