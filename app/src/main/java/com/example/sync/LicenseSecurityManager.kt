@@ -26,7 +26,7 @@ object LicenseSecurityManager {
     private const val TAG = "LicenseSecurity"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val HMAC_KEY_ALIAS = "smart_worker_license_hmac_v1"
-    private val jvmFallbackHmacKey: SecretKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    private val jvmFallbackHmacKeyLazy: SecretKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "HmacSHA256")
     }
     private const val PREFS_SEAL = "license_integrity_seal_v1"
@@ -347,5 +347,5 @@ object LicenseSecurityManager {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackHmacKey(): SecretKey = jvmFallbackHmacKey
+    private fun getJvmFallbackHmacKey(): SecretKey = jvmFallbackHmacKeyLazy
 }
