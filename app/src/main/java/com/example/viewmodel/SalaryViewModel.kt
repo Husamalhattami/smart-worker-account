@@ -3048,6 +3048,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 activeUser.value?.let { curr ->
                     if (curr.isNotBlank()) usersSet.add(curr.trim())
                 }
+                if (SyncManager.isPendingWorkerCloudDeletion(getApplication(), trimmedName)) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ يوجد حذف سحابي معلّق لعامل بهذا الاسم. أجرِ المزامنة أولاً قبل إعادة استخدام الاسم.")
+                    }
+                    return@launch
+                }
                 if (usersSet.any { it.equals(trimmedName, ignoreCase = true) }) {
                     withContext(Dispatchers.Main) {
                         _userNotice.tryEmit("⚠️ يوجد عامل مسجل بهذا الاسم بالفعل. استخدم حساب العامل الموجود بدلاً من إنشاء نسخة مكررة.")
@@ -3535,12 +3541,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     logoutUser()
                 }
             }
+            val stableCloudWorkerKey = SyncManager.resolveCloudWorkerKey(getApplication(), trimmedName)
             val cloudDeleteQueued = withContext(Dispatchers.IO) {
                 try {
                     SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
-                    SyncManager.clearWorkerRenameAlias(getApplication(), trimmedName)
+                    val aliasCleared = SyncManager.clearWorkerRenameAlias(
+                        getApplication(), trimmedName, expectedCloudWorkerKey = stableCloudWorkerKey
+                    )
+                    if (!aliasCleared) {
+                        throw IllegalStateException("Worker cloud identity alias could not be cleared")
+                    }
+                    true
                 } catch (e: Exception) {
                     Log.e("SalaryViewModel", "Worker deleted locally but cloud deletion could not be queued for $trimmedName", e)
+                    SyncManager.markPendingWorkerCloudDeletion(
+                        getApplication(), trimmedName, stableCloudWorkerKey
+                    )
                     false
                 }
             }
