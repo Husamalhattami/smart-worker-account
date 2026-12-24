@@ -75,8 +75,9 @@ data class CompanySettings(
 data class ConfigurableTrialPolicy(
     val individualMaxWorkers: Int = 1,
     val enterpriseMaxWorkers: Int = 3,
-    val trialDurationDays: Int = 7,
-    val trialOperationsLimit: Int = 150
+    val trialDurationDays: Int = 5,
+    val trialOperationsLimit: Int = 20,
+    val trialMode: String = "BOTH_FIRST_EXPIRES"
 ) {
     fun maxWorkersForTier(tier: String): Int {
         return if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
@@ -90,7 +91,8 @@ data class ConfigurableTrialPolicy(
         .put("individualMaxWorkers", individualMaxWorkers.coerceAtLeast(1))
         .put("enterpriseMaxWorkers", enterpriseMaxWorkers.coerceAtLeast(1))
         .put("trialDurationDays", trialDurationDays.coerceAtLeast(1))
-        .put("trialOperationsLimit", trialOperationsLimit.coerceAtLeast(1))
+        .put("trialOperationsLimit", trialOperationsLimit.coerceAtLeast(0))
+        .put("trialMode", trialMode.uppercase())
 
     companion object {
         fun fromJson(obj: JSONObject?): ConfigurableTrialPolicy {
@@ -98,8 +100,10 @@ data class ConfigurableTrialPolicy(
             return ConfigurableTrialPolicy(
                 individualMaxWorkers = obj.optInt("individualMaxWorkers", 1).coerceAtLeast(1),
                 enterpriseMaxWorkers = obj.optInt("enterpriseMaxWorkers", 3).coerceAtLeast(1),
-                trialDurationDays = obj.optInt("trialDurationDays", 7).coerceAtLeast(1),
-                trialOperationsLimit = obj.optInt("trialOperationsLimit", 150).coerceAtLeast(1)
+                trialDurationDays = obj.optInt("trialDurationDays", 5).coerceAtLeast(1),
+                trialOperationsLimit = obj.optInt("trialOperationsLimit", 20).coerceAtLeast(0),
+                trialMode = obj.optString("trialMode", "BOTH_FIRST_EXPIRES").uppercase()
+                    .takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") } ?: "BOTH_FIRST_EXPIRES"
             )
         }
     }
@@ -134,8 +138,10 @@ data class GuestTrialState(
         if (!isGuestTrialActive) return false
         if (!serverTrialRejectedReason.isNullOrBlank()) return true
         val effectiveEnd = if (endsAtMs > 0L) endsAtMs else startedAtMs + policy.trialDurationDays * ONE_DAY_MS
-        val timeExpired = startedAtMs > 0L && nowMs > effectiveEnd
-        val opsExpired = policy.trialOperationsLimit > 0 && operationsUsed >= policy.trialOperationsLimit
+        val mode = policy.trialMode.uppercase()
+        val timeExpired = mode in setOf("DAYS", "BOTH_FIRST_EXPIRES") && startedAtMs > 0L && nowMs >= effectiveEnd
+        val opsExpired = mode in setOf("OPERATIONS", "BOTH_FIRST_EXPIRES") &&
+            policy.trialOperationsLimit > 0 && operationsUsed >= policy.trialOperationsLimit
         return timeExpired || opsExpired
     }
 
@@ -147,7 +153,7 @@ data class GuestTrialState(
     }
 
     fun remainingOperations(policy: ConfigurableTrialPolicy): Int {
-        return (policy.trialOperationsLimit - operationsUsed).coerceAtLeast(0)
+        return if (policy.trialOperationsLimit <= 0) -1 else (policy.trialOperationsLimit - operationsUsed).coerceAtLeast(0)
     }
 
     companion object {
@@ -366,14 +372,25 @@ object GuestTrialManager {
         operationsUsed: Int,
         operationsLimit: Int,
         maxWorkers: Int,
+        trialMode: String = "BOTH_FIRST_EXPIRES",
         rejectedReason: String? = null
     ): GuestTrialState {
         val normalizedTier = normalizeTier(lockedTier)
         val policy = loadPolicy(prefs)
+        val normalizedMode = trialMode.uppercase().takeIf { it in setOf("DAYS", "OPERATIONS", "BOTH_FIRST_EXPIRES") }
+            ?: "BOTH_FIRST_EXPIRES"
         val updatedPolicy = if (normalizedTier == AccountTier.ENTERPRISE) {
-            policy.copy(enterpriseMaxWorkers = maxWorkers.coerceAtLeast(1), trialOperationsLimit = operationsLimit.coerceAtLeast(1))
+            policy.copy(
+                enterpriseMaxWorkers = maxWorkers.coerceAtLeast(1),
+                trialOperationsLimit = if (normalizedMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
+                trialMode = normalizedMode
+            )
         } else {
-            policy.copy(individualMaxWorkers = maxWorkers.coerceAtLeast(1), trialOperationsLimit = operationsLimit.coerceAtLeast(1))
+            policy.copy(
+                individualMaxWorkers = maxWorkers.coerceAtLeast(1),
+                trialOperationsLimit = if (normalizedMode == "DAYS") 0 else operationsLimit.coerceAtLeast(0),
+                trialMode = normalizedMode
+            )
         }
         savePolicy(prefs, updatedPolicy)
 
