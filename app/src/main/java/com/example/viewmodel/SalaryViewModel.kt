@@ -5142,8 +5142,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (!monthlySalary.isFinite() || monthlySalary <= 0.0) {
-                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
+            val roundedSalary = MoneyUtils.roundMoney2(monthlySalary)
+            if (!monthlySalary.isFinite() || roundedSalary <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح لا يقل عن 0.01")
                 return@launch
             }
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
@@ -5157,7 +5158,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingList = repository.getAllSalaryHistoriesDirect()
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
-            if (currentSettings.monthlySalary.isFinite() && currentSettings.monthlySalary > 0.0 &&
+            if (currentSettings.monthlySalary.isFinite() &&
+                MoneyUtils.roundMoney2(currentSettings.monthlySalary) > 0.0 &&
                 effectiveMidnight > startMidnight &&
                 !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
@@ -5175,7 +5177,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingSameDay = existingList.firstOrNull {
                 !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
             }
-            val roundedSalary = MoneyUtils.roundMoney2(monthlySalary)
             val history = SalaryHistory(
                 id = existingSameDay?.id ?: 0,
                 monthlySalary = roundedSalary,
@@ -5244,8 +5245,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (!dailyAmount.isFinite() || dailyAmount <= 0.0) {
-                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
+            val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
+            if (!dailyAmount.isFinite() || roundedAmount <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح لا يقل عن 0.01")
                 return@launch
             }
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
@@ -5259,7 +5261,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingList = repository.getAllSpendingHistoriesDirect()
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
-            if (currentSettings.standardSpendingAmount.isFinite() && currentSettings.standardSpendingAmount > 0.0 &&
+            if (currentSettings.standardSpendingAmount.isFinite() &&
+                MoneyUtils.roundMoney2(currentSettings.standardSpendingAmount) > 0.0 &&
                 effectiveMidnight > startMidnight &&
                 !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
@@ -5276,7 +5279,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingSameDay = existingList.firstOrNull {
                 !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
             }
-            val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
             val history = SpendingHistory(
                 id = existingSameDay?.id ?: 0,
                 dailyAmount = roundedAmount,
