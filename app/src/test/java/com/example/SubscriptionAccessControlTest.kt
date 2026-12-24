@@ -60,6 +60,14 @@ class SubscriptionAccessControlTest {
     }
 
     @Test
+    fun missingLocalAccountFailsClosedForWritesAndWorkerCreation() {
+        assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, null))
+        assertFalse(SyncManager.canPerformWriteOperation(context, null))
+        assertFalse(SyncManager.canCreateAdditionalWorker(context, null, 0))
+        assertEquals(0L, SyncManager.remainingTrialOrAccessDays(context, null))
+    }
+
+    @Test
     fun trialExpiresByDaysAndRespectsGracePeriodThenBlocksWrites() = runTest {
         var fakeWallMs = 1_700_000_000_000L
         var fakeElapsedMs = 10_000L
