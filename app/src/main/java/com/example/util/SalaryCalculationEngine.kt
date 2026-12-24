@@ -513,7 +513,7 @@ object SalaryCalculationEngine {
                 type = "OPENING_BALANCE",
                 amount = safeSignedAmount(settings.openingBalance),
                 timestamp = startMidnightMs,
-                voiceText = if (settings.openingBalance >= 0) "رصيد افتتاحي أول المدة (له)" else "رصيد افتتاحي أول المدة (عليه)"
+                voiceText = if (safeSignedAmount(settings.openingBalance) >= 0) "رصيد افتتاحي أول المدة (له)" else "رصيد افتتاحي أول المدة (عليه)"
             )
         } else null
 
@@ -699,7 +699,7 @@ object SalaryCalculationEngine {
             isFirstPeriod = false
         }
 
-        val openingChanged = kotlin.math.abs(settings.openingBalance - finalSettlementNet) > 0.01
+        val openingChanged = kotlin.math.abs(safeSignedAmount(settings.openingBalance) - finalSettlementNet) > 0.01
         return SettlementRepairResult(
             updatedSettlements = updatedSettlements,
             updatedOpeningBalance = if (openingChanged) finalSettlementNet else null,
