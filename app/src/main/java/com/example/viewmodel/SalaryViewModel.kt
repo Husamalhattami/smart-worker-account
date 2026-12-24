@@ -718,11 +718,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val cloudSyncQueued = try {
                 withContext(Dispatchers.IO) {
                     val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
-                    if (settings != null) {
-                        SyncManager.enqueueWorkerSettings(
-                            getApplication(), trimmed, settings, isArchived = true
-                        )
-                    }
+                        ?: throw IllegalStateException("Worker settings are missing")
+                    SyncManager.enqueueWorkerSettings(
+                        getApplication(), trimmed, settings, isArchived = true
+                    )
                 }
                 true
             } catch (e: Exception) {
@@ -774,11 +773,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _archivedWorkers.value = updated
             val cloudSyncQueued = try {
                 val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
-                if (settings != null) {
-                    SyncManager.enqueueWorkerSettings(
-                        getApplication(), trimmed, settings, isArchived = false
-                    )
-                }
+                    ?: throw IllegalStateException("Worker settings are missing")
+                SyncManager.enqueueWorkerSettings(
+                    getApplication(), trimmed, settings, isArchived = false
+                )
                 true
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Failed to enqueue worker restore state for $trimmed", e)
