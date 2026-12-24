@@ -242,6 +242,12 @@ object EmployeeRegistryManager {
             val trimmed = name.trim()
             if (trimmed.isNotBlank() && num >= FIRST_EMPLOYEE_NUMBER) {
                 used.add(num)
+                // A cloud rename may move the same locked number to a new display name.
+                // Remove stale aliases for that number before recording its current name.
+                val staleNames = workerMap.entries
+                    .filter { it.value == num && !it.key.equals(trimmed, ignoreCase = true) }
+                    .map { it.key }
+                staleNames.forEach { workerMap.remove(it) }
                 if (workerMap.keys.none { it.equals(trimmed, ignoreCase = true) }) {
                     workerMap[trimmed] = num
                 }
