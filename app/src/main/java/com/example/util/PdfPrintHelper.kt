@@ -276,7 +276,7 @@ object PdfPrintHelper {
         }
 
         // Calculate opening balance at report start date
-        val openingTx = activeAllTransactions.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeAllTransactions.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val initialOpeningAmount = openingTx?.amount ?: settings.openingBalance
         val initialStartDateMs = openingTx?.timestamp ?: settings.startWorkDate
 
@@ -326,7 +326,7 @@ object PdfPrintHelper {
                             SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMs
                         }
                         for (tx in dayAbsTxs) {
-                            val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                            val absHours = AbsenceHours.normalize(tx.amount)
                             priorAbsenceDeduction += absHours * (dayDailyWage / 12.0)
                         }
                     }
@@ -428,7 +428,7 @@ object PdfPrintHelper {
                         pieceWorkDaysSet.add(dayMidnight)
                     }
                     "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                        val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                        val absHours = AbsenceHours.normalize(tx.amount)
                         absenceHoursTotal += absHours
                         val absDed = absHours * (dayDailyWage / 12.0)
                         if (isTodayDay) {
@@ -1070,7 +1070,7 @@ object PdfPrintHelper {
                                 runningBalance += tx.amount
                             }
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absHours = AbsenceHours.normalize(tx.amount)
                                 val absDed = absHours * (dayDailyWage / 12.0)
                                 if (matchesFilter && !isTodaySumRow) sMonthAbsences += absDed
                                 if (!isTodaySumRow) runningBalance -= absDed
@@ -1362,7 +1362,7 @@ object PdfPrintHelper {
                                     }
                                 }
                                 "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                                    val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                    val absHours = AbsenceHours.normalize(tx.amount)
                                     val absDed = absHours * (dayDailyWage / 12.0)
                                     val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
                                     noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
@@ -1537,7 +1537,7 @@ object PdfPrintHelper {
                             "DEPOSIT" -> runningBalance += tx.amount
                             "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += tx.amount
                             "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
-                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absHours = AbsenceHours.normalize(tx.amount)
                                 runningBalance -= absHours * (dayDailyWage / 12.0)
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
@@ -1576,7 +1576,7 @@ object PdfPrintHelper {
                                 drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
                             }
                             "ABSENCE" -> {
-                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absHours = AbsenceHours.normalize(tx.amount)
                                 val absDed = absHours * (dayDailyWage / 12.0)
                                 val durationText = if (absHours >= 12.0 || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours))})"
                                 noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
