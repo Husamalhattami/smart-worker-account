@@ -248,6 +248,46 @@ class MessageTemplateAndReferralTest {
     }
 
     @Test
+    fun rewardSmsRetryUsesCurrentBeneficiaryPhoneWhenStoredRequestPhoneIsStale() {
+        assertEquals(
+            "+967770000001",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "user@example.com",
+                rewardTarget = "INVITED",
+                referrerPhone = "+967770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+        assertEquals(
+            "770000002",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "not-a-phone",
+                rewardTarget = "REFERRER",
+                referrerPhone = "770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+        assertEquals(
+            "",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "user@example.com",
+                rewardTarget = "INVITED",
+                referrerPhone = "",
+                invitedPhone = "not-a-phone"
+            )
+        )
+        assertEquals(
+            "770000003",
+            InviteReferralHelper.resolveSmsRetryPhone(
+                storedPhone = "770000003",
+                rewardTarget = "INVITED",
+                referrerPhone = "+967770000002",
+                invitedPhone = "+967770000001"
+            )
+        )
+    }
+
+    @Test
     fun rewardSmsQueueStatusDoesNotTreatSkippedRequestsAsQueued() {
         assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("PENDING"))
         assertTrue(InviteReferralHelper.isRewardSmsRequestQueued("FAILED"))
