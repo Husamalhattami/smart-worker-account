@@ -70,7 +70,7 @@ class DailyReportApprovalBackupCodecTest {
         val decodedSettings = CompressedJsonBackupCodec.decodeFromJson(
             CompressedJsonBackupCodec.encodeToJson(payload(approval))
         ).workers.single().settings
-        assertEquals(1_799_971_200_000L, decodedSettings.dailyApprovalStartDate)
+        assertEquals(1_799_971_200_000L, decodedSettings.dailyApprovalStartDate ?: -1L)
     }
 
     @Test
