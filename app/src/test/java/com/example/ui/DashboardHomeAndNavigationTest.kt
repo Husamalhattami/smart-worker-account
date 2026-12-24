@@ -262,4 +262,23 @@ class DashboardHomeAndNavigationTest {
         assertEquals(1, shareCount)
     }
 
+    @Test
+    fun emptyRecentTransactionFeedShowsLocalizedHeaderAndState() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                TransactionsFeedSection(
+                    transactions = emptyList(),
+                    currency = "ر.ي",
+                    isPlayingId = null,
+                    onPlayVoice = {},
+                    onStopAudio = {},
+                    onCardClick = {},
+                    appLanguage = "en"
+                )
+            }
+        }
+        composeRule.onNodeWithText("Recent transactions 📜").assertIsDisplayed()
+        composeRule.onNodeWithText("No transactions recorded yet").assertIsDisplayed()
+    }
+
 }
