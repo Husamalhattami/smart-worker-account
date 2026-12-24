@@ -633,7 +633,7 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val fixedReleaseGuard = Regex("""if:\s*success\(\)\s*&&\s*steps\.build\.outcome\s*==\s*['"]success['"]\s*&&\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
+        val fixedReleaseGuard = Regex("""if:\s*github\.event_name\s*==\s*['"]push['"]\s*&&\s*github\.ref\s*==\s*['"]refs/heads/main['"]\s*&&\s*success\(\)\s*&&\s*steps\.build\.outcome\s*==\s*['"]success['"]\s*&&\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
         val workflowFile = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
             .map { File(it, ".github/workflows/build-debug-apk.yml") }
             .firstOrNull { candidate ->
