@@ -3473,7 +3473,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }.timeInMillis
 
                 val existingSettlement = repository.getTransactionByClientUuid(settlementClientUuid)
-                if (existingSettlement != null && currentSettings.startWorkDate >= nextPeriodStartMs) {
+                if (existingSettlement != null && !existingSettlement.isDeleted &&
+                    currentSettings.startWorkDate >= nextPeriodStartMs
+                ) {
                     // Re-enqueue idempotently so a previous interruption cannot strand the closure offline.
                     SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
                     SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, currentSettings)
