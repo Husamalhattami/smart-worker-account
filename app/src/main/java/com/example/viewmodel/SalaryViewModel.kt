@@ -3437,15 +3437,31 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Explicitly Settle and Lock current active period: turns current net balance into new opening balance, resets active counters
+    private val settlementMutex = Mutex()
+
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
-            if (!enforceWriteAccess()) return@launch
-            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
-            val txList = repository.getAllTransactionsDirect()
-            val salaryHistories = repository.getAllSalaryHistoriesDirect()
-            val leaves = repository.getAllLeavesDirect()
+            settlementMutex.withLock {
+                if (!enforceWriteAccess()) return@withLock
+                val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                val txList = repository.getAllTransactionsDirect()
+                val salaryHistories = repository.getAllSalaryHistoriesDirect()
+                val leaves = repository.getAllLeavesDirect()
+                val periodStartMs = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
+                val requestedCutoffEndMs = SalaryCalculationEngine.endOfDayMs(cutOffDateMs)
+                if (requestedCutoffEndMs < periodStartMs) {
+                    _userNotice.tryEmit("⚠️ هذه الفترة سبق إقفالها. لا يمكن إنشاء تصفية مكررة لنفس الفترة.")
+                    return@withLock
+                }
+                if (txList.any {
+                    !it.isDeleted && it.type == "SETTLEMENT" &&
+                        it.timestamp in periodStartMs..requestedCutoffEndMs
+                }) {
+                    _userNotice.tryEmit("⚠️ توجد تصفية مسجلة بالفعل لهذه الفترة. راجع سجل الإقفالات قبل المتابعة.")
+                    return@withLock
+                }
 
-            val plan = SalaryCalculationEngine.computeSettlementPlan(
+                val plan = SalaryCalculationEngine.computeSettlementPlan(
                 settings = currentSettings,
                 txList = txList,
                 salaryHistories = salaryHistories,
@@ -3487,8 +3503,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
             repairSettlementBalancesIfNeeded(repository)
             val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
-            _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح")
-            speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
+                _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح")
+                speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
+            }
         }
     }
 
