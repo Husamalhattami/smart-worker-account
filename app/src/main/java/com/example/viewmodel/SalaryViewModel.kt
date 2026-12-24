@@ -3250,11 +3250,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun renameWorker(oldName: String, newName: String) {
         val oldTrim = oldName.trim()
         val newTrim = newName.trim()
-        if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim == newTrim) return
+        if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim.equals(newTrim, ignoreCase = true)) return
+        if (newTrim.length > 80) {
+            _userNotice.tryEmit("⚠️ اسم العامل طويل جداً. الحد الأقصى 80 حرفاً.")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (!enforceWriteAccess()) return@launch
             try {
                 val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+                if (usersSet.none { it.equals(oldTrim, ignoreCase = true) }) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ العامل المراد تعديل اسمه غير موجود ضمن الحسابات المسجلة.")
+                    }
+                    return@launch
+                }
                 if (usersSet.any { it.equals(newTrim, ignoreCase = true) && !it.equals(oldTrim, ignoreCase = true) }) {
                     withContext(Dispatchers.Main) {
                         _userNotice.tryEmit("⚠️ يوجد موظف آخر بنفس الاسم ($newTrim).")
