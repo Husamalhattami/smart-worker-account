@@ -4524,6 +4524,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة إنتاج بتاريخ داخلها.")
                 return@launch
             }
+            if (isDailyReportApproved(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 تقرير هذا اليوم معتمد وثابت. لا يمكن إضافة إنتاج إليه.")
+                return@launch
+            }
             val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
             val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(normalizedUnitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
@@ -4567,6 +4571,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return SalaryCalculationEngine.isFinancialDateClosed(timestampMs, repository.getAllTransactionsDirect())
     }
 
+    /** Daily approvals freeze their source-day transactions so the saved snapshot stays immutable. */
+    private suspend fun isDailyReportApproved(timestampMs: Long): Boolean {
+        val dayStart = SalaryCalculationEngine.startOfDayMs(timestampMs)
+        return repository.getDailyReportApprovalForDate(dayStart) != null
+    }
+
     // Add Direct Transaction
     fun addTransaction(
         type: String,
@@ -4581,6 +4591,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
             if (isFinancialDateClosed(transactionTimestamp)) {
                 _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة عملية بتاريخ داخلها.")
+                return@launch
+            }
+            if (isDailyReportApproved(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 تقرير هذا اليوم معتمد وثابت. لا يمكن إضافة عملية إليه.")
                 return@launch
             }
             if (type !in setOf("SPENDING", "DRAW", "DEPOSIT", "ABSENCE", "BONUS", "DEDUCTION")) {
@@ -4786,6 +4800,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
                 return@launch
             }
+            if (isDailyReportApproved(currentTx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف عملية من تقرير يومي معتمد وثابت.")
+                return@launch
+            }
             if (!SalaryCalculationEngine.canDeleteFinancialTransaction(currentTx, currentTransactions)) {
                 _userNotice.tryEmit(
                     if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(currentTx)) {
@@ -4847,8 +4865,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 لا يمكن تعديل الرصيد الافتتاحي أو حركة التصفية.")
                 return@launch
             }
-            if (isFinancialDateClosed(oldTx.timestamp)) {
-                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة.")
+            if (isFinancialDateClosed(oldTx.timestamp) || isFinancialDateClosed(tx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة أو نقلها إليها.")
+                return@launch
+            }
+            if (isDailyReportApproved(oldTx.timestamp) || isDailyReportApproved(tx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من تقرير يومي معتمد أو نقلها إلى يوم معتمد.")
                 return@launch
             }
             val normalizedPiecePrice = if (tx.type == "PIECE_WORK" && tx.pieceUnitPrice.isFinite()) {
