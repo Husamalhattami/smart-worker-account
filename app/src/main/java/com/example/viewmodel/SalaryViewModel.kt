@@ -3098,6 +3098,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
                 var cloudSyncQueued = true
+                val initialPiecesToSync = mutableListOf<PieceType>()
                 if (resolvedWorkMode == "PIECE" && initialPieces.isNotEmpty()) {
                     val existingPieces = newRepo.getAllPieceTypesDirect().toMutableList()
                     initialPieces.forEach { (pieceName, unitPrice) ->
@@ -3114,21 +3115,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                                 newRepo.insertPieceType(it)
                                 existingPieces.add(it)
                             }
-                            try {
-                                SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
-                            } catch (syncError: Exception) {
-                                cloudSyncQueued = false
-                                Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
-                            }
+                            initialPiecesToSync.add(piece)
                         }
                     }
                 }
-                // Queue the worker only after its local settings and initial piece types are saved.
+                // Queue the worker before its child piece rows, after all local setup is complete.
                 try {
                     SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
                 } catch (syncError: Exception) {
                     cloudSyncQueued = false
                     Log.e("SalaryViewModel", "Failed to queue new worker settings for $trimmedName", syncError)
+                }
+                initialPiecesToSync.forEach { piece ->
+                    try {
+                        SyncManager.enqueuePieceType(getApplication(), trimmedName, piece)
+                    } catch (syncError: Exception) {
+                        cloudSyncQueued = false
+                        Log.e("SalaryViewModel", "Failed to queue initial piece type for $trimmedName", syncError)
+                    }
                 }
                 usersSet.add(trimmedName)
                 sharedPrefs.edit()
