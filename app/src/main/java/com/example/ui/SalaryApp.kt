@@ -1057,7 +1057,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             BalanceDial(
                 metrics = metricsState,
                 currency = currentCurrency,
-                onSpeakClick = { viewModel.announceFinancialStatus() }
+                onSpeakClick = { viewModel.announceFinancialStatus() },
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             // --- CORE STATS SECTION (Color Coded Cards) ---
@@ -2511,6 +2512,7 @@ fun BalanceDial(
     metrics: SalaryMetrics,
     currency: String,
     onSpeakClick: () -> Unit,
+    appLanguage: String = "ar",
     modifier: Modifier = Modifier
 ) {
     val borderArcColor = LocalAppColors.current.border
@@ -2612,9 +2614,9 @@ fun BalanceDial(
                 else -> Color.Gray
             }
             val balanceTitle = when {
-                isPositive -> "المتبقي لك (له)"
-                isNegative -> "المطلوب عليك (سلف)"
-                else -> "الحساب مصفر"
+                isPositive -> localizedDashboardLabel(appLanguage, "المتبقي لك (له)", "Amount remaining to you", "Montant restant dû", "آپ کے لیے باقی رقم")
+                isNegative -> localizedDashboardLabel(appLanguage, "المطلوب عليك (سلف)", "Amount owed (advances)", "Montant dû (avances)", "واجب الادا رقم (پیشگی)")
+                else -> localizedDashboardLabel(appLanguage, "الحساب مصفر", "Balance settled", "Solde réglé", "حساب صاف")
             }
             val balanceValueStr = when {
                 isPositive -> formatDashboardMoney(metrics.netBalance)
@@ -2650,7 +2652,7 @@ fun BalanceDial(
             ) {
                 Icon(
                     imageVector = Icons.Default.VolumeUp,
-                    contentDescription = "استمع للرصيد المالي بصوت عالي",
+                    contentDescription = localizedDashboardLabel(appLanguage, "استمع للرصيد المالي بصوت عالي", "Listen to your balance", "Écouter votre solde", "اپنا بیلنس سنیں"),
                     tint = EmeraldGreen,
                     modifier = Modifier.size(32.dp)
                 )
