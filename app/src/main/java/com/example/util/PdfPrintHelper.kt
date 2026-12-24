@@ -299,7 +299,7 @@ object PdfPrintHelper {
         }
 
         // Calculate opening balance at report start date
-        val openingTx = activeAllTransactions.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeAllTransactions.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val initialOpeningAmount = openingTx?.amount?.takeIf { it.isFinite() } ?: settings.openingBalance.takeIf { it.isFinite() } ?: 0.0
         val initialStartDateMs = openingTx?.timestamp ?: settings.startWorkDate
 
@@ -1127,7 +1127,7 @@ object PdfPrintHelper {
                                 runningBalance -= tx.amount
                             }
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absHours = AbsenceHours.normalize(tx.amount)
                                 val absDed = absHours * (dayDailyWage / 12.0)
                                 if (matchesFilter && !isTodaySumRow) sMonthAbsences += absDed
                                 if (!isTodaySumRow) runningBalance -= absDed
@@ -1608,7 +1608,7 @@ object PdfPrintHelper {
                             "DEDUCTION" -> runningBalance -= tx.amount
                             "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                             "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
-                                val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
+                                val absHours = AbsenceHours.normalize(tx.amount)
                                 runningBalance -= absHours * (dayDailyWage / 12.0)
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
