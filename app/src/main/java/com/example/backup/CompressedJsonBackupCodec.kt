@@ -504,7 +504,7 @@ object CompressedJsonBackupCodec {
                             netEarned = a.optDouble("netEarned", 0.0),
                             currency = a.optString("currency", settings.currency),
                             workMode = a.optString("workMode", settings.workMode),
-                            createdByUserId = a.optString("createdByUserId", "").takeIf { it.isNotBlank() },
+                            createdByUserId = if (a.isNull("createdByUserId")) null else a.optString("createdByUserId", "").trim().takeIf { it.isNotBlank() },
                             syncState = "PENDING"
                         )
                     )
