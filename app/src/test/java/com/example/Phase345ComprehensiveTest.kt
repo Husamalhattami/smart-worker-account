@@ -9,7 +9,11 @@ import com.example.backup.GzipJsonBackupPayload
 import com.example.backup.GzipJsonWorkerPayload
 import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
+import com.example.data.LeaveRecord
+import com.example.data.PieceType
+import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
+import com.example.data.SpendingHistory
 import com.example.data.Transaction
 import com.example.sync.AccountTier
 import com.example.util.CompanySettings
@@ -36,6 +40,56 @@ class Phase345ComprehensiveTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test
+    fun employeeDeletionGuard_readsSoftDeletedRowsAcrossAllOperationalTables() = kotlinx.coroutines.runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            db.transactionDao().insertTransaction(
+                Transaction(type = "SPENDING", amount = 10.0, isDeleted = true)
+            )
+            db.salaryHistoryDao().insertSalaryHistory(
+                SalaryHistory(monthlySalary = 1000.0, effectiveStartDate = 1L, isDeleted = true)
+            )
+            db.spendingHistoryDao().insertSpendingHistory(
+                SpendingHistory(dailyAmount = 10.0, effectiveStartDate = 1L, isDeleted = true)
+            )
+            db.leaveDao().insertLeave(
+                LeaveRecord(startDate = 1L, endDate = 2L, isDeleted = true)
+            )
+            db.pieceTypeDao().insertPieceType(
+                PieceType(name = "قطعة مؤرشفة", unitPrice = 5.0, isDeleted = true)
+            )
+
+            assertTrue(db.transactionDao().getAllTransactionsDirect().isEmpty())
+            assertTrue(db.salaryHistoryDao().getAllSalaryHistoriesDirect().isEmpty())
+            assertTrue(db.spendingHistoryDao().getAllSpendingHistoriesDirect().isEmpty())
+            assertTrue(db.leaveDao().getAllLeavesDirect().isEmpty())
+            assertTrue(db.pieceTypeDao().getAllPieceTypesDirect().isEmpty())
+
+            val linkedCount =
+                db.transactionDao().getAllTransactionsIncludingDeletedDirect().size +
+                db.salaryHistoryDao().getAllSalaryHistoriesIncludingDeletedDirect().size +
+                db.spendingHistoryDao().getAllSpendingHistoriesIncludingDeletedDirect().size +
+                db.leaveDao().getAllLeavesIncludingDeletedDirect().size +
+                db.pieceTypeDao().getAllPieceTypesIncludingDeletedDirect().size
+
+            assertEquals(5, linkedCount)
+            val decision = EmployeeRegistryManager.checkCanDeleteWorker(
+                transactionCount = 1,
+                salaryHistoryCount = 1,
+                spendingHistoryCount = 1,
+                leaveCount = 1,
+                pieceTypeCount = 1
+            )
+            assertFalse("Soft-deleted audit records must still block physical worker deletion", decision.canDelete)
+            assertEquals(5, decision.totalLinkedRecords)
+        } finally {
+            db.close()
+        }
     }
 
     @Test
