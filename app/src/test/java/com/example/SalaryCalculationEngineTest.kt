@@ -30,6 +30,17 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun settlementMarkerMakesAllEarlierFinancialDatesImmutable() {
+        val cutoff = dayAt(2026, Calendar.MAY, 10, hour = 23)
+        val marker = Transaction(type = "SETTLEMENT", amount = 2500.0, timestamp = cutoff)
+        val txs = listOf(marker)
+        assertTrue(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 10), txs))
+        assertTrue(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 1), txs))
+        assertFalse(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 11), txs))
+        assertFalse(SalaryCalculationEngine.isFinancialDateClosed(dayAt(2026, Calendar.MAY, 10), listOf(marker.copy(isDeleted = true))))
+    }
+
+    @Test
     fun financialLedgerRejectsInvalidAmountsAndIncompletePieceSnapshots() {
         assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
             Transaction(type = "DRAW", amount = Double.NaN)
