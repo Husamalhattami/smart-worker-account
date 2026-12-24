@@ -70,9 +70,9 @@ class DailyDuesRolloverAndStatementTest {
         )
         val approvals = listOf(
             DailyReportApproval(
-                reportDate = day2, approvedAt = day3,
+                reportDate = day3, approvedAt = day4,
                 reportSnapshotJson = """{"schemaVersion":1}""",
-                grossEarned = 2_000.0, deductions = 0.0, netEarned = 2_000.0,
+                grossEarned = 3_000.0, deductions = 0.0, netEarned = 3_000.0,
                 currency = "ريال", workMode = "PIECE"
             )
         )
@@ -98,7 +98,7 @@ class DailyDuesRolloverAndStatementTest {
         )
         val approvals = listOf(
             DailyReportApproval(
-                reportDate = day2, approvedAt = day3,
+                reportDate = day3, approvedAt = day4,
                 reportSnapshotJson = """{"schemaVersion":1}""",
                 grossEarned = 100.0, deductions = 20.0, netEarned = 80.0,
                 currency = "ريال", workMode = "MONTHLY"
