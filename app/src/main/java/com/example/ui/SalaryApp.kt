@@ -2611,8 +2611,8 @@ fun BalanceDial(
                 else -> "الحساب مصفر"
             }
             val balanceValueStr = when {
-                isPositive -> "${metrics.netBalance.toInt()}"
-                isNegative -> "${Math.abs(metrics.netBalance.toInt())}-"
+                isPositive -> formatDashboardMoney(metrics.netBalance)
+                isNegative -> "${formatDashboardMoney(Math.abs(metrics.netBalance))}-"
                 else -> "0"
             }
             Text(
