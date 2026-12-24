@@ -157,9 +157,12 @@ object SalaryCalculationEngine {
         if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return true
         if (tx.type == "ABSENCE") return tx.amount.isFinite() && (tx.amount == 0.0 || (tx.amount in 0.0..12.0 && MoneyUtils.roundMoney2(tx.amount) > 0.0))
         if (tx.type == "PIECE_WORK") {
+            if (!tx.pieceQuantity.isFinite() || tx.pieceQuantity < 0.0 ||
+                !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice < 0.0
+            ) return false
             if (hasValidPieceWorkSnapshot(tx)) return resolvePieceWorkAmount(tx) > 0.0
             // Legacy local rows may contain a stored amount without a complete unit-price snapshot.
-            return tx.amount.isFinite() && MoneyUtils.roundMoney2(tx.amount) > 0.0
+            return MoneyUtils.roundMoney2(tx.amount) > 0.0
         }
         return tx.type in setOf("SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION") &&
             tx.amount.isFinite() && MoneyUtils.roundMoney2(tx.amount) > 0.0
@@ -167,7 +170,9 @@ object SalaryCalculationEngine {
 
     /** Use quantity × unit price as the authoritative value for structured piece-work rows. */
     fun resolvePieceWorkAmount(tx: Transaction): Double {
-        if (tx.type != "PIECE_WORK") return 0.0
+        if (tx.type != "PIECE_WORK" || !tx.pieceQuantity.isFinite() || tx.pieceQuantity < 0.0 ||
+            !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice < 0.0
+        ) return 0.0
         if (hasValidPieceWorkSnapshot(tx)) {
             val raw = tx.pieceQuantity * MoneyUtils.roundMoney2(tx.pieceUnitPrice)
             if (!raw.isFinite() || raw <= 0.0) return 0.0
