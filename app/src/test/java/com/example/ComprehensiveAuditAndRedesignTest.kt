@@ -631,12 +631,10 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val candidates = listOf(
-            File(".github/workflows/build-debug-apk.yml"),
-            File("../.github/workflows/build-debug-apk.yml")
-        )
-        val workflowFile = candidates.firstOrNull { it.exists() }
-            ?: error("Missing .github/workflows/build-debug-apk.yml")
+        val repoRoot = generateSequence(File(System.getProperty("user.dir")).canonicalFile) { it.parentFile }
+            .firstOrNull { File(it, ".github/workflows/build-debug-apk.yml").isFile }
+            ?: error("Missing repository root containing .github/workflows/build-debug-apk.yml")
+        val workflowFile = File(repoRoot, ".github/workflows/build-debug-apk.yml")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
