@@ -119,6 +119,28 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun pieceWorkAmountRejectsInvalidInputsAndRoundsToLedgerPrecision() {
+        assertEquals(1234.58, SalaryCalculationEngine.calculatePieceWorkAmount(1.5, 823.05)!!, 0.001)
+        assertEquals(4000.0, SalaryCalculationEngine.calculatePieceWorkAmount(4.0, 1000.0)!!, 0.001)
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(-1.0, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.NaN, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(Double.POSITIVE_INFINITY, 100.0))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.NaN))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0, Double.POSITIVE_INFINITY))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(1.0e308, 1.0e308))
+        assertNull(SalaryCalculationEngine.calculatePieceWorkAmount(0.0001, 0.0001))
+    }
+
+    @Test
+    fun pieceInputFormattingPreservesFractionalPrecisionForUnchangedEdits() {
+        assertEquals("1.25", SalaryCalculationEngine.formatDecimalInput(1.25))
+        assertEquals("12.345", SalaryCalculationEngine.formatDecimalInput(12.345))
+        assertEquals("1000", SalaryCalculationEngine.formatDecimalInput(1000.0))
+        assertEquals("", SalaryCalculationEngine.formatDecimalInput(Double.NaN))
+    }
+
+    @Test
     fun structuredPieceWorkUsesQuantityAndPriceInsteadOfStaleStoredAmount() {
         val tx = Transaction(
             type = "PIECE_WORK",
