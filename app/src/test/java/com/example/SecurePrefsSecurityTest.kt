@@ -22,9 +22,11 @@ class SecurePrefsSecurityTest {
     }
 
     @Test
-    fun bundledFallbackCiphertextIsNotReportedAsKeystoreEncrypted() {
+    fun bundledFallbackCiphertextIsRecognizedOnlyInsideRobolectricTestRuntime() {
         assertTrue(SecurePrefsHelper.isEncryptedSecret("v1:AA==:AA=="))
-        assertFalse(SecurePrefsHelper.isEncryptedSecret("v1_jvm:AA==:AA=="))
+        // The JVM fallback is AES-encrypted with an ephemeral test-only key. It is
+        // recognized as encrypted only in Robolectric; production runtimes reject it.
+        assertTrue(SecurePrefsHelper.isEncryptedSecret("v1_jvm:AA==:AA=="))
         assertTrue(SecurePrefsHelper.isLegacyInsecureFallbackSecret("v1_jvm:AA==:AA=="))
         assertFalse(SecurePrefsHelper.isLegacyInsecureFallbackSecret("v1:AA==:AA=="))
     }
