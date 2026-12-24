@@ -1271,10 +1271,27 @@ object SupabaseClient : SupabaseTransport {
         referredByCode: String
     ): TransportCallResult<SupabaseSession> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
-        if (!isValidEmailAddress(emailOrPhone)) {
+        val signupContact = normalizeDigitsAndStripBidi(emailOrPhone).trim()
+        if (signupContact.contains("@")) {
+            if (!isValidEmailAddress(signupContact)) {
+                return TransportCallResult.HttpError(
+                    code = 400,
+                    message = "INVALID_EMAIL_FORMAT: يرجى إدخال بريد إلكتروني صحيح",
+                    isRetryable = false
+                )
+            }
+        } else {
+            val (_, canonicalSignupPhone) = normalizeAuthEmail(signupContact)
+            if (!isValidYemeniE164Phone(canonicalSignupPhone)) {
+                return TransportCallResult.HttpError(
+                    code = 400,
+                    message = "INVALID_PHONE_FORMAT: رقم الهاتف اليمني غير صحيح؛ استخدم التسجيل عبر OTP",
+                    isRetryable = false
+                )
+            }
             return TransportCallResult.HttpError(
                 code = 400,
-                message = "INVALID_EMAIL_FORMAT: التسجيل عبر البريد يقبل البريد الإلكتروني فقط؛ استخدم مسار OTP لرقم الهاتف",
+                message = "PHONE_OTP_REQUIRED: التسجيل برقم الهاتف يجب أن يتم عبر التحقق من OTP",
                 isRetryable = false
             )
         }
