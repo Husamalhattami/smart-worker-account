@@ -3678,16 +3678,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     dailyReminderMinute = normalized.reminderMinute,
                     themeMode = normalized.themeMode,
                     appLanguage = normalized.appLanguage,
-                    updatedAt = System.currentTimeMillis(),
-                    syncState = "PENDING"
+                    updatedAt = System.currentTimeMillis()
                 ).also { repository.insertOrUpdateSalarySettings(it) }
             }
 
-            // Keep app preferences consistent across devices through the existing offline-first queue.
-            val worker = activeUser.value?.trim().orEmpty()
-            if (worker.isNotBlank()) {
-                SyncManager.enqueueWorkerSettings(getApplication(), worker, updated)
-            }
+            // Theme, language, voice, and reminder preferences are device-local.
+            // They are intentionally not sent as WORKER data because worker_accounts
+            // has no corresponding columns and the sync RPC ignores unknown fields.
 
             if (dailyReminderEnabled) {
                 ReminderHelper.scheduleDailyReminder(
