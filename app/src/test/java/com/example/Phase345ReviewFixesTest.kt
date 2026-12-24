@@ -101,6 +101,19 @@ class Phase345ReviewFixesTest {
         val payload = org.json.JSONObject(queued.payloadJson)
         assertEquals("اسم قديم", payload.getString("local_worker_key"))
         assertEquals("الاسم الأحدث", payload.getString("employee_name"))
+
+        SyncManager.enqueueTransaction(
+            context,
+            "الاسم الأحدث",
+            Transaction(type = "SPENDING", amount = 75.0),
+            countUsage = false
+        )
+        val childQueued = syncDb.syncDao().getAllQueueItemsDirect().last()
+        assertEquals("اسم قديم", childQueued.localEntityKey)
+        assertEquals(
+            "اسم قديم",
+            org.json.JSONObject(childQueued.payloadJson).getString("local_worker_key")
+        )
     }
 
     // -------------------------------------------------------------------------
