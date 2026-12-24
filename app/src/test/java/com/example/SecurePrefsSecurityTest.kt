@@ -23,6 +23,7 @@ class SecurePrefsSecurityTest {
 
     @Test
     fun bundledFallbackCiphertextIsNotReportedAsKeystoreEncrypted() {
+        assertTrue(SecurePrefsHelper.isEncryptedSecret("v1:AA==:AA=="))
         assertFalse(SecurePrefsHelper.isEncryptedSecret("v1_jvm:AA==:AA=="))
         assertTrue(SecurePrefsHelper.isLegacyInsecureFallbackSecret("v1_jvm:AA==:AA=="))
         assertFalse(SecurePrefsHelper.isLegacyInsecureFallbackSecret("v1:AA==:AA=="))
