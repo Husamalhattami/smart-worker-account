@@ -4103,7 +4103,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
-                if (hasApprovedReportInRange(startMidnight, endMidnight)) {
+                val affectedEnd = if (target.endDate == null || endMidnight > (target.endDate ?: Long.MIN_VALUE)) null
+                    else target.endDate
+                if (hasApprovedReportInRange(startMidnight, affectedEnd)) {
                     _userNotice.tryEmit("🔒 لا يمكن تمديد أو إنهاء إجازة تؤثر على يوم تقريره معتمد.")
                     return@launch
                 }
@@ -4143,8 +4145,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getLeaveByIdDirect(leave.id)
             val combinedStart = minOf(existing?.startDate ?: leave.startDate, leave.startDate)
-            val combinedEnd = if (existing?.endDate == null || leave.endDate == null) null
-                else maxOf(existing.endDate, leave.endDate)
+            val combinedEnd = when {
+                existing == null -> leave.endDate
+                existing.endDate == null || leave.endDate == null -> null
+                else -> maxOf(existing.endDate, leave.endDate)
+            }
             if (hasApprovedReportInRange(combinedStart, combinedEnd)) {
                 _userNotice.tryEmit("🔒 لا يمكن تعديل إجازة تؤثر على يوم تقريره معتمد.")
                 return@launch
