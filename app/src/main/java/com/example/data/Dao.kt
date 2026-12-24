@@ -220,6 +220,9 @@ interface DailyReportApprovalDao {
     @Query("SELECT * FROM daily_report_approvals WHERE reportDate = :reportDate LIMIT 1")
     suspend fun getApprovalForDate(reportDate: Long): DailyReportApproval?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM daily_report_approvals WHERE reportDate >= :startDate AND (:endDate IS NULL OR reportDate <= :endDate))")
+    suspend fun hasApprovalInRange(startDate: Long, endDate: Long?): Boolean
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertApprovalIfAbsent(approval: DailyReportApproval): Long
 
