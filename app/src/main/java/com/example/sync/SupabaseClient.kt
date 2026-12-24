@@ -3725,7 +3725,7 @@ object SupabaseClient : SupabaseTransport {
         return when (val res = callRpc(session, "grant_referral_reward", params)) {
             is TransportCallResult.Success -> {
                 val body = res.data
-                val succeeded = body.optBoolean("success", true)
+                val succeeded = body.optBoolean("success", false)
                 val alreadyGranted = body.optBoolean("already_granted", false)
                 if (!succeeded || alreadyGranted) {
                     val serverMessage = body.optString("message", "").trim().ifBlank {
@@ -3762,7 +3762,7 @@ object SupabaseClient : SupabaseTransport {
             .put("p_reason", reason.trim().ifBlank { "إعادة محاولة إرسال رسالة المكافأة" })
         return when (val res = callRpc(session, "admin_retry_reward_sms", params)) {
             is TransportCallResult.Success -> {
-                if (res.data.optBoolean("success", true)) {
+                if (res.data.optBoolean("success", false)) {
                     TransportCallResult.Success(true)
                 } else {
                     val message = res.data.optString("message", "").trim()
