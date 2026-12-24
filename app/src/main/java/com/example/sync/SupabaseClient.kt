@@ -843,10 +843,18 @@ object SupabaseClient : SupabaseTransport {
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
         )
         val encVerifier = SecurePrefsHelper.encryptSecret(codeVerifier)
-        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        if (encVerifier.isBlank()) {
+            Log.e(TAG_AUTH, "Google OAuth aborted: secure PKCE verifier storage is unavailable")
+            return ""
+        }
+        val saved = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
             .commit()
+        if (!saved) {
+            Log.e(TAG_AUTH, "Google OAuth aborted: PKCE verifier could not be persisted")
+            return ""
+        }
         val base = baseUrl()
         val encodedRedirect = android.net.Uri.encode(redirectUri)
         return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect" +
@@ -888,6 +896,13 @@ object SupabaseClient : SupabaseTransport {
         val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
         val rawToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
         val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
+        if (SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawToken) ||
+            SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawRefresh)
+        ) {
+            Log.w(TAG_AUTH, "Discarding legacy session encrypted with the bundled fallback key; re-authentication is required")
+            clearSession(context)
+            return null
+        }
         val token = SecurePrefsHelper.decryptSecret(rawToken).trim()
         val refresh = SecurePrefsHelper.decryptSecret(rawRefresh).trim()
         val userId = prefs.getString(KEY_USER_ID, null)?.trim()
@@ -928,6 +943,11 @@ object SupabaseClient : SupabaseTransport {
             .ifBlank { claims?.optString("phone", "")?.trim().orEmpty() }
         val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
         val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
+        if (encAccess.isBlank() || (session.refreshToken.isNotBlank() && encRefresh.isBlank())) {
+            Log.e(TAG_AUTH, "Session persistence skipped because Android Keystore encryption is unavailable")
+            clearSession(context)
+            return
+        }
         val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCESS_TOKEN, encAccess)
             .putString(KEY_REFRESH_TOKEN, encRefresh)
