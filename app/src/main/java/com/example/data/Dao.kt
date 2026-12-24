@@ -207,3 +207,22 @@ interface PieceTypeDao {
     @Query("DELETE FROM piece_types")
     suspend fun deleteAllPieceTypes()
 }
+
+
+@Dao
+interface DailyReportApprovalDao {
+    @Query("SELECT * FROM daily_report_approvals ORDER BY reportDate DESC")
+    fun observeAllApprovals(): Flow<List<DailyReportApproval>>
+
+    @Query("SELECT * FROM daily_report_approvals ORDER BY reportDate DESC")
+    suspend fun getAllApprovalsDirect(): List<DailyReportApproval>
+
+    @Query("SELECT * FROM daily_report_approvals WHERE reportDate = :reportDate LIMIT 1")
+    suspend fun getApprovalForDate(reportDate: Long): DailyReportApproval?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertApprovalIfAbsent(approval: DailyReportApproval): Long
+
+    @Query("UPDATE daily_report_approvals SET syncState = 'SYNCED' WHERE approvalUuid IN (:approvalUuids)")
+    suspend fun markApprovalsSynced(approvalUuids: List<String>)
+}
