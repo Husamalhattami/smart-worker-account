@@ -2299,25 +2299,36 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onConfirmPrint = { cutoffDateMs, selectedWorkers ->
                 showPrintWorkersOptionsDialog = false
                 coroutineScope.launch {
-                    val balances = viewModel.getAllWorkersBalances(
-                        cutoffDateMs = cutoffDateMs,
-                        selectedWorkerNames = selectedWorkers
-                    )
-                    if (balances.isEmpty()) {
-                        Toast.makeText(
-                            context,
-                            AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    } else {
-                        val act = context.findActivity()
-                        if (act != null) {
-                            AdMobManager.showInterstitialAd(act) {
+                    try {
+                        val balances = viewModel.getAllWorkersBalances(
+                            cutoffDateMs = cutoffDateMs,
+                            selectedWorkerNames = selectedWorkers
+                        )
+                        if (balances.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                AppErrorFormatter.withCode("لم يتم العثور على بيانات للعمال المحددين", "PDF-NO-WORKERS"),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            val act = context.findActivity()
+                            if (act != null) {
+                                AdMobManager.showInterstitialAd(act) {
+                                    PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
+                                }
+                            } else {
                                 PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                             }
-                        } else {
-                            PdfPrintHelper.printWorkerBalancesReport(context, balances, cutoffDateMs)
                         }
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            context,
+                            AppErrorFormatter.withCode(
+                                "تعذر احتساب التقرير الكامل. لم تتم الطباعة حتى لا يظهر كشف ناقص.",
+                                "PDF-WORKER-CALC"
+                            ),
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -4742,6 +4753,7 @@ fun PdfOptionsDialog(
     // Phase 4: Default strictly to FULL statement from the very first day of work (null = no settlement truncation)
     var startDateFilter by remember { mutableStateOf<Long?>(null) }
     var endDateFilter by remember { mutableStateOf<Long?>(System.currentTimeMillis()) }
+    val isDateRangeInvalid = startDateFilter != null && endDateFilter != null && startDateFilter!! > endDateFilter!!
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
@@ -4907,6 +4919,15 @@ fun PdfOptionsDialog(
                     }
                 }
 
+                if (isDateRangeInvalid) {
+                    Text(
+                        text = "تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // 2. Transaction Type Filter Selection
                 HorizontalDivider(color = LocalAppColors.current.border, thickness = 0.5.dp)
 
@@ -5065,6 +5086,7 @@ fun PdfOptionsDialog(
                 // Action Buttons
                 if (onPreview != null) {
                     OutlinedButton(
+                        enabled = !isDateRangeInvalid,
                         onClick = {
                             onPreview(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
                         },
@@ -5093,6 +5115,7 @@ fun PdfOptionsDialog(
                     }
 
                     Button(
+                        enabled = !isDateRangeInvalid,
                         onClick = {
                             onPrint(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
                         },
@@ -5126,6 +5149,7 @@ fun PdfOptionsDialog(
             calendar.get(Calendar.MONTH),
             calendar.get(Calendar.DAY_OF_MONTH)
         ).apply {
+            endDateFilter?.let { datePicker.maxDate = it }
             setOnCancelListener { showStartDatePicker = false }
             show()
         }
@@ -5148,6 +5172,7 @@ fun PdfOptionsDialog(
             calendar.get(Calendar.MONTH),
             calendar.get(Calendar.DAY_OF_MONTH)
         ).apply {
+            startDateFilter?.let { datePicker.minDate = it }
             setOnCancelListener { showEndDatePicker = false }
             show()
         }
