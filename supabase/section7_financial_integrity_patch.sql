@@ -1,6 +1,7 @@
--- Section 7: financial data integrity patch
--- Applied to the linked Supabase project as migration section7_financial_integrity.
--- Existing data was verified before adding these constraints.
+-- Section 7: financial data integrity patch.
+-- The related section7_financial_bonus_deduction_integrity migration also added BONUS/DEDUCTION
+-- to worker_transactions_valid_type and worker_transactions_positive_amount_by_type.
+-- This patch was applied to the linked Supabase project; existing data was verified first.
 
 ALTER TABLE public.worker_transactions
     ADD CONSTRAINT worker_transactions_valid_cash_and_absence_amounts
