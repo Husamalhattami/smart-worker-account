@@ -3099,7 +3099,7 @@ fun QuickActionsSection(
             Box(modifier = Modifier.weight(1f)) {
                 QuickActionCard(
                     title = "صرفة اليوم المعتادة",
-                    amountText = "${standardSpending.toInt()} $cur",
+                    amountText = "${formatDashboardMoney(standardSpending)} $cur",
                     accentColor = CrimsonRed,
                     icon = Icons.Default.ReceiptLong,
                     onClick = { onSpendingClick(standardSpending) },
