@@ -3222,6 +3222,8 @@ fun TransactionItem(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "BONUS" -> EmeraldGreen
+        "DEDUCTION" -> CrimsonRed
         "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
@@ -3233,6 +3235,8 @@ fun TransactionItem(
         "DRAW" -> Icons.Default.AccountBalanceWallet
         "ABSENCE" -> Icons.Default.EventBusy
         "DEPOSIT" -> Icons.Default.Paid
+        "BONUS" -> Icons.Default.Star
+        "DEDUCTION" -> Icons.Default.RemoveCircle
         "PIECE_WORK" -> Icons.Default.ContentCut
         "OPENING_BALANCE" -> Icons.Default.AccountBalance
         "SETTLEMENT" -> Icons.Default.Lock
@@ -3250,6 +3254,8 @@ fun TransactionItem(
         "DRAW" -> "سحبية"
         "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
         "DEPOSIT" -> "إيداع للحساب"
+        "BONUS" -> "مكافأة"
+        "DEDUCTION" -> "خصم مباشر"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
         } else {
@@ -3266,13 +3272,13 @@ fun TransactionItem(
             val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
             if (transaction.withSpending) base else "$base • لا يُخصم"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DRAW", "DEDUCTION" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DEPOSIT", "BONUS" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "PIECE_WORK" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "- ${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "تدوير عليه: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        else -> "${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
     }
 
     Card(
@@ -3489,6 +3495,10 @@ fun AddTransactionDialog(
             amountInput = formatSpendingAmount(effectiveSpendingForDate)
         } else if (selectedType == "DEPOSIT") {
             noteInput = "إيداع للحساب"
+        } else if (selectedType == "BONUS") {
+            noteInput = "مكافأة"
+        } else if (selectedType == "DEDUCTION") {
+            noteInput = "خصم"
         } else {
             noteInput = ""
         }
@@ -3580,53 +3590,62 @@ fun AddTransactionDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = LocalAppColors.current.textSub
                 )
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val types = if (isPieceMode) {
                         listOf(
                             Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange),
                             Triple("PIECE_WORK", "إنتاج قطع", EmeraldGreen)
                         )
                     } else {
                         listOf(
-                            Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
+                            Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("ABSENCE", "غياب", Color.Gray),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange)
                         )
                     }
-                    types.forEach { (type, label, color) ->
-                        val isSelected = selectedType == type
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .background(
-                                    if (isSelected) color else color.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (isSelected) color else color.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    selectedType = type
-                                },
-                            contentAlignment = Alignment.Center
+                    types.chunked(3).forEach { rowTypes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSelected) Color.White else color,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
+                            rowTypes.forEach { (type, label, color) ->
+                                val isSelected = selectedType == type
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .background(
+                                            if (isSelected) color else color.copy(alpha = 0.1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = if (isSelected) color else color.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { selectedType = type },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color.White else color,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3814,6 +3833,8 @@ fun AddTransactionDialog(
                         text = when (selectedType) {
                             "DRAW" -> "مبلغ السحبية / السلفة (${settings.currency}):"
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب (${settings.currency}):"
+                            "BONUS" -> "مبلغ المكافأة (${settings.currency}):"
+                            "DEDUCTION" -> "مبلغ الخصم (${settings.currency}):"
                             else -> "مبلغ الصرفة (${settings.currency}):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3832,6 +3853,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> formatSpendingAmount(effectiveSpendingForDate)
                                     "DEPOSIT" -> "أدخل المبلغ المودع للحساب..."
+                                    "BONUS" -> "أدخل مبلغ المكافأة..."
+                                    "DEDUCTION" -> "أدخل مبلغ الخصم..."
                                     else -> "أدخل المبلغ هنا..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -3846,6 +3869,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 else -> Color.Gray
                             },
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -3917,6 +3942,8 @@ fun AddTransactionDialog(
                     Text(
                         text = when (selectedType) {
                             "DEPOSIT" -> "بيان وملاحظة الإيداع (اختياري - تفاصيل الدفعة):"
+                            "BONUS" -> "بيان المكافأة (اختياري):"
+                            "DEDUCTION" -> "سبب الخصم (اختياري):"
                             else -> "ملاحظة وبيان العملية (اختياري - لأيش):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3931,6 +3958,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> "مثال: صرفة غداء، باص..."
                                     "DEPOSIT" -> "مثال: تسليم دفعة للعم، فوق الحساب..."
+                                    "BONUS" -> "مثال: مكافأة إنجاز أو عمل إضافي..."
+                                    "DEDUCTION" -> "مثال: خصم متفق عليه أو عهدة..."
                                     else -> "مثال: سلفة لمصاريف العيد..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -3957,7 +3986,13 @@ fun AddTransactionDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = if (selectedType == "SPENDING") CrimsonRed else AmberOrange,
+                            focusedBorderColor = when (selectedType) {
+                                "SPENDING", "DEDUCTION" -> CrimsonRed
+                                "BONUS" -> EmeraldGreen
+                                "DEPOSIT" -> DepositBlue
+                                "DRAW" -> AmberOrange
+                                else -> LocalAppColors.current.border
+                            },
                             unfocusedBorderColor = LocalAppColors.current.border,
                             focusedTextColor = LocalAppColors.current.text,
                             unfocusedTextColor = LocalAppColors.current.text
@@ -4238,6 +4273,8 @@ fun AddTransactionDialog(
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
                                     "DEPOSIT" -> "إيداع للحساب"
+                                    "BONUS" -> "مكافأة"
+                                    "DEDUCTION" -> "خصم"
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
@@ -4251,6 +4288,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 "PIECE_WORK" -> EmeraldGreen
                                 else -> Color.Gray
                             }
@@ -4882,6 +4921,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت فقط",
+                        "DEDUCTION" to "➖ الخصومات المباشرة فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
                 } else {
@@ -4890,6 +4931,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت فقط",
+                        "DEDUCTION" to "➖ الخصومات المباشرة فقط",
                         "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
@@ -6347,6 +6390,8 @@ fun EditTransactionDialog(
         "DRAW" -> "سحبية / سلفة"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع / دفعة للحساب"
+        "BONUS" -> "مكافأة للعامل"
+        "DEDUCTION" -> "خصم من المستحقات"
         "PIECE_WORK" -> "إنتاج بالقطعة (${transaction.pieceName ?: ""})"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية وإقفال حساب (تدوير له)" else "تصفية وإقفال حساب (تدوير عليه)"
@@ -6358,6 +6403,8 @@ fun EditTransactionDialog(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "BONUS" -> EmeraldGreen
+        "DEDUCTION" -> CrimsonRed
         "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
@@ -6602,6 +6649,8 @@ fun EditTransactionDialog(
                         // Input label
                         val inputLabel = when (transaction.type) {
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                            "BONUS" -> "مبلغ المكافأة ($currency):"
+                            "DEDUCTION" -> "مبلغ الخصم ($currency):"
                             else -> "المبلغ ($currency):"
                         }
 
