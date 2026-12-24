@@ -2,6 +2,7 @@ package com.example.ui
 
 import com.example.BuildConfig
 import com.example.util.AbsenceUtils
+import com.example.util.AbsenceHours
 import com.example.util.LeaveUtils
 import com.example.data.LeaveRecord
 import com.example.data.PieceType
