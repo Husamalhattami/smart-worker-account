@@ -703,10 +703,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (trimmed.isBlank()) return
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            if (registeredUsers.value.none { it.equals(trimmed, ignoreCase = true) }) {
+                _userNotice.tryEmit("⚠️ العامل المحدد غير موجود.")
+                return@launch
+            }
+            val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
+            if (isWorkerArchived(trimmed) || activeCount <= 1) {
+                _userNotice.tryEmit("⚠️ يجب إبقاء عامل نشط واحد على الأقل، والعامل المحدد مؤرشف بالفعل أو لا يمكن أرشفة آخر عامل.")
+                return@launch
+            }
             val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
-            try {
+            val cloudSyncQueued = try {
                 withContext(Dispatchers.IO) {
                     val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
                     if (settings != null) {
@@ -715,9 +724,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
+                true
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Failed to enqueue worker archive state for $trimmed", e)
-                _userNotice.tryEmit("⚠️ تمت الأرشفة على هذا الجهاز، لكن تعذرت جدولة مزامنتها مع السحابة.")
+                false
             }
             if (activeUser.value.equals(trimmed, ignoreCase = true)) {
                 val nextActive = registeredUsers.value.firstOrNull { candidate ->
@@ -727,7 +737,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     loginUser(nextActive)
                 }
             }
-            _userNotice.tryEmit("📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته")
+            _userNotice.tryEmit(
+                if (cloudSyncQueued) {
+                    "📦 تم أرشفة حساب العامل ($trimmed) مع الاحتفاظ بكامل بياناته ومزامنة حالته."
+                } else {
+                    "⚠️ تمت أرشفة العامل محلياً، لكن تعذرت جدولة مزامنة الأرشفة مع السحابة."
+                }
+            )
         }
     }
 
@@ -736,6 +752,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (trimmed.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             if (!enforceWriteAccess()) return@launch
+            if (!isWorkerArchived(trimmed)) {
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("⚠️ العامل المحدد ليس ضمن قائمة العمال المؤرشفين.")
+                }
+                return@launch
+            }
             val acc = SyncManager.getAccountDirect(getApplication())
             val activeCount = registeredUsers.value.count { !isWorkerArchived(it) }
             if (!SyncManager.canCreateAdditionalWorker(getApplication(), acc, activeCount)) {
@@ -750,21 +772,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 .toSet()
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
-            try {
+            val cloudSyncQueued = try {
                 val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
                 if (settings != null) {
                     SyncManager.enqueueWorkerSettings(
                         getApplication(), trimmed, settings, isArchived = false
                     )
                 }
+                true
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Failed to enqueue worker restore state for $trimmed", e)
-                withContext(Dispatchers.Main) {
-                    _userNotice.tryEmit("⚠️ تمت الاستعادة على هذا الجهاز، لكن تعذرت جدولة مزامنتها مع السحابة.")
-                }
+                false
             }
             withContext(Dispatchers.Main) {
-                _userNotice.tryEmit("✅ تم استعادة حساب العامل ($trimmed) للعمل النشط")
+                _userNotice.tryEmit(
+                    if (cloudSyncQueued) {
+                        "✅ تم استعادة العامل ($trimmed) للعمل النشط ومزامنة حالته."
+                    } else {
+                        "⚠️ تمت استعادة العامل محلياً، لكن تعذرت جدولة مزامنة الاستعادة مع السحابة."
+                    }
+                )
             }
         }
     }
