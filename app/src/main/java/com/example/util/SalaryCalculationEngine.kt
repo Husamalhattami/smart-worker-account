@@ -259,7 +259,7 @@ object SalaryCalculationEngine {
 
             val totalAbsenceHours = validAbsenceTxs.sumOf {
                 if (it.amount <= 0.0) 12.0 else it.amount
-            } + (settings.priorAbsenceCount * 12.0)
+            } + (maxOf(0, settings.priorAbsenceCount) * 12.0)
 
             for (tx in validAbsenceTxs) {
                 val txDayMs = startOfDayMs(tx.timestamp)
@@ -273,7 +273,7 @@ object SalaryCalculationEngine {
                 }
             }
             // Prior absence count always belongs to accumulated prior days
-            priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * currentHourlyRate
+            priorAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * currentHourlyRate
 
             absenceCount = totalAbsenceHours / 12.0
         }
@@ -453,9 +453,9 @@ object SalaryCalculationEngine {
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            if (priorSettlement == null && settings.priorAbsenceCount > 0) {
+            if (priorSettlement == null && maxOf(0, settings.priorAbsenceCount) > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                priorAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                priorAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (currentDailyRate / 12.0)
             }
         }
 
@@ -549,9 +549,9 @@ object SalaryCalculationEngine {
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            if (settings.priorAbsenceCount > 0) {
+            if (maxOf(0, settings.priorAbsenceCount) > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                absenceDeduction += settings.priorAbsenceCount * 12.0 * (currentDailyRate / 12.0)
+                absenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (currentDailyRate / 12.0)
             }
         }
 
@@ -662,9 +662,9 @@ object SalaryCalculationEngine {
                     calcCal.add(Calendar.DAY_OF_YEAR, 1)
                 }
 
-                if (isFirstPeriod && settings.priorAbsenceCount > 0) {
+                if (isFirstPeriod && maxOf(0, settings.priorAbsenceCount) > 0) {
                     val rate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                    periodAbsenceDeduction += settings.priorAbsenceCount * 12.0 * (rate / 12.0)
+                    periodAbsenceDeduction += maxOf(0, settings.priorAbsenceCount) * 12.0 * (rate / 12.0)
                 }
             }
 
