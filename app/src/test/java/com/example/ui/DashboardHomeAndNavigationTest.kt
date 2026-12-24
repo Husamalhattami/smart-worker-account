@@ -183,10 +183,11 @@ class DashboardHomeAndNavigationTest {
 
     @Test
     fun recentTransactionFeedKeepsFractionalCurrencyAndSigns() {
+        val transaction = mutableStateOf(Transaction(type = "SPENDING", amount = 12.75))
         composeRule.setContent {
             MyApplicationTheme {
                 TransactionItem(
-                    transaction = Transaction(type = "SPENDING", amount = 12.75),
+                    transaction = transaction.value,
                     currency = "ر.ي",
                     isPlaying = false,
                     onPlayVoice = {},
@@ -196,36 +197,11 @@ class DashboardHomeAndNavigationTest {
             }
         }
         composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                TransactionItem(
-                    transaction = Transaction(type = "DEPOSIT", amount = 12.75),
-                    currency = "ر.ي",
-                    isPlaying = false,
-                    onPlayVoice = {},
-                    onStopAudio = {},
-                    onCardClick = {}
-                )
-            }
-        }
+        composeRule.runOnIdle { transaction.value = Transaction(type = "DEPOSIT", amount = 12.75) }
         composeRule.onNodeWithText("+12.75 ر.ي").assertIsDisplayed()
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                TransactionItem(
-                    transaction = Transaction(type = "OPENING_BALANCE", amount = -12.75),
-                    currency = "ر.ي",
-                    isPlaying = false,
-                    onPlayVoice = {},
-                    onStopAudio = {},
-                    onCardClick = {}
-                )
-            }
-        }
+        composeRule.runOnIdle { transaction.value = Transaction(type = "OPENING_BALANCE", amount = -12.75) }
         composeRule.onNodeWithText("-12.75 ر.ي").assertIsDisplayed()
     }
-
     @Test
     fun negativeOpeningBalanceUsesDebtLabelAndKeepsCents() {
         composeRule.setContent {
@@ -243,11 +219,12 @@ class DashboardHomeAndNavigationTest {
 
     @Test
     fun mainMenuPiecePriceEntryAppearsOnlyInPieceWorkMode() {
+        val workMode = mutableStateOf("MONTHLY")
         composeRule.setContent {
             MyApplicationTheme {
                 MainMenuDialog(
                     appLanguage = "en",
-                    workMode = "MONTHLY",
+                    workMode = workMode.value,
                     onDismiss = {},
                     onOpenAppSettings = {},
                     onOpenUserSettings = {},
@@ -259,23 +236,7 @@ class DashboardHomeAndNavigationTest {
             }
         }
         assertEquals(0, composeRule.onAllNodesWithText("✂️ Piece types & prices").fetchSemanticsNodes().size)
-
-        composeRule.setContent {
-            MyApplicationTheme {
-                MainMenuDialog(
-                    appLanguage = "en",
-                    workMode = "PIECE",
-                    onDismiss = {},
-                    onOpenAppSettings = {},
-                    onOpenUserSettings = {},
-                    onOpenBackup = {},
-                    onCheckUpdate = {},
-                    onOpenGuide = {},
-                    onOpenDeveloperInfo = {}
-                )
-            }
-        }
+        composeRule.runOnIdle { workMode.value = "PIECE" }
         composeRule.onNodeWithText("✂️ Piece types & prices").assertIsDisplayed()
     }
-
 }
