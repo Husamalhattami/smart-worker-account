@@ -3924,12 +3924,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val txList = repository.getAllTransactionsDirect()
                 val salaryHistories = repository.getAllSalaryHistoriesDirect()
                 val leaves = repository.getAllLeavesDirect()
+                val dailyApprovals = repository.getAllDailyReportApprovalsDirect()
                 val plan = SalaryCalculationEngine.computeSettlementPlan(
                     settings = currentSettings,
                     txList = txList,
                     salaryHistories = salaryHistories,
                     leaves = leaves,
-                    cutOffDateMs = cutoffDayMs
+                    cutOffDateMs = cutoffDayMs,
+                    dailyReportApprovals = dailyApprovals
                 )
 
                 val settlementTx = existingSettlement?.takeUnless { it.isDeleted } ?: Transaction(
@@ -3983,11 +3985,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
         val salaryHistories = repo.getAllSalaryHistoriesDirect()
         val leaves = repo.getAllLeavesDirect()
+        val dailyApprovals = repo.getAllDailyReportApprovalsDirect()
         val repair = SalaryCalculationEngine.computeSettlementRepairs(
             settings = currentSettings,
             txList = txList,
             salaryHistories = salaryHistories,
-            leaves = leaves
+            leaves = leaves,
+            dailyReportApprovals = dailyApprovals
         )
         if (!repair.changed) return
 
