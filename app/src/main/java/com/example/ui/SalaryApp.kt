@@ -6306,13 +6306,16 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
+    val context = LocalContext.current
+    val isSystemManagedFinancialTransaction =
+        com.example.util.SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
     var amountInput by remember {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
                 if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
                 else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
-                transaction.amount.toInt().toString()
+                com.example.sync.MoneyUtils.formatNumber2(transaction.amount)
             }
         )
     }
@@ -6325,14 +6328,12 @@ fun EditTransactionDialog(
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
     var pieceQtyInput by remember {
         mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
+            transaction.pieceQuantity.toString()
         )
     }
     var piecePriceInput by remember {
         mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
+            transaction.pieceUnitPrice.toString()
         )
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
@@ -6377,7 +6378,7 @@ fun EditTransactionDialog(
             },
             text = {
                 Text(
-                    text = "هل أنت متأكد من رغبتك في حذف هذه العملية نهائياً؟ لا يمكن استرجاع البيانات بعد الحذف.",
+                    text = "هل تريد إخفاء هذه العملية من الحساب؟ سيبقى سجلها محفوظًا للمزامنة والمراجعة.",
                     color = LocalAppColors.current.textSub,
                     textAlign = TextAlign.Right,
                     modifier = Modifier.fillMaxWidth()
@@ -6657,53 +6658,83 @@ fun EditTransactionDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Save Button
-                Button(
-                    onClick = {
-                        val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
-                            transaction.copy(
-                                amount = newQty * newPrice,
-                                pieceQuantity = newQty,
-                                pieceUnitPrice = newPrice,
-                                voiceText = voiceTextInput.ifBlank { null }
-                            )
-                        } else {
-                            val parsedVal = if (transaction.type == "ABSENCE") {
-                                if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
-                            } else {
-                                amountInput.toDoubleOrNull() ?: transaction.amount
-                            }
-                            transaction.copy(
-                                amount = if (transaction.type == "ABSENCE" && parsedVal <= 0.0) transaction.amount else parsedVal,
-                                voiceText = voiceTextInput.ifBlank { null },
-                                withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
-                            )
-                        }
-                        onSave(updatedTx)
-                        onDismiss()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("حفظ", color = Color.White)
-                }
-
-                // Delete Button
-                Button(
-                    onClick = { showDeleteConfirm = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "حذف",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                if (isSystemManagedFinancialTransaction) {
+                    Text(
+                        text = "هذه حركة نظامية تحفظ تسلسل الرصيد والإقفالات، لذلك لا يمكن تعديلها أو حذفها.",
+                        color = LocalAppColors.current.textSub,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("حذف", color = Color.White)
+                } else {
+                    // Save Button
+                    Button(
+                        onClick = {
+                            val updatedTx = if (isStructuredPieceTx) {
+                                val newQty = pieceQtyInput.toDoubleOrNull()
+                                val newPrice = piecePriceInput.toDoubleOrNull()
+                                if (newQty == null || newPrice == null ||
+                                    !newQty.isFinite() || newQty <= 0.0 ||
+                                    !newPrice.isFinite() || newPrice <= 0.0 ||
+                                    !(newQty * newPrice).isFinite()
+                                ) {
+                                    Toast.makeText(context, "أدخل كمية وسعرًا صالحين أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                val total = com.example.sync.MoneyUtils.roundMoney2(newQty * newPrice)
+                                if (total <= 0.0) {
+                                    Toast.makeText(context, "إجمالي الإنتاج غير صالح", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                transaction.copy(
+                                    amount = total,
+                                    pieceQuantity = newQty,
+                                    pieceUnitPrice = newPrice,
+                                    voiceText = voiceTextInput.ifBlank { null }
+                                )
+                            } else {
+                                val parsedVal = if (transaction.type == "ABSENCE") {
+                                    if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
+                                } else {
+                                    com.example.sync.SupabaseClient.normalizeDigitsAndStripBidi(amountInput)
+                                        .replace(',', '.').toDoubleOrNull()
+                                }
+                                if (parsedVal == null || !parsedVal.isFinite() ||
+                                    (transaction.type == "ABSENCE" && parsedVal !in 0.000001..12.0) ||
+                                    (transaction.type != "ABSENCE" && parsedVal <= 0.0)
+                                ) {
+                                    Toast.makeText(context, "أدخل مبلغًا صالحًا أكبر من الصفر، والغياب من 0 إلى 12 ساعة", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                transaction.copy(
+                                    amount = if (transaction.type == "ABSENCE") parsedVal else com.example.sync.MoneyUtils.roundMoney2(parsedVal),
+                                    voiceText = voiceTextInput.ifBlank { null },
+                                    withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
+                                )
+                            }
+                            onSave(updatedTx)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("حفظ", color = Color.White)
+                    }
+
+                    // Delete Button
+                    Button(
+                        onClick = { showDeleteConfirm = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "حذف",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("حذف", color = Color.White)
+                    }
                 }
             }
         },
