@@ -150,7 +150,7 @@ class Stage1RemediationTest {
             Transaction(id = 3, clientUuid = "pw2", type = "PIECE_WORK", amount = 20.34, pieceName = "قميص", pieceQuantity = 2.0, pieceUnitPrice = 10.17, timestamp = day1)
         )
         val pieceMetrics = SalaryCalculationEngine.calculateSalaryMetrics(pieceSettings, pieceTxs, nowMs = day2Now)
-        assertEquals("piece summaries=${pieceMetrics.pieceTypeSummaries}; amounts=${pieceTxs.map(SalaryCalculationEngine::resolvePieceWorkAmount)}", 30.67, pieceMetrics.pieceTypeSummaries.single().totalEarned, 0.001)
+        assertEquals("piece summaries=${pieceMetrics.pieceTypeSummaries}; amounts=${pieceTxs.map { SalaryCalculationEngine.resolvePieceWorkAmount(it) }}", 30.67, pieceMetrics.pieceTypeSummaries.single().totalEarned, 0.001)
     }
 
     @Test
