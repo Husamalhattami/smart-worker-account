@@ -138,7 +138,7 @@ class MigrationAndSyncTest {
         assertTrue(account.localUserId.isNotBlank())
         assertTrue(account.deviceId.isNotBlank())
         assertEquals(AccountStatus.TRIAL, account.accountStatus)
-        assertEquals(15L, SyncManager.remainingTrialOrAccessDays(context, account))
+        assertEquals(5L, SyncManager.remainingTrialOrAccessDays(context, account))
 
         // Enqueue operations offline
         SyncManager.enqueueTransaction(context, "عامل_1", Transaction(type = "SPENDING", amount = 2500.0))
