@@ -46,6 +46,8 @@ data class SalaryMetrics(
     val totalSpendings: Double = 0.0,
     val totalDraws: Double = 0.0,
     val totalDeposits: Double = 0.0,
+    val totalBonuses: Double = 0.0,
+    val totalManualDeductions: Double = 0.0,
     val earnedSalary: Double = 0.0,
     val netBalance: Double = 0.0,
     val openingBalance: Double = 0.0,
@@ -3413,9 +3415,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, currentSettings, salaryHistories)
             val hourlyRate = dailyRate / 12.0
             return when (tx.type) {
-                "DEPOSIT", "PIECE_WORK" -> +tx.amount
+                "DEPOSIT", "PIECE_WORK", "BONUS" -> +tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
-                "DRAW" -> -tx.amount
+                "DRAW", "DEDUCTION" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
                     val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
                     -(hrs * hourlyRate)
@@ -4093,6 +4095,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "SPENDING" -> "تم تسجيل صرفة بقيمة $amountInWords $cur"
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
                 "DEPOSIT" -> "تم تسجيل إيداع للحساب بقيمة $amountInWords $cur"
+                "BONUS" -> "تم تسجيل مكافأة للعامل بقيمة $amountInWords $cur"
+                "DEDUCTION" -> "تم تسجيل خصم من مستحقات العامل بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
                     val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
                     if (amount >= 12.0 || amount <= 0.0) {
@@ -4418,6 +4422,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             💸 *التفاصيل المالية:*
             🍔 إجمالي المصروفات اليومية: ${formatReportAmount(m.totalSpendings)} $cur${if (!s.isSpendingDeductedFromSalary) " (مستبعدة من الخصم)" else ""}
             💸 إجمالي السحبيات (سلفيات): ${formatReportAmount(m.totalDraws)} $cur
+            🎁 إجمالي المكافآت: ${formatReportAmount(m.totalBonuses)} $cur
+            ➖ إجمالي الخصومات المباشرة: ${formatReportAmount(m.totalManualDeductions)} $cur
             
             ========================
             ${when {
@@ -4450,6 +4456,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             💸 *التفاصيل لأيام الشغل كامل:*
             🍔 إجمالي المصروفات اليومية: ${formatReportAmount(m.totalSpendings)} $cur${if (!s.isSpendingDeductedFromSalary) " (مستبعدة من الخصم)" else ""}
             💸 إجمالي السحبيات (سلفيات): ${formatReportAmount(m.totalDraws)} $cur
+            🎁 إجمالي المكافآت: ${formatReportAmount(m.totalBonuses)} $cur
+            ➖ إجمالي الخصومات المباشرة: ${formatReportAmount(m.totalManualDeductions)} $cur
             
             ------------------------
             📅 *التفاصيل لليوم الواحد:*
