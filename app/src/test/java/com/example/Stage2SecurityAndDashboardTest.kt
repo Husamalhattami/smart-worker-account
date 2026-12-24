@@ -21,6 +21,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
@@ -203,5 +204,24 @@ class Stage2SecurityAndDashboardTest {
         assertTrue(html.contains("حسابات العمال داخل المستخدمين"))
         assertTrue(html.contains("renderWorkerAccounts"))
         assertTrue(html.contains("revenue_by_currency"))
+        assertTrue(html.contains("c.default_trial_days ?? 5"))
+        assertTrue(html.contains("c.default_operations_limit ?? 20"))
+        assertTrue(html.contains("c.start_trigger || \"FIRST_USAGE\""))
+        assertTrue(html.contains("c.default_grace_days ?? 5"))
+        assertFalse(html.contains("default_trial_days ?? 30"))
+        assertFalse(html.contains("default_operations_limit ?? 150"))
+        assertTrue(html.contains("Number.isSafeInteger(parsedGrace)"))
+        assertTrue(html.contains("parsedGrace > 365"))
+    }
+
+    @Test
+    fun adminTrialSnapshotFallbackMatchesCurrentServerPolicy() {
+        val snapshot = SupabaseClient.parseAdminSnapshot(
+            JSONObject().put("trial_config", JSONObject())
+        )
+        assertEquals(5, snapshot.trialConfig.defaultTrialDays)
+        assertEquals(20, snapshot.trialConfig.defaultOperationsLimit)
+        assertEquals("FIRST_USAGE", snapshot.trialConfig.startTrigger)
+        assertEquals(5, snapshot.trialConfig.defaultGraceDays)
     }
 }
