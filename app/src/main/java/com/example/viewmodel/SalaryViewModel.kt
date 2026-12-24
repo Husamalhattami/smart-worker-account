@@ -4251,7 +4251,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val changesApprovedHistory = approvedReportsExist && (
                 resolvedWorkMode != current.workMode ||
                     startDate != current.startWorkDate ||
-                    kotlin.math.abs(MoneyUtils.roundMoney2(openingBalance) - MoneyUtils.roundMoney2(current.openingBalance)) > 0.01 ||
+                    (openingBalance.isFinite() && current.openingBalance.isFinite() &&
+                        kotlin.math.abs(MoneyUtils.roundMoney2(openingBalance) - MoneyUtils.roundMoney2(current.openingBalance)) > 0.01) ||
                     priorAbsences != current.priorAbsenceCount ||
                     kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
                     kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01
