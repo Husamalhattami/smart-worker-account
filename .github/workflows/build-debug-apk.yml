@@ -5,7 +5,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main, fix/section1-auth-hardening ]
+    branches: [ main ]
 
 permissions:
   contents: write
@@ -130,7 +130,7 @@ jobs:
         if: always() && steps.build.outcome == 'success'
         id: version
         run: |
-          VERSION=$(grep -E 'versionName\\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\\1/')
+          VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
           echo "name=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK
