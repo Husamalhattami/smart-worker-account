@@ -3447,6 +3447,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                if (cutoffDayMs < SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
+                    _userNotice.tryEmit("ℹ️ تاريخ الإقفال المحدد يقع قبل بداية الفترة الحالية، ولا يمكن ترحيله مرة أخرى.")
+                    return@withLock
+                }
                 val workerKey = activeUser.value?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: currentSettings.employeeName.trim().ifBlank { "default" }
