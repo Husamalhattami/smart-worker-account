@@ -4761,6 +4761,22 @@ object SyncManager {
         return if (session.isAnonymous || session.userId.isBlank()) null else session
     }
 
+    suspend fun currentAuthPhoneLinkVerified(context: Context): Boolean? {
+        val session = getAuthenticatedOnlineSession(context) ?: return null
+        return when (val result = transport.currentAuthPhoneLinkStatus(context, session)) {
+            is TransportCallResult.Success -> result.data
+            is TransportCallResult.HttpError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status failed: HTTP ${result.code}")
+                null
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status network error: ${result.message}")
+                null
+            }
+            TransportCallResult.NotConfigured -> null
+        }
+    }
+
     fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
         if (account == null) return DEFAULT_TRIAL_DAYS
         val now = currentVerifiedUtcMs(context, account)
