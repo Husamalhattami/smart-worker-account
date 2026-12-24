@@ -142,6 +142,9 @@ class SalaryRepository(
     suspend fun getDailyReportApprovalForDate(reportDate: Long): DailyReportApproval? =
         dailyReportApprovalDao?.getApprovalForDate(reportDate)
 
+    suspend fun getAllDailyReportApprovalsDirect(): List<DailyReportApproval> =
+        dailyReportApprovalDao?.getAllApprovalsDirect() ?: emptyList()
+
     suspend fun hasDailyReportApprovalInRange(startDate: Long, endDate: Long?): Boolean =
         dailyReportApprovalDao?.hasApprovalInRange(startDate, endDate) ?: false
 
