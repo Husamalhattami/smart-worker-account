@@ -22,6 +22,7 @@ class TrialPolicyConsistencyTest {
         val restored = ConfigurableTrialPolicy.fromJson(JSONObject())
         assertEquals(5, restored.trialDurationDays)
         assertEquals(20, restored.trialOperationsLimit)
+        assertEquals("BOTH_FIRST_EXPIRES", restored.trialMode)
     }
 
     @Test
@@ -36,6 +37,14 @@ class TrialPolicyConsistencyTest {
 
         assertFalse(state.isExpired(1_999L, policy))
         assertTrue(state.isExpired(2_000L, policy))
+
+        val daysOnly = policy.copy(trialMode = "DAYS", trialOperationsLimit = 0)
+        assertFalse(state.copy(endsAtMs = 10_000L, operationsUsed = 20).isExpired(1_500L, daysOnly))
+        assertTrue(state.copy(endsAtMs = 10_000L, operationsUsed = 20).isExpired(10_000L, daysOnly))
+
+        val operationsOnly = policy.copy(trialMode = "OPERATIONS")
+        assertFalse(state.copy(endsAtMs = 1_200L, operationsUsed = 1).isExpired(2_000L, operationsOnly))
+        assertTrue(state.copy(endsAtMs = 10_000L, operationsUsed = 20).isExpired(1_500L, operationsOnly))
     }
 
     @Test
