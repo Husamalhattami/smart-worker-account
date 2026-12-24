@@ -3408,10 +3408,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     logoutUser()
                 }
             }
-            withContext(Dispatchers.IO) {
-                SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+            val cloudDeleteQueued = withContext(Dispatchers.IO) {
+                try {
+                    SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
+                    SyncManager.clearWorkerRenameAlias(getApplication(), trimmedName)
+                    true
+                } catch (e: Exception) {
+                    Log.e("SalaryViewModel", "Worker deleted locally but cloud deletion could not be queued for $trimmedName", e)
+                    false
+                }
             }
-            _userNotice.tryEmit("✅ تم حذف الموظف ($trimmedName) مع الاحتفاظ برقمه الوظيفي محجوزاً لمنع إعادة استخدامه")
+            if (cloudDeleteQueued) {
+                _userNotice.tryEmit("✅ تم حذف الموظف ($trimmedName) مع الاحتفاظ برقمه الوظيفي محجوزاً ومنع إعادة استخدامه.")
+            } else {
+                _userNotice.tryEmit("⚠️ تم حذف الموظف محلياً، لكن تعذرت جدولة حذف سجله السحابي. أعد المزامنة قبل إنشاء عامل بالاسم نفسه.")
+            }
         }
     }
 
