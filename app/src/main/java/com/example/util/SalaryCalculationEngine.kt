@@ -35,6 +35,18 @@ data class SettlementRepairResult(
 
 object SalaryCalculationEngine {
 
+    /**
+     * Returns a safe two-decimal amount for piece production.
+     * Invalid values and multiplication overflow are rejected before rounding.
+     */
+    fun calculatePieceWorkAmount(quantity: Double, unitPrice: Double): Double? {
+        if (!quantity.isFinite() || quantity <= 0.0) return null
+        if (!unitPrice.isFinite() || unitPrice <= 0.0) return null
+        val rawAmount = quantity * unitPrice
+        if (!rawAmount.isFinite() || rawAmount <= 0.0) return null
+        return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
+    }
+
     fun startOfDayMs(timestampMs: Long): Long {
         return Calendar.getInstance().apply {
             timeInMillis = timestampMs
