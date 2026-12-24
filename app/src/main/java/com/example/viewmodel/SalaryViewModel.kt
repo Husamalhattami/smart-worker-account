@@ -503,7 +503,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.salaryHistoryDao(),
             userDb.leaveDao(),
             userDb.pieceTypeDao(),
-            userDb.spendingHistoryDao()
+            userDb.spendingHistoryDao(),
+            userDb
         )
     }
 
@@ -3491,11 +3492,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     cutOffDateMs = cutoffDayMs
                 )
 
-                plan.openingBaselineTxToInsert?.let { baselineTx ->
-                    repository.insertTransaction(baselineTx)
-                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
-                }
-
                 val settlementTx = existingSettlement ?: Transaction(
                     type = "SETTLEMENT",
                     amount = plan.settlementAmount,
@@ -3503,24 +3499,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد",
                     clientUuid = settlementClientUuid
                 )
-                val insertedOrExisting = if (existingSettlement != null) {
-                    existingSettlement
-                } else {
-                    val inserted = repository.insertTransactionIfAbsent(settlementTx)
-                    if (inserted) {
-                        settlementTx
-                    } else {
-                        repository.getTransactionByClientUuid(settlementClientUuid)
-                            ?: throw IllegalStateException("تعذر التحقق من سجل إقفال الفترة")
-                    }
-                }
-
-                // Enqueue on both first execution and recovery. Server upsert is keyed by client UUID.
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, insertedOrExisting)
-
-                // Recover safely if the process stopped after writing the closure marker.
                 val updated = currentSettings.copy(
-                    openingBalance = insertedOrExisting.amount,
+                    openingBalance = settlementTx.amount,
                     startWorkDate = nextPeriodStartMs,
                     stopWorkDate = null,
                     isWorkPaused = false,
@@ -3530,8 +3510,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAt = System.currentTimeMillis(),
                     syncState = "PENDING"
                 )
-                repository.insertOrUpdateSalarySettings(updated)
-                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
+
+                // Commit the opening baseline, closure marker, and next-period settings together.
+                val committedSettlement = repository.saveFinancialSettlementAtomically(
+                    openingBaseline = plan.openingBaselineTxToInsert,
+                    settlement = settlementTx,
+                    nextPeriodSettings = updated
+                )
+                val committedSettings = updated.copy(openingBalance = committedSettlement.amount)
+
+                // Queue cloud synchronization only after the local Room transaction commits.
+                plan.openingBaselineTxToInsert?.let { baselineTx ->
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+                }
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, committedSettlement)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, committedSettings)
                 repairSettlementBalancesIfNeeded(repository)
 
                 val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
@@ -3559,19 +3552,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (!repair.changed) return
 
         val now = System.currentTimeMillis()
-        repair.updatedSettlements.forEach { updatedTx ->
-            val syncedTx = updatedTx.copy(updatedAt = now, syncState = "PENDING")
-            repo.insertTransaction(syncedTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        val syncedSettlements = repair.updatedSettlements.map { updatedTx ->
+            updatedTx.copy(updatedAt = now, syncState = "PENDING")
         }
-        repair.updatedOpeningBalance?.let { newOpening ->
-            val updatedSettings = currentSettings.copy(
+        val updatedSettings = repair.updatedOpeningBalance?.let { newOpening ->
+            currentSettings.copy(
                 openingBalance = newOpening,
                 updatedAt = now,
                 syncState = "PENDING"
             )
-            repo.insertOrUpdateSalarySettings(updatedSettings)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
+        }
+        repo.saveSettlementRepairsAtomically(syncedSettlements, updatedSettings)
+        syncedSettlements.forEach { syncedTx ->
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        }
+        updatedSettings?.let { settings ->
+            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, settings)
         }
     }
 
@@ -4327,14 +4323,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteTransaction(tx: Transaction) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val currentTx = repository.getAllTransactionsDirect().firstOrNull {
+            val currentTransactions = repository.getAllTransactionsDirect()
+            val currentTx = currentTransactions.firstOrNull {
                 it.id == tx.id && it.clientUuid == tx.clientUuid
             } ?: run {
                 _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
                 return@launch
             }
-            if (isFinancialDateClosed(currentTx.timestamp)) {
-                _userNotice.tryEmit("🔒 لا يمكن حذف عملية من فترة مالية مقفلة.")
+            if (!SalaryCalculationEngine.canDeleteFinancialTransaction(currentTx, currentTransactions)) {
+                _userNotice.tryEmit(
+                    if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(currentTx)) {
+                        "🔒 لا يمكن حذف الرصيد الافتتاحي أو حركة التصفية؛ فهي تحافظ على تسلسل الحساب."
+                    } else {
+                        "🔒 لا يمكن حذف عملية من فترة مالية مقفلة."
+                    }
+                )
                 return@launch
             }
             if (currentTx.type == "SPENDING") {
@@ -4380,8 +4383,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
             val oldTx = oldTxList.firstOrNull { it.id == tx.id && it.clientUuid == tx.clientUuid }
-            if (oldTx == null || oldTx.type != tx.type) {
+            if (oldTx == null || oldTx.isDeleted || oldTx.type != tx.type || oldTx.clientUuid != tx.clientUuid) {
                 _userNotice.tryEmit("⚠️ تعذر تعديل العملية: السجل غير موجود أو تغير نوعه")
+                return@launch
+            }
+            if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(oldTx)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل الرصيد الافتتاحي أو حركة التصفية.")
                 return@launch
             }
             if (isFinancialDateClosed(oldTx.timestamp)) {
@@ -4399,8 +4406,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
-            if (!SalaryCalculationEngine.isValidFinancialTransaction(updatedTx)) {
-                _userNotice.tryEmit("⚠️ لم يتم حفظ العملية: المبلغ أو تفاصيل الإنتاج غير صالحة")
+            if (!SalaryCalculationEngine.canEditFinancialTransaction(oldTx, updatedTx, oldTxList)) {
+                _userNotice.tryEmit(
+                    if (isFinancialDateClosed(updatedTx.timestamp)) {
+                        "🔒 لا يمكن نقل العملية إلى تاريخ داخل فترة مالية مقفلة."
+                    } else {
+                        "⚠️ لم يتم حفظ العملية: المبلغ أو تفاصيل الإنتاج غير صالحة."
+                    }
+                )
                 return@launch
             }
             repository.insertTransaction(updatedTx)
