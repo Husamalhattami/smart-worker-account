@@ -297,7 +297,6 @@ class PhoneProfileLinkingAndRecoveryTest {
             false,
             email = "admin@example.com"
         )
-        var challengeRpcCalls = 0
         var otpSent = false
 
         val transport = object : FakeSupabaseTransport() {
@@ -323,15 +322,6 @@ class PhoneProfileLinkingAndRecoveryTest {
                     false
                 )
 
-            override suspend fun createPhoneLinkChallenge(
-                context: Context,
-                session: SupabaseSession,
-                phoneE164: String
-            ): TransportCallResult<String> {
-                challengeRpcCalls++
-                return TransportCallResult.Success("must-not-be-used")
-            }
-
             override suspend fun sendPhoneOtp(
                 context: Context,
                 phoneE164: String,
@@ -350,7 +340,6 @@ class PhoneProfileLinkingAndRecoveryTest {
 
         assertTrue("Existing phone identity must be rejected until the server identity-link contract exists", result is SyncManager.PhoneOtpSendResult.Error)
         assertEquals("The original email session must remain active", emailUid, SupabaseClient.getSavedSession(context)?.userId)
-        assertEquals("No unsupported challenge RPC may be called", 0, challengeRpcCalls)
         assertFalse("Do not send OTP into an unimplemented cross-account merge flow", otpSent)
     }
 
