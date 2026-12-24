@@ -1058,6 +1058,11 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanOtp.length != 6) {
+            return PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-OTP-LEN")
+            )
+        }
         return when (val res = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "verifyPhoneSignupOtp succeeded: userId=${res.data.userId}")
@@ -1168,6 +1173,11 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanOtp.length != 6) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-LINK-OTP-LEN")
+            )
+        }
         val verifiedSession = when (val verifyRes = transport.verifyPhoneChangeOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> verifyRes.data
             is TransportCallResult.HttpError -> {
