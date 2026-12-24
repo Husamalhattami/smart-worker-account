@@ -271,9 +271,9 @@ object SalaryCalculationEngine {
     }
 
     /**
-     * Once the first daily report is approved, only approved completed days accrue.
-     * Earnings before that activation boundary retain the legacy calculation so existing balances
-     * are not silently erased. Today's work remains pending and is never included here.
+     * From the explicit per-worker activation date, only approved completed days accrue.
+     * Earnings before that boundary retain the legacy calculation so existing balances are not
+     * silently erased, even when the first report approval happens several days later.
      */
     private fun calculateDailyApprovalAwareEarnings(
         legacyAutoAccrued: Double,
