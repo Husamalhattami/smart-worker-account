@@ -3291,6 +3291,7 @@ object SyncManager {
 
         val recoveredKeys = linkedSetOf<String>()
         val deletedKeysLower = mutableSetOf<String>()
+        val deletedCloudAliasesToClear = linkedSetOf<String>()
         val defaultAliasTargets = linkedMapOf<String, String>()
 
         var txCount = 0
@@ -3375,8 +3376,9 @@ object SyncManager {
                     removeRegisteredCanonical(key)
                     archivedSet.removeAll { it.equals(key, ignoreCase = true) }
                     prefs.edit().putStringSet("archived_workers", archivedSet).apply()
-                    clearWorkerRenameAlias(context, key)
                     deletedKeysLower.add(key.lowercase())
+                    if (rawKey.isNotBlank()) deletedKeysLower.add(rawKey.lowercase())
+                    deletedCloudAliasesToClear.add(key)
                     return@forEach
                 }
                 if (isWorkerArchived) {
@@ -3738,6 +3740,11 @@ object SyncManager {
                     AppErrorFormatter.exceptionCode("RECOVER-ROOM", e)
                 )
             )
+        }
+
+        // Keep aliases alive until all child tables have been mapped, then discard deleted workers' aliases.
+        deletedCloudAliasesToClear.forEach { deletedName ->
+            clearWorkerRenameAlias(context, deletedName)
         }
 
         val finalRegistered = registeredByLower.values.toList()
