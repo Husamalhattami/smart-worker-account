@@ -3663,24 +3663,37 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         appLanguage: String
     ) {
         viewModelScope.launch {
-            SalaryRepository.withSystemWriteAccess {
+            val normalized = AppSettingsNormalizer.normalize(
+                themeMode = themeMode,
+                appLanguage = appLanguage,
+                reminderHour = dailyReminderHour,
+                reminderMinute = dailyReminderMinute
+            )
+            val updated = SalaryRepository.withSystemWriteAccess {
                 val current = repository.getSalarySettingsDirect() ?: SalarySettings()
-                val updated = current.copy(
+                current.copy(
                     voiceEnabled = voiceEnabled,
                     dailyReminderEnabled = dailyReminderEnabled,
-                    dailyReminderHour = dailyReminderHour,
-                    dailyReminderMinute = dailyReminderMinute,
-                    themeMode = themeMode,
-                    appLanguage = appLanguage
-                )
-                repository.insertOrUpdateSalarySettings(updated)
+                    dailyReminderHour = normalized.reminderHour,
+                    dailyReminderMinute = normalized.reminderMinute,
+                    themeMode = normalized.themeMode,
+                    appLanguage = normalized.appLanguage,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                ).also { repository.insertOrUpdateSalarySettings(it) }
+            }
+
+            // Keep app preferences consistent across devices through the existing offline-first queue.
+            val worker = activeUser.value?.trim().orEmpty()
+            if (worker.isNotBlank()) {
+                SyncManager.enqueueWorkerSettings(getApplication(), worker, updated)
             }
 
             if (dailyReminderEnabled) {
                 ReminderHelper.scheduleDailyReminder(
                     getApplication(),
-                    dailyReminderHour,
-                    dailyReminderMinute
+                    normalized.reminderHour,
+                    normalized.reminderMinute
                 )
             } else {
                 ReminderHelper.cancelDailyReminder(getApplication())
