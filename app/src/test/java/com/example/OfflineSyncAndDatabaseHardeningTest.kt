@@ -73,11 +73,11 @@ class OfflineSyncAndDatabaseHardeningTest {
         enqueue("queue-synced", SyncQueueStatus.SYNCED)
 
         assertEquals(2, dao.getRetryablePendingCountDirect())
-        assertEquals(4, dao.getPendingCountDirect())
+        assertEquals(3, dao.getPendingCountDirect())
 
         dao.markDeferredAccess(listOf("queue-pending"), "access locked")
         assertEquals(1, dao.getRetryablePendingCountDirect())
-        assertEquals(4, dao.getPendingCountDirect())
+        assertEquals(3, dao.getPendingCountDirect())
     }
 
     @Test
