@@ -92,14 +92,13 @@ object SalaryCalculationEngine {
         if (tx.type == "OPENING_BALANCE" || tx.type == "SETTLEMENT") return tx.amount.isFinite()
         if (tx.type == "ABSENCE") return tx.amount.isFinite() && tx.amount >= 0.0 && tx.amount <= 12.0
         if (tx.type == "PIECE_WORK") {
-            val hasPieceDetails = tx.pieceQuantity != 0.0 || tx.pieceUnitPrice != 0.0
-            if (hasPieceDetails) {
-                if (!tx.pieceQuantity.isFinite() || tx.pieceQuantity <= 0.0 ||
-                    !tx.pieceUnitPrice.isFinite() || tx.pieceUnitPrice <= 0.0
-                ) return false
+            val structured = tx.pieceQuantity > 0.0 && tx.pieceQuantity.isFinite() &&
+                tx.pieceUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
+            if (structured) {
                 val calculated = tx.pieceQuantity * tx.pieceUnitPrice
-                return calculated.isFinite() && MoneyUtils.roundMoney2(calculated) > 0.0
+                return calculated.isFinite() && calculated > 0.0
             }
+            // Legacy local rows may contain a stored amount without a unit-price snapshot.
             return tx.amount.isFinite() && tx.amount > 0.0
         }
         return tx.type in setOf("SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION") &&
@@ -113,8 +112,8 @@ object SalaryCalculationEngine {
             tx.pieceUnitPrice > 0.0 && tx.pieceUnitPrice.isFinite()
         ) {
             val raw = tx.pieceQuantity * tx.pieceUnitPrice
-            if (!raw.isFinite()) return 0.0
-            return MoneyUtils.roundMoney2(raw).coerceAtLeast(0.0)
+            if (!raw.isFinite() || raw <= 0.0) return 0.0
+            return raw
         }
         return if (tx.amount.isFinite() && tx.amount > 0.0) MoneyUtils.roundMoney2(tx.amount) else 0.0
     }
