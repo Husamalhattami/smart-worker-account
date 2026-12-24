@@ -56,6 +56,12 @@ class SalaryCalculationEngineTest {
             Transaction(type = "DEDUCTION", amount = -1.0)
         ))
         assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 100.0, pieceQuantity = -2.0, pieceUnitPrice = 10.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = Double.NaN, pieceQuantity = 2.0, pieceUnitPrice = 10.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidFinancialTransaction(
             Transaction(type = "ABSENCE", amount = 13.0)
         ))
         val legacyPiece = Transaction(type = "PIECE_WORK", amount = 100.0, pieceQuantity = 2.0, pieceUnitPrice = 0.0)
