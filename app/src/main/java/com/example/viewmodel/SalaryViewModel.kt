@@ -3260,7 +3260,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val stableCloudWorkerKey = SyncManager.resolveCloudWorkerKey(getApplication(), oldTrim)
-                SyncManager.recordWorkerRenameAlias(
+                val cloudAliasSaved = SyncManager.recordWorkerRenameAlias(
                     context = getApplication(),
                     localWorkerName = newTrim,
                     cloudWorkerKey = stableCloudWorkerKey
@@ -3289,12 +3289,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 editor.apply()
 
                 val newRepo = getRepoForUser(newTrim)
-                val cloudSyncQueued = try {
-                    SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
-                    true
-                } catch (syncError: Exception) {
-                    Log.e("SalaryViewModel", "Worker rename saved locally but cloud enqueue failed for $newTrim", syncError)
+                val cloudSyncQueued = if (!cloudAliasSaved) {
+                    Log.e("SalaryViewModel", "Worker rename alias could not be persisted; cloud enqueue skipped for $newTrim")
                     false
+                } else {
+                    try {
+                        SyncManager.enqueueWorkerSettings(getApplication(), newTrim, updatedSettings)
+                        true
+                    } catch (syncError: Exception) {
+                        Log.e("SalaryViewModel", "Worker rename saved locally but cloud enqueue failed for $newTrim", syncError)
+                        false
+                    }
                 }
                 withContext(Dispatchers.Main) {
                     _archivedWorkers.value = archived
