@@ -1517,6 +1517,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         var showDailyDatePicker by remember { mutableStateOf(false) }
         val reportDateLabel = SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(reportDate))
         val approvedDateLabels = dailyReportApprovals.associateBy { it.reportDate }
+        val yesterdayStart = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, -1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val minReportDate = maxOf(
+            settingsState?.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs) ?: yesterdayStart,
+            settingsState?.startWorkDate?.let(SalaryCalculationEngine::startOfDayMs) ?: yesterdayStart
+        )
+        val reportDateInClosedPeriod = transactionsState.any {
+            !it.isDeleted && it.type == "SETTLEMENT" && reportDate <= it.timestamp
+        }
+        val reportDateEligible = reportDate >= minReportDate && !reportDateInClosedPeriod
         val reportDayEnd = SalaryCalculationEngine.endOfDayMs(reportDate)
         val reportDayTransactions = remember(transactionsState, reportDate) {
             transactionsState.filter { tx ->
@@ -1552,14 +1567,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 selected.get(Calendar.MONTH),
                 selected.get(Calendar.DAY_OF_MONTH)
             ).apply {
-                datePicker.minDate = settingsState?.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs)
-                    ?: Calendar.getInstance().apply {
-                        add(Calendar.DAY_OF_YEAR, -1)
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
+                datePicker.minDate = minOf(minReportDate, maxDate)
                 datePicker.maxDate = maxDate
             }.show()
         }
@@ -1601,6 +1609,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                             }
                             if (approvedDateLabels.containsKey(reportDate)) {
                                 Text("تم اعتماد هذا اليوم مسبقاً.", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                            } else if (reportDate < minReportDate) {
+                                Text("هذا التاريخ يسبق تاريخ تفعيل اعتماد التقارير أو بداية عمل العامل.", color = CrimsonRed, fontWeight = FontWeight.Bold)
+                            } else if (reportDateInClosedPeriod) {
+                                Text("الفترة المالية لهذا اليوم مقفلة. لا يمكن اعتماد التقرير بعد الإقفال.", color = CrimsonRed, fontWeight = FontWeight.Bold)
                             } else {
                                 Text("اليوم جاهز للاعتماد بعد التأكد من تسجيل جميع الأعمال والغيابات.", color = LocalAppColors.current.textSub)
                             }
@@ -1634,7 +1646,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             confirmButton = {
                 Button(
-                    enabled = !approvedDateLabels.containsKey(reportDate),
+                    enabled = !approvedDateLabels.containsKey(reportDate) && reportDateEligible,
                     onClick = {
                         if (!canWriteOperations) {
                             showDailyReportDialog = false
@@ -1645,7 +1657,15 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                     shape = RoundedCornerShape(10.dp)
-                ) { Text(if (approvedDateLabels.containsKey(reportDate)) "معتمد مسبقاً" else "اعتماد تقرير $reportDateLabel", color = Color.White, fontWeight = FontWeight.Bold) }
+                ) { Text(
+                    when {
+                        approvedDateLabels.containsKey(reportDate) -> "معتمد مسبقاً"
+                        !reportDateEligible -> "التاريخ غير متاح للاعتماد"
+                        else -> "اعتماد تقرير $reportDateLabel"
+                    },
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                ) }
             },
             dismissButton = {
                 OutlinedButton(onClick = { showDailyReportDialog = false }) { Text("إغلاق", color = LocalAppColors.current.text) }
