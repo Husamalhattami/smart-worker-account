@@ -3489,6 +3489,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
                     }
                     SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, currentSettings)
+                    // Re-run the repair because the process may have stopped after the Room commit.
                     repairSettlementBalancesIfNeeded(repository)
                     _userNotice.tryEmit("ℹ️ هذا اليوم مُقفل ومُرحّل مسبقاً. لم يتم إنشاء ترحيل مكرر.")
                     return@withLock
