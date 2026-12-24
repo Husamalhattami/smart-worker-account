@@ -1554,7 +1554,6 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             ).apply {
                 datePicker.minDate = settingsState?.dailyApprovalStartDate?.let(SalaryCalculationEngine::startOfDayMs)
                     ?: Calendar.getInstance().apply {
-                        timeInMillis = maxDate
                         add(Calendar.DAY_OF_YEAR, -1)
                         set(Calendar.HOUR_OF_DAY, 0)
                         set(Calendar.MINUTE, 0)
