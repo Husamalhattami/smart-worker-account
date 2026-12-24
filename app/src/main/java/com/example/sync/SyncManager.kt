@@ -3314,7 +3314,7 @@ object SyncManager {
 
         val recoveredKeys = linkedSetOf<String>()
         val deletedCloudKeysLower = mutableSetOf<String>()
-        val deletedCloudAliasesToClear = linkedMapOf<String, String>()
+        val deletedCloudAliasesToClear = mutableListOf<Pair<String, String>>()
         val defaultAliasTargets = linkedMapOf<String, String>()
 
         var txCount = 0
@@ -3404,7 +3404,7 @@ object SyncManager {
                     } else {
                         deletedCloudKeysLower.add(key.lowercase())
                     }
-                    if (rawKey.isNotBlank()) deletedCloudAliasesToClear[key] = rawKey
+                    if (rawKey.isNotBlank()) deletedCloudAliasesToClear.add(key to rawKey)
                     return@forEach
                 }
                 if (isWorkerArchived) {
