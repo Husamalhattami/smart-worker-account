@@ -36,7 +36,8 @@ class DashboardHomeAndNavigationTest {
                         totalDeposits = 5.25,
                         workMode = "MONTHLY"
                     ),
-                    currency = "ر.ي"
+                    currency = "ر.ي",
+                    appLanguage = "en"
                 )
             }
         }
@@ -47,6 +48,9 @@ class DashboardHomeAndNavigationTest {
         composeRule.onNodeWithText("10.75").assertIsDisplayed()
         composeRule.onNodeWithText("2.50").assertIsDisplayed()
         composeRule.onNodeWithText("+5.25").assertIsDisplayed()
+        composeRule.onNodeWithText("Accumulated dues").assertIsDisplayed()
+        composeRule.onNodeWithText("Today's pending dues").assertIsDisplayed()
+        composeRule.onNodeWithText("Daily expenses").assertIsDisplayed()
     }
 
     @Test
