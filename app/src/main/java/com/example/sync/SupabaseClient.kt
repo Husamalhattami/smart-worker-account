@@ -2898,6 +2898,29 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    // Kept as a pure compatibility/error-mapping helper for legacy regression tests.
+    // The active ensureOwnProfileFallback path is read-only and never performs a client INSERT.
+    internal fun resolveEnsureProfileFallbackError(
+        rpcRes: TransportCallResult<JSONObject>,
+        restStatusCode: Int,
+        restBody: String
+    ): TransportCallResult.HttpError {
+        val cleanRestBody = restBody.trim()
+        val restRetryable = restStatusCode >= 500 || restStatusCode == 429
+        if (cleanRestBody.isNotBlank()) {
+            return TransportCallResult.HttpError(restStatusCode, cleanRestBody, restRetryable)
+        }
+        val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
+            val detail = AppErrorFormatter.extractServerCode(rpcRes.message)
+            if (detail.isNullOrBlank()) "RPC ${rpcRes.code}" else "RPC ${rpcRes.code}/$detail"
+        } else {
+            null
+        }
+        val msg = listOfNotNull("Profile bootstrap fallback failed (HTTP $restStatusCode)", rpcNote)
+            .joinToString(" | ")
+        return TransportCallResult.HttpError(restStatusCode, msg, restRetryable)
+    }
+
     override suspend fun checkProfileIsAdmin(
         context: Context,
         session: SupabaseSession
