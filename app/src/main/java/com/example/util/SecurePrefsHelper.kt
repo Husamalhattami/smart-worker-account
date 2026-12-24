@@ -4,6 +4,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.BuildConfig
 import android.util.Log
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -28,10 +29,26 @@ object SecurePrefsHelper {
     private const val GCM_TAG_BITS = 128
 
     private val secureRandom = SecureRandom()
+    private val jvmFallbackKeyLazy: SecretKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        SecretKeySpec(ByteArray(32).also { secureRandom.nextBytes(it) }, "AES")
+    }
 
     fun isEncryptedSecret(stored: String?): Boolean {
-        val trimmed = stored?.trim().orEmpty()
-        return trimmed.startsWith(PREFIX_KEYSTORE) || trimmed.startsWith(PREFIX_FALLBACK)
+        val value = stored?.trim().orEmpty()
+        return value.startsWith(PREFIX_KEYSTORE) ||
+            (isJvmFallbackAllowedForRuntime() && value.startsWith(PREFIX_FALLBACK))
+    }
+
+    internal fun isLegacyInsecureFallbackSecret(stored: String?): Boolean {
+        return stored?.trim().orEmpty().startsWith(PREFIX_FALLBACK)
+    }
+
+    internal fun shouldAllowJvmFallback(debugBuild: Boolean, fingerprint: String): Boolean {
+        return debugBuild && fingerprint.contains("robolectric", ignoreCase = true)
+    }
+
+    internal fun isJvmFallbackAllowedForRuntime(): Boolean {
+        return shouldAllowJvmFallback(BuildConfig.DEBUG, Build.FINGERPRINT.orEmpty())
     }
 
     fun encryptSecret(plaintext: String): String {
@@ -40,7 +57,11 @@ object SecurePrefsHelper {
             val key = getOrCreateKeystoreSecretKey()
             encryptWithKey(key, PREFIX_KEYSTORE, plaintext)
         } catch (t: Throwable) {
-            Log.w(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); using local fallback key")
+            if (!isJvmFallbackAllowedForRuntime()) {
+                Log.e(TAG, "AndroidKeyStore encryption unavailable; refusing non-test fallback (${t.javaClass.simpleName})")
+                return ""
+            }
+            Log.w(TAG, "Using test-only JVM fallback key under Robolectric (${t.javaClass.simpleName})")
             encryptWithKey(getJvmFallbackKey(), PREFIX_FALLBACK, plaintext)
         }
     }
@@ -55,6 +76,10 @@ object SecurePrefsHelper {
                     decryptWithKey(key, value.removePrefix(PREFIX_KEYSTORE))
                 }
                 value.startsWith(PREFIX_FALLBACK) -> {
+                    if (!isJvmFallbackAllowedForRuntime()) {
+                        Log.e(TAG, "Rejected legacy JVM fallback ciphertext outside Robolectric")
+                        return ""
+                    }
                     decryptWithKey(getJvmFallbackKey(), value.removePrefix(PREFIX_FALLBACK))
                 }
                 else -> value // Legacy plaintext secret awaiting transparent migration
@@ -148,11 +173,7 @@ object SecurePrefsHelper {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackKey(): SecretKey {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest("SmartWorkerAccount::LocalSessionKeyV1".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(seed, "AES")
-    }
+    private fun getJvmFallbackKey(): SecretKey = jvmFallbackKeyLazy
 
     private fun encryptWithKey(key: SecretKey, prefix: String, plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
