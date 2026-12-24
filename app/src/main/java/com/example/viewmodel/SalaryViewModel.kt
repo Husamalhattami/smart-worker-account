@@ -3077,6 +3077,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error registering new user account for $trimmedName", e)
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("❌ تعذر إنشاء حساب العامل ($trimmedName). لم تتم إضافته إلى قائمة العمال. تحقق من التخزين ثم أعد المحاولة.")
+                }
             }
         }
     }
@@ -3258,12 +3261,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("❌ تعذر تغيير اسم العامل ($oldTrim). تم تسجيل الخطأ، ولم يُعلن نجاح العملية.")
+                }
             }
         }
     }
 
     fun deleteUser(name: String) {
         val trimmedName = name.trim()
+        if (trimmedName.isBlank()) {
+            _userNotice.tryEmit("⚠️ اختر عاملاً صحيحاً قبل الحذف.")
+            return
+        }
+        if (registeredUsers.value.none { it.equals(trimmedName, ignoreCase = true) }) {
+            _userNotice.tryEmit("⚠️ العامل المحدد غير موجود ضمن قائمة العمال.")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             // Phase 3 rule: block deletion when ANY financial or operational record exists
