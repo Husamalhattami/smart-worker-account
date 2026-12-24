@@ -532,6 +532,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         .flatMapLatest { it.salarySettings }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val dailyReportApprovals: StateFlow<List<com.example.data.DailyReportApproval>> = currentRepoFlow
+        .flatMapLatest { it.dailyReportApprovals }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val transactions: StateFlow<List<Transaction>> = currentRepoFlow
         .flatMapLatest { it.allTransactions }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
