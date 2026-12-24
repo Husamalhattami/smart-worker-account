@@ -1007,6 +1007,7 @@ object SupabaseClient : SupabaseTransport {
     fun isValidEmailAddress(email: String): Boolean {
         val cleaned = normalizeDigitsAndStripBidi(email).trim()
         if (cleaned.isBlank() || cleaned.length > 254 || cleaned.any { it.isWhitespace() }) return false
+        if (isSyntheticPhoneEmail(cleaned)) return false
         if (cleaned.contains("..")) return false
         return Regex("""^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$""")
             .matches(cleaned)
