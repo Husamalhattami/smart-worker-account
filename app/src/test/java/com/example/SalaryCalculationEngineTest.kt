@@ -70,6 +70,27 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun legacyPieceRowsKeepStoredAmountAndOnlyCompleteSnapshotsAreSyncedAsStructured() {
+        val legacy = Transaction(
+            type = "PIECE_WORK",
+            amount = 125.0,
+            pieceQuantity = 2.0,
+            pieceUnitPrice = 0.0
+        )
+        assertFalse(SalaryCalculationEngine.hasValidPieceWorkSnapshot(legacy))
+        assertTrue(SalaryCalculationEngine.isValidFinancialTransaction(legacy))
+        assertEquals(125.0, SalaryCalculationEngine.resolvePieceWorkAmount(legacy), 0.001)
+
+        val subCentPrice = legacy.copy(pieceQuantity = 1.0, pieceUnitPrice = 0.004)
+        assertFalse(SalaryCalculationEngine.hasValidPieceWorkSnapshot(subCentPrice))
+        assertEquals(125.0, SalaryCalculationEngine.resolvePieceWorkAmount(subCentPrice), 0.001)
+
+        val structured = legacy.copy(pieceQuantity = 2.0, pieceUnitPrice = 1.005, amount = 2.02)
+        assertTrue(SalaryCalculationEngine.hasValidPieceWorkSnapshot(structured))
+        assertEquals(2.02, SalaryCalculationEngine.resolvePieceWorkAmount(structured), 0.001)
+    }
+
+    @Test
     fun structuredPieceWorkUsesQuantityAndPriceInsteadOfStaleStoredAmount() {
         val tx = Transaction(
             type = "PIECE_WORK",
