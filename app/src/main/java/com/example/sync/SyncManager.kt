@@ -1098,6 +1098,7 @@ object SyncManager {
                 AppErrorFormatter.withCode("يرجى تسجيل الدخول بحسابك السحابي أولاً قبل ربط رقم الهاتف.", "AUTH-LINK-NOT-AUTH")
             )
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        pendingPhoneLinkPhoneE164 = null
         return when (val res = transport.sendLinkPhoneOtp(context, session, cleanPhone)) {
             is TransportCallResult.Success -> {
                 pendingPhoneLinkPhoneE164 = cleanPhone
@@ -2673,6 +2674,7 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        clearPendingPhoneLinkState()
         val sessionToRevoke = transport.getSavedSession(context)
         if (sessionToRevoke != null && transport.isConfigured()) {
             when (val revoke = transport.revokeCurrentSession(context, sessionToRevoke)) {
