@@ -3476,8 +3476,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 if (existingSettlement != null && !existingSettlement.isDeleted &&
                     currentSettings.startWorkDate >= nextPeriodStartMs
                 ) {
-                    // Re-enqueue idempotently so a previous interruption cannot strand the closure offline.
-                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
+                    // Re-enqueue every pending transaction through the closed cutoff. This also
+                    // recovers the opening baseline if the process stopped after the Room commit
+                    // but before its cloud queue entry was created.
+                    val pendingThroughCutoff = repository.getAllTransactionsDirect().filter {
+                        it.syncState == "PENDING" && it.timestamp <= existingSettlement.timestamp
+                    }
+                    pendingThroughCutoff.forEach { pendingTx ->
+                        SyncManager.enqueueTransaction(getApplication(), activeUser.value, pendingTx)
+                    }
+                    if (pendingThroughCutoff.none { it.clientUuid == existingSettlement.clientUuid }) {
+                        SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
+                    }
                     SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, currentSettings)
                     _userNotice.tryEmit("ℹ️ هذا اليوم مُقفل ومُرحّل مسبقاً. لم يتم إنشاء ترحيل مكرر.")
                     return@withLock
