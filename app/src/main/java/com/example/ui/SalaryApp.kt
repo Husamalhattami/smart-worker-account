@@ -1061,7 +1061,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             )
 
             // --- CORE STATS SECTION (Color Coded Cards) ---
-            StatsSection(metrics = metricsState, currency = currentCurrency)
+            StatsSection(metrics = metricsState, currency = currentCurrency, appLanguage = settingsState?.appLanguage ?: "ar")
 
             // --- MICROPHONE VOICE RECORDER BUTTON (GIANT PULSING BTN) ---
             VoiceInputSection(
@@ -2654,6 +2654,19 @@ fun BalanceDial(
 }
 
 // Dashboard money is rounded to cents and never truncated to an integer.
+internal fun localizedDashboardLabel(
+    appLanguage: String,
+    ar: String,
+    en: String,
+    fr: String,
+    ur: String
+): String = when (AppLanguage.fromCode(appLanguage)) {
+    AppLanguage.ARABIC -> ar
+    AppLanguage.ENGLISH -> en
+    AppLanguage.FRENCH -> fr
+    AppLanguage.URDU -> ur
+}
+
 internal fun formatDashboardMoney(value: Double): String {
     val rounded = MoneyUtils.roundMoney2(value)
     return if (kotlin.math.abs(rounded % 1.0) < 0.001) {
@@ -2664,14 +2677,14 @@ internal fun formatDashboardMoney(value: Double): String {
 }
 
 @Composable
-fun StatsSection(metrics: SalaryMetrics, currency: String) {
+fun StatsSection(metrics: SalaryMetrics, currency: String, appLanguage: String = "ar") {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (metrics.openingBalance != 0.0) {
             StatCard(
-                title = "رصيد سابق / حساب مستحق لك",
+                title = localizedDashboardLabel(appLanguage, "رصيد سابق / حساب مستحق لك", "Previous balance / amount owed to you", "Solde précédent / montant dû", "پچھلا بیلنس / آپ کے واجب الادا"),
                 value = formatDashboardMoney(metrics.openingBalance),
                 unit = currency,
                 color = EmeraldGreen,
@@ -2686,7 +2699,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         ) {
             if (metrics.workMode == "PIECE") {
                 StatCard(
-                    title = "المستحقات المتراكمة",
+                    title = localizedDashboardLabel(appLanguage, "المستحقات المتراكمة", "Accumulated dues", "Droits accumulés", "جمع شدہ واجبات"),
                     value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
@@ -2696,9 +2709,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                         .testTag("accumulated_dues_card")
                 )
                 StatCard(
-                    title = "مستحقات اليوم المعلّقة",
+                    title = localizedDashboardLabel(appLanguage, "مستحقات اليوم المعلّقة", "Today's pending dues", "Droits en attente aujourd’hui", "آج کے زیرِ التوا واجبات"),
                     value = formatDashboardMoney(metrics.todayPendingEarned),
-                    unit = "$currency (تُرحّل غداً)",
+                    unit = localizedDashboardLabel(appLanguage, "$currency (تُرحّل غداً)", "$currency (rolls over tomorrow)", "$currency (reporté demain)", "$currency (کل واجبات کل منتقل)"),
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
                     modifier = Modifier
@@ -2708,7 +2721,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             } else {
                 // Accumulated Earned from previous days (Blue)
                 StatCard(
-                    title = "المستحقات المتراكمة",
+                    title = localizedDashboardLabel(appLanguage, "المستحقات المتراكمة", "Accumulated dues", "Droits accumulés", "جمع شدہ واجبات"),
                     value = formatDashboardMoney(metrics.accumulatedEarned),
                     unit = currency,
                     color = EarnedBlue,
@@ -2719,9 +2732,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 )
                 // Today's Pending Dues (Amber) — rolled over automatically at midnight
                 StatCard(
-                    title = "مستحقات اليوم المعلّقة",
+                    title = localizedDashboardLabel(appLanguage, "مستحقات اليوم المعلّقة", "Today's pending dues", "Droits en attente aujourd’hui", "آج کے زیرِ التوا واجبات"),
                     value = formatDashboardMoney(metrics.todayPendingEarned),
-                    unit = "$currency (تُرحّل غداً)",
+                    unit = localizedDashboardLabel(appLanguage, "$currency (تُرحّل غداً)", "$currency (rolls over tomorrow)", "$currency (reporté demain)", "$currency (کل واجبات کل منتقل)"),
                     color = AmberOrange,
                     icon = Icons.Default.Schedule,
                     modifier = Modifier
@@ -2742,9 +2755,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                     String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
                 }
                 StatCard(
-                    title = "إجمالي القطع المنتجة",
+                    title = localizedDashboardLabel(appLanguage, "إجمالي القطع المنتجة", "Total pieces produced", "Total des pièces produites", "کل تیار کردہ ٹکڑے"),
                     value = piecesStr,
-                    unit = "قطعة",
+                    unit = localizedDashboardLabel(appLanguage, "قطعة", "piece", "pièce", "ٹکڑا"),
                     color = EmeraldGreen,
                     icon = Icons.Default.ContentCut,
                     modifier = Modifier.fillMaxWidth()
@@ -2753,9 +2766,9 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 // Absence days (Grey)
                 val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
                 StatCard(
-                    title = "أيام الغياب",
+                    title = localizedDashboardLabel(appLanguage, "أيام الغياب", "Absence days", "Jours d’absence", "غیر حاضری کے دن"),
                     value = absenceValueStr,
-                    unit = "يوم غياب",
+                    unit = localizedDashboardLabel(appLanguage, "يوم غياب", "absence day", "jour d’absence", "غیر حاضری کا دن"),
                     color = Color.Gray,
                     icon = Icons.Default.Cancel,
                     modifier = Modifier.fillMaxWidth()
@@ -2769,7 +2782,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
         ) {
             // Spendings (Red)
             StatCard(
-                title = "المصروفات اليومية",
+                title = localizedDashboardLabel(appLanguage, "المصروفات اليومية", "Daily expenses", "Dépenses quotidiennes", "روزانہ اخراجات"),
                 value = formatDashboardMoney(metrics.totalSpendings),
                 unit = currency,
                 color = CrimsonRed,
@@ -2778,7 +2791,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
             )
             // Draws/Advances (Orange)
             StatCard(
-                title = "السحبيات والسلف",
+                title = localizedDashboardLabel(appLanguage, "السحبيات والسلف", "Advances & draws", "Avances et retraits", "پیشگی رقم اور نکاسی"),
                 value = formatDashboardMoney(metrics.totalDraws),
                 unit = currency,
                 color = AmberOrange,
@@ -2793,7 +2806,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 StatCard(
-                    title = "إيداعات ودفعات للحساب",
+                    title = localizedDashboardLabel(appLanguage, "إيداعات ودفعات للحساب", "Deposits and account payments", "Dépôts et versements au compte", "اکاؤنٹ میں جمع اور ادائیگیاں"),
                     value = "+${formatDashboardMoney(metrics.totalDeposits)}",
                     unit = currency,
                     color = DepositBlue,
@@ -2829,7 +2842,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                             String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
                         }
                         Text(
-                            text = "🧵 تقرير الإنتاج حسب نوع القطعة",
+                            text = localizedDashboardLabel(appLanguage, "🧵 تقرير الإنتاج حسب نوع القطعة", "🧵 Production by piece type", "🧵 Production par type de pièce", "🧵 قسم کے لحاظ سے پیداوار"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen
@@ -2839,7 +2852,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "$totalPiecesFormatted قطعة",
+                                text = "localizedDashboardLabel(appLanguage, "$totalPiecesFormatted قطعة", "$totalPiecesFormatted pieces", "$totalPiecesFormatted pièces", "$totalPiecesFormatted ٹکڑے")",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = EmeraldGreen,
@@ -2878,7 +2891,7 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                                         color = LocalAppColors.current.text
                                     )
                                     Text(
-                                        text = "الكمية: $qtyStr قطعة × السعر: $priceStr",
+                                        text = localizedDashboardLabel(appLanguage, "الكمية: $qtyStr قطعة × السعر: $priceStr", "Quantity: $qtyStr pieces × price: $priceStr", "Quantité : $qtyStr pièces × prix : $priceStr", "مقدار: $qtyStr ٹکڑے × قیمت: $priceStr"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LocalAppColors.current.textSub
                                     )
