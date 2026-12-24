@@ -706,6 +706,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val updated = _archivedWorkers.value.toMutableSet().apply { add(trimmed) }
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
+            try {
+                withContext(Dispatchers.IO) {
+                    val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
+                    if (settings != null) {
+                        SyncManager.enqueueWorkerSettings(
+                            getApplication(), trimmed, settings, isArchived = true
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Failed to enqueue worker archive state for $trimmed", e)
+                _userNotice.tryEmit("⚠️ تمت الأرشفة على هذا الجهاز، لكن تعذرت جدولة مزامنتها مع السحابة.")
+            }
             if (activeUser.value.equals(trimmed, ignoreCase = true)) {
                 val nextActive = registeredUsers.value.firstOrNull { candidate ->
                     !candidate.equals(trimmed, ignoreCase = true) && !updated.any { it.equals(candidate, ignoreCase = true) }
@@ -737,6 +750,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 .toSet()
             sharedPrefs.edit().putStringSet("archived_workers", updated).apply()
             _archivedWorkers.value = updated
+            try {
+                val settings = getRepoForUser(trimmed).getSalarySettingsDirect()
+                if (settings != null) {
+                    SyncManager.enqueueWorkerSettings(
+                        getApplication(), trimmed, settings, isArchived = false
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("SalaryViewModel", "Failed to enqueue worker restore state for $trimmed", e)
+                withContext(Dispatchers.Main) {
+                    _userNotice.tryEmit("⚠️ تمت الاستعادة على هذا الجهاز، لكن تعذرت جدولة مزامنتها مع السحابة.")
+                }
+            }
             withContext(Dispatchers.Main) {
                 _userNotice.tryEmit("✅ تم استعادة حساب العامل ($trimmed) للعمل النشط")
             }
