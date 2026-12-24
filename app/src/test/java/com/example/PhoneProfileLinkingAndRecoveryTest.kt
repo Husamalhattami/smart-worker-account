@@ -355,6 +355,8 @@ class PhoneProfileLinkingAndRecoveryTest {
         )
         var verified = false
         val transport = object : FakeSupabaseTransport() {
+            override fun isConfigured(): Boolean = true
+
             override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
                 TransportCallResult.Success(session)
 
