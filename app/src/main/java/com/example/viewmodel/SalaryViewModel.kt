@@ -13,6 +13,7 @@ import com.example.BuildConfig
 import com.example.backup.*
 import com.example.data.*
 import com.example.sync.*
+import com.example.util.AbsenceHours
 import com.example.util.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -3417,7 +3418,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
-                    val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
+                    val hrs = AbsenceHours.normalize(tx.amount)
                     -(hrs * hourlyRate)
                 }
                 else -> 0.0
