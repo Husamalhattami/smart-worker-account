@@ -3636,7 +3636,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         for (userName in userList) {
             try {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), userName)
-                val uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
+                var uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
+                if (uSettings.dailyApprovalStartDate == null) {
+                    val initializedAt = System.currentTimeMillis()
+                    val activationDate = Calendar.getInstance().apply {
+                        timeInMillis = initializedAt
+                        add(Calendar.DAY_OF_YEAR, -1)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    uSettings = uSettings.copy(
+                        dailyApprovalStartDate = activationDate,
+                        updatedAt = initializedAt,
+                        syncState = "PENDING"
+                    )
+                    SalaryRepository.withSystemWriteAccess {
+                        uDb.salaryDao().insertOrUpdateSalarySettings(uSettings)
+                    }
+                }
                 // مزامنة الصرفيات التلقائية اليومية لهذا العامل أولاً قبل احتساب الرصيد لمنع أي فروقات في الصرفة اليومية
                 if (uSettings.autoAddDailySpending && uSettings.standardSpendingAmount > 0) {
                     syncAutoDailySpendingsForWorker(userName, uDb, uSettings)
