@@ -358,7 +358,12 @@ class FiveBugsRegressionTest {
         composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextReplacement("770315173")
         composeRule.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
         composeRule.waitForIdle()
-        assertTrue("Valid 9-digit Arabic numeral phone should pass validation and submit", registerCalled)
+        assertFalse("Phone numbers must use the dedicated Yemeni OTP flow, not email registration", registerCalled)
+
+        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextReplacement("worker@example.com")
+        composeRule.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertTrue("A valid email should submit through the email registration form", registerCalled)
     }
 
     // Bug 5: Deduplicated UI buttons across AccountSyncDialog, BackupDialog, and WelcomeSection
