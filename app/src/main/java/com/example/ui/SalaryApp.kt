@@ -1160,8 +1160,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 },
                 onPrintClick = {
                     showPdfOptionsDialog = true
-                }
-                ,appLanguage = settingsState?.appLanguage ?: "ar"
+                },
+                appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             Spacer(modifier = Modifier.height(80.dp))
