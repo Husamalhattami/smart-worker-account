@@ -79,6 +79,30 @@ class Phase345ReviewFixesTest {
         assertFalse(restorePayload.getBoolean("is_archived"))
     }
 
+    @Test
+    fun workerRename_keepsStableCloudKeyForWorkerAndChildSync() = runBlocking {
+        val syncDb = SyncDatabase.getInstance(context)
+        syncDb.syncDao().clearAllSyncQueue()
+
+        SyncManager.recordWorkerRenameAlias(context, "اسم جديد", "اسم قديم")
+        assertEquals("اسم قديم", SyncManager.resolveCloudWorkerKey(context, "اسم جديد"))
+        assertEquals("اسم جديد", SyncManager.resolveLocalWorkerNameFromCloud(context, "اسم قديم"))
+
+        // A second rename keeps the original cloud key rather than creating another cloud worker.
+        val stableKey = SyncManager.resolveCloudWorkerKey(context, "اسم جديد")
+        SyncManager.recordWorkerRenameAlias(context, "الاسم الأحدث", stableKey)
+        assertEquals("اسم قديم", SyncManager.resolveCloudWorkerKey(context, "الاسم الأحدث"))
+        assertEquals("الاسم الأحدث", SyncManager.resolveLocalWorkerNameFromCloud(context, "اسم قديم"))
+
+        val settings = SalarySettings(employeeName = "الاسم الأحدث")
+        SyncManager.enqueueWorkerSettings(context, "الاسم الأحدث", settings)
+        val queued = syncDb.syncDao().getAllQueueItemsDirect().last()
+        assertEquals("اسم قديم", queued.localEntityKey)
+        val payload = org.json.JSONObject(queued.payloadJson)
+        assertEquals("اسم قديم", payload.getString("local_worker_key"))
+        assertEquals("الاسم الأحدث", payload.getString("employee_name"))
+    }
+
     // -------------------------------------------------------------------------
     // Finding #1: Onboarding choice MUST NOT confirm or dismiss onboarding
     // -------------------------------------------------------------------------
