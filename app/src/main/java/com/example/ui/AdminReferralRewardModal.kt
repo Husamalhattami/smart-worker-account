@@ -329,7 +329,12 @@ internal fun AdminUserReferralsModal(
                                         status = ref.smsStatus,
                                         isAuthorized = ref.smsIsAuthorized,
                                         sourceApp = ref.smsSourceApp,
-                                        phone = ref.smsRecipientPhone,
+                                        phone = InviteReferralHelper.resolveSmsRetryPhone(
+                                             storedPhone = ref.smsRecipientPhone,
+                                             rewardTarget = ref.rewardTarget,
+                                             referrerPhone = ref.referrerPhone,
+                                             invitedPhone = ref.invitedPhone
+                                         ),
                                         retryCount = ref.smsAttempts,
                                         maxRetries = ref.smsMaxRetries
                                     )
