@@ -23,6 +23,11 @@ class TrialPolicyConsistencyTest {
         assertEquals(5, restored.trialDurationDays)
         assertEquals(20, restored.trialOperationsLimit)
         assertEquals("BOTH_FIRST_EXPIRES", restored.trialMode)
+
+        val unlimited = ConfigurableTrialPolicy.fromJson(JSONObject().put("trialMode", "DAYS").put("trialOperationsLimit", 0))
+        assertEquals(0, unlimited.trialOperationsLimit)
+        assertEquals("DAYS", unlimited.trialMode)
+        assertEquals(-1, GuestTrialState().remainingOperations(unlimited))
     }
 
     @Test
