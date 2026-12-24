@@ -1147,7 +1147,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     } else {
                         editingTransaction = tx
                     }
-                }
+                },
                 appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
