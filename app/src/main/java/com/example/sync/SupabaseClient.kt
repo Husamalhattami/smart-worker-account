@@ -911,10 +911,14 @@ object SupabaseClient : SupabaseTransport {
         val exp = prefs.getLong(KEY_EXPIRES_AT, 0L)
         val isAnon = prefs.getBoolean(KEY_IS_ANON, true)
         if (!rawToken.isNullOrBlank() && token.isBlank()) {
-            Log.e(TAG_AUTH, "getSavedSession: access_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawToken)}) but failed to decrypt")
+            Log.e(TAG_AUTH, "getSavedSession: access_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawToken)}) but failed to decrypt; clearing unusable session")
+            clearSession(context)
+            return null
         }
         if (!rawRefresh.isNullOrBlank() && refresh.isBlank()) {
-            Log.w(TAG_AUTH, "getSavedSession: refresh_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawRefresh)}) but failed to decrypt")
+            Log.w(TAG_AUTH, "getSavedSession: refresh_token present in prefs (encrypted=${SecurePrefsHelper.isEncryptedSecret(rawRefresh)}) but failed to decrypt; clearing unusable session")
+            clearSession(context)
+            return null
         }
         if (token.isBlank() || userId.isNullOrBlank()) return null
         if (refresh.isBlank() && isAnon) return null
