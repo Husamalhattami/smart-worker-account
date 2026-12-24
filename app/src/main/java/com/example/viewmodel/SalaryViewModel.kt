@@ -4115,9 +4115,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The settlement marker is the local mirror of the server's immutable closed-period boundary. */
     private suspend fun isFinancialDateClosed(timestampMs: Long): Boolean {
-        return repository.getAllTransactionsDirect().any {
-            !it.isDeleted && it.type == "SETTLEMENT" && timestampMs <= it.timestamp
-        }
+        return SalaryCalculationEngine.isFinancialDateClosed(timestampMs, repository.getAllTransactionsDirect())
     }
 
     // Add Direct Transaction
@@ -5149,7 +5147,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingList = repository.getAllSalaryHistoriesDirect()
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
-            if (currentSettings.monthlySalary > 0.0 &&
+            if (currentSettings.monthlySalary.isFinite() && currentSettings.monthlySalary > 0.0 &&
                 effectiveMidnight > startMidnight &&
                 !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
@@ -5251,7 +5249,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingList = repository.getAllSpendingHistoriesDirect()
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
-            if (currentSettings.standardSpendingAmount > 0.0 &&
+            if (currentSettings.standardSpendingAmount.isFinite() && currentSettings.standardSpendingAmount > 0.0 &&
                 effectiveMidnight > startMidnight &&
                 !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
