@@ -1161,6 +1161,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 onPrintClick = {
                     showPdfOptionsDialog = true
                 }
+                ,appLanguage = settingsState?.appLanguage ?: "ar"
             )
 
             Spacer(modifier = Modifier.height(80.dp))
@@ -3444,7 +3445,8 @@ fun TransactionItem(
 @Composable
 fun ReportActionSection(
     onShareClick: () -> Unit,
-    onPrintClick: () -> Unit
+    onPrintClick: () -> Unit,
+    appLanguage: String = "ar"
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -3466,13 +3468,13 @@ fun ReportActionSection(
         ) {
             Icon(
                 imageVector = Icons.Default.Print,
-                contentDescription = "طباعة الكشف كـ PDF",
+                contentDescription = localizedDashboardLabel(appLanguage, "طباعة الكشف كـ PDF", "Print statement as PDF", "Imprimer le relevé en PDF", "اسٹیٹمنٹ PDF میں پرنٹ کریں"),
                 tint = Color.White,
                 modifier = Modifier.size(24.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "طباعة وتصدير الكشف كـ PDF",
+                text = localizedDashboardLabel(appLanguage, "طباعة وتصدير الكشف كـ PDF", "Print and export statement as PDF", "Imprimer et exporter le relevé en PDF", "اسٹیٹمنٹ PDF میں پرنٹ اور برآمد کریں"),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -3495,7 +3497,7 @@ fun ReportActionSection(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "مشاركة نصية",
+                text = localizedDashboardLabel(appLanguage, "مشاركة نصية", "Share as text", "Partager en texte", "متن کے طور پر شیئر کریں"),
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
