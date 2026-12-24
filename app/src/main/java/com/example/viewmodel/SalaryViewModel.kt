@@ -4247,6 +4247,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val roundedStandardSpending = MoneyUtils.roundMoney2(standardSpending)
             val roundedPriorSpendings = MoneyUtils.roundMoney2(priorSpendings)
             val roundedPriorDraws = MoneyUtils.roundMoney2(priorDraws)
+            val approvedReportsExist = hasApprovedReportInRange(1L, null)
+            val changesApprovedHistory = approvedReportsExist && (
+                resolvedWorkMode != current.workMode ||
+                    startDate != current.startWorkDate ||
+                    kotlin.math.abs(MoneyUtils.roundMoney2(openingBalance) - MoneyUtils.roundMoney2(current.openingBalance)) > 0.01 ||
+                    priorAbsences != current.priorAbsenceCount ||
+                    kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
+                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01
+                )
+            if (changesApprovedHistory) {
+                _userNotice.tryEmit("🔒 توجد تقارير يومية معتمدة. لا يمكن تغيير نمط العمل أو تاريخ البداية أو الأرصدة السابقة بما يؤثر على سجلها.")
+                return@launch
+            }
             val financialInputsValid =
                 resolvedWorkMode in setOf("MONTHLY", "PIECE") &&
                     (resolvedWorkMode == "PIECE" ||
@@ -4615,7 +4628,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ): Boolean {
         val start = SalaryCalculationEngine.startOfDayMs(effectiveDateMs)
         val nextStart = laterEffectiveDates
-            .map(SalaryCalculationEngine::startOfDayMs)
+            .map { SalaryCalculationEngine.startOfDayMs(it) }
             .filter { it > start }
             .minOrNull()
         val end = nextStart?.minus(1L)
