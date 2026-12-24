@@ -120,6 +120,16 @@ private fun launchGoogleOAuthSheet(
 ) {
     try {
         val authUrl = com.example.sync.SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
+        if (authUrl.isBlank()) {
+            viewModel.reportCloudAuthError(
+                "تعذر حفظ بيانات الحماية اللازمة لتسجيل الدخول عبر Google. أعد المحاولة بعد إعادة تشغيل التطبيق.",
+                com.example.util.AppErrorFormatter.exceptionCode(
+                    "OAUTH-PKCE",
+                    IllegalStateException("Secure verifier persistence unavailable")
+                )
+            )
+            return
+        }
         val uri = android.net.Uri.parse(authUrl)
         val isNonActivity = context !is android.app.Activity
         val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
