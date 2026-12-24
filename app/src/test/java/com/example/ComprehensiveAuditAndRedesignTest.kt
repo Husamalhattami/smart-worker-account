@@ -631,18 +631,16 @@ class ComprehensiveAuditAndRedesignTest {
 
     @Test
     fun buildDebugApkWorkflowRunsTestsBeforeKeystoreAndGuardsReleasePublish() {
-        val candidates = listOf(
-            File(".github/workflows/build-debug-apk.yml"),
-            File("../.github/workflows/build-debug-apk.yml")
-        )
         val fixedReleaseGuard = Regex("""if:\s*steps\.keystore\.outputs\.mode\s*==\s*['"]fixed['"]""")
-        val workflowFile = candidates.firstOrNull {
-            if (!it.isFile) return@firstOrNull false
-            val content = it.readText()
-            content.contains("name: Build debug APK") &&
-                content.contains("testDebugUnitTest") &&
-                fixedReleaseGuard.containsMatchIn(content)
-        } ?: error("Could not locate the build workflow containing the test step and fixed-keystore release guard")
+        val workflowFile = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .map { File(it, ".github/workflows/build-debug-apk.yml") }
+            .firstOrNull { candidate ->
+                candidate.isFile && candidate.readText().let { content ->
+                    content.contains("name: Build debug APK") &&
+                        content.contains("testDebugUnitTest") &&
+                        fixedReleaseGuard.containsMatchIn(content)
+                }
+            } ?: error("Could not locate the build workflow containing the test step and fixed-keystore release guard")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
