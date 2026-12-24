@@ -313,7 +313,7 @@ object PdfPrintHelper {
             var priorAbsenceDeduction = 0.0
 
             if (isPieceMode) {
-                priorEarnedSalary = priorTxs.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
+                priorEarnedSalary = priorTxs.filter { it.type == "PIECE_WORK" }.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
             } else {
                 val priorCal = Calendar.getInstance().apply {
                     timeInMillis = baseMs
@@ -430,9 +430,9 @@ object PdfPrintHelper {
                     "DEDUCTION" -> periodOtherDeductions += tx.amount
                     "PIECE_WORK" -> {
                         if (isTodayDay) {
-                            todayPendingEarnedInPeriod += tx.amount
+                            todayPendingEarnedInPeriod += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                         } else {
-                            totalEarnedSalaryInPeriod += tx.amount
+                            totalEarnedSalaryInPeriod += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                         }
                         totalPiecesInPeriod += tx.pieceQuantity
                         pieceWorkDaysSet.add(dayMidnight)
@@ -793,7 +793,7 @@ object PdfPrintHelper {
                     val rowsHtml = buildString {
                         groupedByPiece.forEach { (pName, items) ->
                             val sumQty = items.sumOf { it.pieceQuantity }
-                            val sumAmt = items.sumOf { it.amount }
+                            val sumAmt = items.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
                             val unitPriceVal = items.lastOrNull()?.pieceUnitPrice ?: 0.0
                             val qtyDisp = fmtQty(sumQty)
                             val unitDisp = if (unitPriceVal > 0.0) "${fmtInt(unitPriceVal)} $currencyHtml" else "-"
@@ -807,7 +807,7 @@ object PdfPrintHelper {
                             """.trimIndent())
                         }
                     }
-                    val totalPieceEarnedSum = pieceTxsForSummary.sumOf { it.amount }
+                    val totalPieceEarnedSum = pieceTxsForSummary.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
                     """
                         <div style="margin-top: 6px; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 5px; padding: 5px 8px;">
                             <div style="font-weight: bold; font-size: 9.5px; color: #065f46; margin-bottom: 4px;">
@@ -1099,13 +1099,13 @@ object PdfPrintHelper {
                             }
                             "PIECE_WORK" -> {
                                 if (matchesFilter) {
-                                    if (!isTodaySumRow) sMonthEarned += tx.amount
+                                    if (!isTodaySumRow) sMonthEarned += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                                     sMonthPieces += tx.pieceQuantity
                                     val pNameKey = tx.pieceName?.takeIf { it.isNotBlank() } ?: "بالقطعة"
                                     sMonthPieceByType[pNameKey] = (sMonthPieceByType[pNameKey] ?: 0.0) + tx.pieceQuantity
                                     sMonthPieceDays.add(dayMidnight)
                                 }
-                                if (!isTodaySumRow) runningBalance += tx.amount
+                                if (!isTodaySumRow) runningBalance += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
                                 runningBalance = tx.amount
@@ -1429,12 +1429,13 @@ object PdfPrintHelper {
                                         $pendingBadge
                                         $extraNote
                                     """.trimIndent()
+                                    val pieceAmount = SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                                     if (isTodayPendingDay) {
-                                        earnedCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
+                                        earnedCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(pieceAmount)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
                                     } else {
-                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
-                                        monthEarned += tx.amount
-                                        runningBalance += tx.amount
+                                        earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(pieceAmount)} $currencyHtml</span>"
+                                        monthEarned += pieceAmount
+                                        runningBalance += pieceAmount
                                     }
                                     monthPieces += tx.pieceQuantity
                                     monthPieceByType[rawPName] = (monthPieceByType[rawPName] ?: 0.0) + tx.pieceQuantity
@@ -1570,7 +1571,7 @@ object PdfPrintHelper {
                             "DRAW" -> runningBalance -= tx.amount
                             "DEPOSIT", "BONUS" -> runningBalance += tx.amount
                             "DEDUCTION" -> runningBalance -= tx.amount
-                            "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += tx.amount
+                            "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += SalaryCalculationEngine.resolvePieceWorkAmount(tx)
                             "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
                                 val absHours = if (tx.amount <= 0.0) 12.0 else tx.amount
                                 runningBalance -= absHours * (dayDailyWage / 12.0)
@@ -1641,7 +1642,7 @@ object PdfPrintHelper {
                                     <div style="font-size: 8.5px; color: #334155;">الكمية: <b style="color: #059669;">$qtyDisplay قطعة</b> × سعر القطعة: <b>${fmtInt(tx.pieceUnitPrice)} $currencyHtml</b></div>
                                     $extraNote
                                 """.trimIndent()
-                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(tx.amount)} $currencyHtml</span>"
+                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(SalaryCalculationEngine.resolvePieceWorkAmount(tx))} $currencyHtml</span>"
                             }
                             else -> {
                                 val isCredit = tx.amount >= 0
