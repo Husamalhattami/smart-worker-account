@@ -96,6 +96,10 @@ class ProductionAuthAndIsolationRegressionTest {
             assertTrue(SupabaseClient.isSyntheticPhoneEmail(email))
         }
 
+        assertTrue(SupabaseClient.isValidEmailAddress("worker@example.com"))
+        assertFalse("Phone numbers must not pass the email registration validator", SupabaseClient.isValidEmailAddress("778383570"))
+        assertFalse("Synthetic phone aliases are not user-entered email addresses", SupabaseClient.isValidEmailAddress("user_967778383570@phone.smartworker.app"))
+
         val legacyAliases = SupabaseClient.buildLegacyPhoneSignInAliases(
             "778383570",
             "user_967778383570@phone.smartworker.app"

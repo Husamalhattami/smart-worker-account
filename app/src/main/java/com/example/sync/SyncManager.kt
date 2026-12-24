@@ -107,20 +107,8 @@ object SyncManager {
     const val KEY_CLOUD_BACKUP_OWNER_UID = "cloud_backup_owner_uid"
     const val KEY_KNOWN_PROFILE_AUTH_UIDS = "cloud_known_profile_auth_uids"
 
-    enum class PhoneLinkMode {
-        PHONE_CHANGE,
-        RELINK_EXISTING_PHONE
-    }
-
-    private data class PendingPhoneLinkState(
-        val phoneE164: String,
-        val mode: PhoneLinkMode,
-        val challengeSecret: String? = null,
-        val previousSession: SupabaseSession
-    )
-
     @Volatile
-    private var pendingPhoneLinkState: PendingPhoneLinkState? = null
+    private var pendingPhoneLinkPhoneE164: String? = null
 
     private val initMutex = Mutex()
     private val syncMutex = Mutex()
@@ -995,7 +983,7 @@ object SyncManager {
     }
 
     fun clearPendingPhoneLinkState() {
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
     }
 
     suspend fun sendPhoneSignupOtp(
@@ -1058,6 +1046,11 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (cleanOtp.length != 6) {
+            return PhoneOtpVerifyResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-OTP-LEN")
+            )
+        }
         return when (val res = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> {
                 Log.d(TAG_AUTH, "verifyPhoneSignupOtp succeeded: userId=${res.data.userId}")
@@ -1105,14 +1098,10 @@ object SyncManager {
                 AppErrorFormatter.withCode("يرجى تسجيل الدخول بحسابك السحابي أولاً قبل ربط رقم الهاتف.", "AUTH-LINK-NOT-AUTH")
             )
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        pendingPhoneLinkPhoneE164 = null
         return when (val res = transport.sendLinkPhoneOtp(context, session, cleanPhone)) {
             is TransportCallResult.Success -> {
-                pendingPhoneLinkState = PendingPhoneLinkState(
-                    phoneE164 = cleanPhone,
-                    mode = PhoneLinkMode.PHONE_CHANGE,
-                    challengeSecret = null,
-                    previousSession = session
-                )
+                pendingPhoneLinkPhoneE164 = cleanPhone
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
@@ -1128,61 +1117,15 @@ object SyncManager {
                         )
                     )
                 }
-                // Fallback: Phone already has a separate auth.users record — create a one-time server challenge
-                // tied to the caller's Email/Google profile, then prove ownership of the phone via SMS OTP.
-                val challengeRes = transport.createPhoneLinkChallenge(context, session, cleanPhone)
-                val challengeSecret = when (challengeRes) {
-                    is TransportCallResult.Success -> challengeRes.data
-                    is TransportCallResult.HttpError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر بدء ربط رقم الهاتف المسجل مسبقاً: ${friendlyAuthError(challengeRes.message)}",
-                                AppErrorFormatter.httpCode("AUTH-LINK-CHALLENGE", challengeRes.code, challengeRes.message),
-                                replaceExisting = true
-                            )
-                        )
-                    }
-                    is TransportCallResult.NetworkError -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode(
-                                "تعذر الاتصال بالخادم أثناء تهيئة ربط الهاتف: ${challengeRes.message}",
-                                AppErrorFormatter.networkCode("AUTH-LINK-CHALLENGE", challengeRes.message)
-                            )
-                        )
-                    }
-                    TransportCallResult.NotConfigured -> {
-                        return PhoneOtpSendResult.Error(
-                            AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                        )
-                    }
-                }
-                when (val otpRes = transport.sendPhoneOtp(context, cleanPhone, createUser = false)) {
-                    is TransportCallResult.Success -> {
-                        pendingPhoneLinkState = PendingPhoneLinkState(
-                            phoneE164 = cleanPhone,
-                            mode = PhoneLinkMode.RELINK_EXISTING_PHONE,
-                            challengeSecret = challengeSecret,
-                            previousSession = session
-                        )
-                        PhoneOtpSendResult.Sent(cleanPhone)
-                    }
-                    is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(otpRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-OTP", otpRes.code, otpRes.message),
-                            replaceExisting = true
-                        )
+                // A phone already owned by another Auth user cannot be merged safely until
+                // the server-side multi-identity contract and RPCs are deployed.
+                return PhoneOtpSendResult.Error(
+                    AppErrorFormatter.withCode(
+                        "رقم الهاتف مرتبط بحساب آخر بالفعل. لم يتم دمج الحسابين أو تغيير بياناتهما. سجّل الدخول بالحساب المرتبط بهذا الرقم أو تواصل مع الدعم.",
+                        "AUTH-LINK-PHONE-EXISTS",
+                        replaceExisting = true
                     )
-                    is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${otpRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-OTP", otpRes.message)
-                        )
-                    )
-                    TransportCallResult.NotConfigured -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
+                )
             }
             is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
                 AppErrorFormatter.withCode(
@@ -1214,86 +1157,17 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        val pending = pendingPhoneLinkState
-        val dao = db(context).syncDao()
-
-        if (pending != null &&
-            pending.mode == PhoneLinkMode.RELINK_EXISTING_PHONE &&
-            !pending.challengeSecret.isNullOrBlank()
-        ) {
-            val phoneSession = when (val verifyRes = transport.verifyPhoneOtp(context, cleanPhone, cleanOtp)) {
-                is TransportCallResult.Success -> verifyRes.data
-                is TransportCallResult.HttpError -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(verifyRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-VERIFY", verifyRes.code, verifyRes.message),
-                            replaceExisting = true
-                        )
-                    )
-                }
-                is TransportCallResult.NetworkError -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء التحقق من الرمز: ${verifyRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-VERIFY", verifyRes.message)
-                        )
-                    )
-                }
-                TransportCallResult.NotConfigured -> {
-                    return@withLock AuthActionResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
-            }
-
-            val completeRes = transport.completePhoneLinkChallenge(
-                context = context,
-                session = phoneSession,
-                challengeSecret = pending.challengeSecret
+        if (pendingPhoneLinkPhoneE164 != cleanPhone) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("ابدأ طلب ربط الهاتف وأرسل الرمز إلى الرقم نفسه قبل التحقق", "AUTH-LINK-NO-PENDING")
             )
-            return@withLock when (completeRes) {
-                is TransportCallResult.Success -> {
-                    pendingPhoneLinkState = null
-                    val updatedLocal = account0.copy(
-                        supabaseUserId = phoneSession.userId,
-                        phone = cleanPhone,
-                        contactInfo = account0.email.ifBlank { cleanPhone },
-                        isAuthenticatedUser = true,
-                        accountLinked = true
-                    )
-                    var finalAcc = applyServerStatus(context, dao, updatedLocal, completeRes.data, phoneSession)
-                    finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, phoneSession)
-                    AuthActionResult.Success(account = finalAcc)
-                }
-                is TransportCallResult.HttpError -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(completeRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-COMPLETE", completeRes.code, completeRes.message),
-                            replaceExisting = true
-                        )
-                    )
-                }
-                is TransportCallResult.NetworkError -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode(
-                            "تعذر الاتصال بالخادم أثناء ربط رقم الهاتف: ${completeRes.message}",
-                            AppErrorFormatter.networkCode("AUTH-LINK-COMPLETE", completeRes.message)
-                        )
-                    )
-                }
-                TransportCallResult.NotConfigured -> {
-                    SupabaseClient.saveSession(context, pending.previousSession)
-                    AuthActionResult.Error(
-                        AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
-                    )
-                }
-            }
         }
-
+        if (cleanOtp.length != 6) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode("رمز التحقق يجب أن يتكون من 6 أرقام بالضبط", "AUTH-LINK-OTP-LEN")
+            )
+        }
+        val dao = db(context).syncDao()
         val verifiedSession = when (val verifyRes = transport.verifyPhoneChangeOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> verifyRes.data
             is TransportCallResult.HttpError -> {
@@ -1320,7 +1194,7 @@ object SyncManager {
             }
         }
 
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
         val updatedLocal = account0.copy(
             supabaseUserId = verifiedSession.userId,
             phone = cleanPhone,
@@ -1873,11 +1747,11 @@ object SyncManager {
             TransportCallResult.NotConfigured -> Unit
         }
 
-        // 4) No profile exists yet — safely ensure/create a TRIAL profile bound to session.userId.
+        // 4) No profile exists. Never create it with a client INSERT; only the trusted bootstrap RPC may do so.
         return when (val ensureRes = transport.ensureOwnProfileFallback(context, session, account)) {
             is TransportCallResult.Success -> {
                 if (ensureRes.data.found) {
-                    Log.i(TAG_AUTH, "ensureOwnProfileFallback created/resolved profile for userId=${session.userId}")
+                    Log.i(TAG_AUTH, "ensureOwnProfileFallback confirmed existing profile for userId=${session.userId}")
                     ProfileBootstrapRecoveryResult.Recovered(ensureRes.data, null)
                 } else {
                     ProfileBootstrapRecoveryResult.Failed(
@@ -1892,7 +1766,7 @@ object SyncManager {
             is TransportCallResult.HttpError -> {
                 ProfileBootstrapRecoveryResult.Failed(
                     AppErrorFormatter.withCode(
-                        "$actionLabel لكن تعذر إنشاء ملف الحساب تلقائياً (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
+                        "$actionLabel لكن لا يوجد ملف حساب مرتبط بالجلسة، وفشل التحقق من مسار التهيئة الموثوق (HTTP ${ensureRes.code}): ${friendlyAuthError(ensureRes.message)}",
                         AppErrorFormatter.httpCode("AUTH-PROFILE-CREATE", ensureRes.code, ensureRes.message),
                         replaceExisting = true
                     )
@@ -2800,6 +2674,17 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        clearPendingPhoneLinkState()
+        val sessionToRevoke = transport.getSavedSession(context)
+        if (sessionToRevoke != null && transport.isConfigured()) {
+            when (val revoke = transport.revokeCurrentSession(context, sessionToRevoke)) {
+                is TransportCallResult.Success -> Unit
+                is TransportCallResult.HttpError -> Log.w(TAG_AUTH, "Server sign-out returned HTTP ${revoke.code}: ${revoke.message.take(180)}")
+                is TransportCallResult.NetworkError -> Log.w(TAG_AUTH, "Server sign-out network failure: ${revoke.message}")
+                TransportCallResult.NotConfigured -> Unit
+            }
+        }
+        // Always clear local credentials, even when the server is unreachable.
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
@@ -4874,6 +4759,22 @@ object SyncManager {
         if (res !is TransportCallResult.Success) return null
         val session = res.data
         return if (session.isAnonymous || session.userId.isBlank()) null else session
+    }
+
+    suspend fun currentAuthPhoneLinkVerified(context: Context): Boolean? {
+        val session = getAuthenticatedOnlineSession(context) ?: return null
+        return when (val result = transport.currentAuthPhoneLinkStatus(context, session)) {
+            is TransportCallResult.Success -> result.data
+            is TransportCallResult.HttpError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status failed: HTTP ${result.code}")
+                null
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.w(TAG_AUTH, "current_auth_phone_link_status network error: ${result.message}")
+                null
+            }
+            TransportCallResult.NotConfigured -> null
+        }
     }
 
     fun remainingTrialOrAccessDays(context: Context, account: LocalAccountEntity?): Long {
