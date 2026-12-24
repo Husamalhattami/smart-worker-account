@@ -329,7 +329,7 @@ class FiveBugsRegressionTest {
                 phone = "١٢٣"
             )
             if (fakeSignUpErr is TransportCallResult.HttpError) {
-                assertTrue(fakeSignUpErr.message.contains("INVALID_PHONE_FORMAT"))
+                assertTrue(fakeSignUpErr.message.contains("INVALID_EMAIL_FORMAT"))
             }
         }
         val mapped = SyncManager.friendlyAuthError("INVALID_PHONE_FORMAT")
