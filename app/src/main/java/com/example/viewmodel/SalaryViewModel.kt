@@ -3412,7 +3412,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     SyncManager.enqueueWorkerDeleted(getApplication(), trimmedName)
                     SyncManager.clearWorkerRenameAlias(getApplication(), trimmedName)
-                    true
                 } catch (e: Exception) {
                     Log.e("SalaryViewModel", "Worker deleted locally but cloud deletion could not be queued for $trimmedName", e)
                     false
