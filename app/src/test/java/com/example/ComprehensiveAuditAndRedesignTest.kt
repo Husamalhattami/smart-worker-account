@@ -649,7 +649,9 @@ class ComprehensiveAuditAndRedesignTest {
         assertTrue("Assemble must run after keystore restore", keystoreIdx < assembleIdx)
 
         assertTrue(yml.contains("tr -d '[:space:]'"))
-        assertTrue(yml.contains("if: steps.keystore.outputs.mode == 'fixed'"))
+        val publishBlock = yml.substringAfter("- name: Publish direct APK download", "")
+        assertTrue("Release publication must require a fixed keystore", publishBlock.contains("steps.keystore.outputs.mode == 'fixed'"))
+        assertTrue("Release publication must require a successful workflow", publishBlock.contains("success()"))
         assertTrue(yml.contains("smart-worker-account-debug-apk-${'$'}{{ steps.keystore.outputs.mode }}"))
         assertTrue(yml.contains("rm -f debug.keystore"))
         assertTrue(yml.contains("KEYSTORE_SOURCE: ${'$'}{{ steps.keystore.outputs.source }}"))
