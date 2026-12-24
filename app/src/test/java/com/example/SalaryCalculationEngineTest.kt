@@ -4,6 +4,7 @@ import com.example.data.LeaveRecord
 import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
 import com.example.data.Transaction
+import com.example.util.LocalArabicParser
 import com.example.util.PdfPrintHelper
 import com.example.util.SalaryCalculationEngine
 import org.junit.Assert.*
