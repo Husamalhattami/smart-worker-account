@@ -2973,7 +2973,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         employeeNotes: String = ""
     ) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank()) return
+        if (trimmedName.isBlank()) {
+            _userNotice.tryEmit("⚠️ اسم العامل مطلوب.")
+            return
+        }
+        val resolvedWorkMode = workMode.trim().uppercase()
+        if (resolvedWorkMode !in setOf("MONTHLY", "PIECE")) {
+            _userNotice.tryEmit("⚠️ اختر نظام عمل صحيحاً للعامل.")
+            return
+        }
+        if (resolvedWorkMode == "MONTHLY" && (!salary.isFinite() || salary <= 0.0)) {
+            _userNotice.tryEmit("⚠️ أدخل راتباً شهرياً صحيحاً أكبر من صفر.")
+            return
+        }
+        if (!standardSpending.isFinite() || standardSpending < 0.0 || !openingBalance.isFinite()) {
+            _userNotice.tryEmit("⚠️ تحقق من قيمة المصروف القياسي والرصيد الافتتاحي.")
+            return
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2981,7 +2997,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 activeUser.value?.let { curr ->
                     if (curr.isNotBlank()) usersSet.add(curr.trim())
                 }
-                val isBrandNew = usersSet.none { it.equals(trimmedName, ignoreCase = true) }
+                if (usersSet.any { it.equals(trimmedName, ignoreCase = true) }) {
+                    withContext(Dispatchers.Main) {
+                        _userNotice.tryEmit("⚠️ يوجد عامل مسجل بهذا الاسم بالفعل. استخدم حساب العامل الموجود بدلاً من إنشاء نسخة مكررة.")
+                    }
+                    return@launch
+                }
+                val isBrandNew = true
                 if (!enforceWriteAccess()) {
                     return@launch
                 }
@@ -3051,7 +3073,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     assignedEmployeeNumber
                 }
-                val effectiveSalary = if (workMode == "PIECE") 0.0 else salary
+                val effectiveSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
                 val newSettings = current.copy(
                     id = 1,
                     monthlySalary = effectiveSalary,
@@ -3067,7 +3089,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     employeeName = trimmedName,
                     voiceEnabled = true,
                     openingBalance = openingBalance,
-                    workMode = workMode,
+                    workMode = resolvedWorkMode,
                     employeeNumber = lockedNumber,
                     contactPhone = contactPhone.trim().ifBlank { current.contactPhone },
                     contactEmail = contactEmail.trim().ifBlank { current.contactEmail },
@@ -3077,7 +3099,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 newRepo.insertOrUpdateSalarySettings(newSettings)
                 SyncManager.enqueueWorkerSettings(getApplication(), trimmedName, newSettings)
-                if (workMode == "PIECE" && initialPieces.isNotEmpty()) {
+                if (resolvedWorkMode == "PIECE" && initialPieces.isNotEmpty()) {
                     initialPieces.forEach { (pieceName, unitPrice) ->
                         if (pieceName.isNotBlank() && unitPrice > 0.0) {
                             val piece = PieceType(
