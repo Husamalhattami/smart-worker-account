@@ -449,6 +449,7 @@ internal fun AdminReferralsTab(
                                 status = ref.smsStatus,
                                 isAuthorized = ref.smsIsAuthorized,
                                 sourceApp = ref.smsSourceApp,
+                                phone = ref.smsRecipientPhone,
                                 retryCount = ref.smsAttempts,
                                 maxRetries = ref.smsMaxRetries
                             )
