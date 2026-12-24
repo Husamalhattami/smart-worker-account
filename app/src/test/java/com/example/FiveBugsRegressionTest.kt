@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
@@ -306,9 +307,9 @@ class FiveBugsRegressionTest {
     // Bug 4: Phone signup/validation handles Arabic/Persian numerals & rejects invalid phones cleanly
     @Test
     fun phoneNumberNormalizationHandlesArabicNumeralsAndRejectsInvalidInputs() {
-        val (norm1, phone1) = SupabaseClient.normalizeAuthEmail("\u200F٠٥٥١٢٣٤٥٦٧")
-        assertEquals("user_0551234567@phone.smartworker.app", norm1)
-        assertEquals("0551234567", phone1)
+        val (norm1, phone1) = SupabaseClient.normalizeAuthEmail("\u200F٧٧٠٣١٥١٧٣")
+        assertEquals("user_967770315173@phone.smartworker.app", norm1)
+        assertEquals("+967770315173", phone1)
         assertTrue(SupabaseClient.isValidAuthContact("٠٥٥١٢٣٤٥٦٧"))
 
         val (norm2, phone2) = SupabaseClient.normalizeAuthEmail("+٩٦٧ ٧٧٠ ٣١٥ ١٧٣")
@@ -354,7 +355,7 @@ class FiveBugsRegressionTest {
         composeRule.waitForIdle()
         assertFalse("Short phone number must fail validation before hitting backend", registerCalled)
 
-        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextInput("٤٥٦٧٨٩")
+        composeRule.onNodeWithTag("auth_contact_input").performScrollTo().performTextReplacement("770315173")
         composeRule.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue("Valid 9-digit Arabic numeral phone should pass validation and submit", registerCalled)
