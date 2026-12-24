@@ -3494,7 +3494,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     cutOffDateMs = cutoffDayMs
                 )
 
-                val settlementTx = existingSettlement ?: Transaction(
+                val settlementTx = existingSettlement?.takeUnless { it.isDeleted } ?: Transaction(
                     type = "SETTLEMENT",
                     amount = plan.settlementAmount,
                     timestamp = plan.effectiveCutoffMs,
