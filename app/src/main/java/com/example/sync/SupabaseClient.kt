@@ -896,8 +896,9 @@ object SupabaseClient : SupabaseTransport {
         val prefs = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
         val rawToken = prefs.getString(KEY_ACCESS_TOKEN, null)?.trim()
         val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.trim()
-        if (SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawToken) ||
-            SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawRefresh)
+        if (!SecurePrefsHelper.isJvmFallbackAllowedForRuntime() &&
+            (SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawToken) ||
+                SecurePrefsHelper.isLegacyInsecureFallbackSecret(rawRefresh))
         ) {
             Log.w(TAG_AUTH, "Discarding legacy session encrypted with the bundled fallback key; re-authentication is required")
             clearSession(context)
