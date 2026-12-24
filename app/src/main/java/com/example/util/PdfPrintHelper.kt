@@ -94,7 +94,7 @@ object PdfPrintHelper {
         endDateFilter: Long? = null,
         showTotalSummary: Boolean = true,
         balanceDisplayMode: String = "AFTER_EACH_TX", // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
-        transactionTypeFilter: String = "ALL", // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
+        transactionTypeFilter: String = "ALL", // "ALL", "SPENDING", "DRAW", "BONUS", "DEDUCTION", "ABSENCE", "DEPOSIT", "PIECE_WORK", "SETTLEMENT"
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
         companyName: String = "",
@@ -768,6 +768,20 @@ object PdfPrintHelper {
                             </div>
                 """ else ""
 
+                val bonusSummaryBlock = if (periodBonuses > 0.001) """
+                            <div class="step-item" style="flex: 1; min-width: 75px;">
+                                <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي المكافآت (+)</span>
+                                <span style="font-weight: bold; color: #047857;">+${fmtInt(periodBonuses)} $currencyHtml</span>
+                            </div>
+                """ else ""
+
+                val deductionSummaryBlock = if (periodOtherDeductions > 0.001) """
+                            <div class="step-item" style="flex: 1; min-width: 75px;">
+                                <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي الخصومات (-)</span>
+                                <span style="font-weight: bold; color: #b91c1c;">-${fmtInt(periodOtherDeductions)} $currencyHtml</span>
+                            </div>
+                """ else ""
+
                 val depositSummaryBlock = if (periodDeposits > 0.001) """
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي الإيداعات (+)</span>
@@ -856,6 +870,8 @@ object PdfPrintHelper {
                             $todayPendingSummaryBlock
                             $priorBalanceGridItem
                             $depositSummaryBlock
+                            $bonusSummaryBlock
+                            $deductionSummaryBlock
                             <div class="step-item" style="flex: 1; min-width: 75px;">
                                 <span style="color: #64748b; display: block; font-size: 8.5px;">$spendingLabel</span>
                                 <span style="font-weight: bold; color: #1d4ed8;">$spendingDisplayPrefix${fmtInt(periodSpendings)} $currencyHtml</span>
