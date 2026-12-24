@@ -320,7 +320,7 @@ object LicenseSecurityManager {
             }
         } catch (t: Throwable) {
             if (!SecurePrefsHelper.isJvmFallbackAllowedForRuntime()) {
-                throw IllegalStateException("AndroidKeyStore HMAC unavailable; refusing bundled-key fallback", t)
+                throw IllegalStateException("AndroidKeyStore HMAC unavailable; refusing non-test HMAC fallback", t)
             }
             val fallbackKey = getJvmFallbackHmacKey()
             Mac.getInstance("HmacSHA256").run {
