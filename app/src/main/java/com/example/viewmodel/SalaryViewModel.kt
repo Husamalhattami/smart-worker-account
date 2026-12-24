@@ -4002,30 +4002,33 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Piece Types & Piece Work Operations
     fun addPieceType(name: String, unitPrice: Double) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || !unitPrice.isFinite() || unitPrice <= 0.0) {
-            _userNotice.tryEmit("⚠️ أدخل اسم صنف وسعرًا صحيحًا")
+        val roundedUnitPrice = MoneyUtils.roundMoney2(unitPrice)
+        if (trimmedName.isBlank() || !unitPrice.isFinite() || roundedUnitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل اسم صنف وسعرًا صحيحًا لا يقل عن 0.01")
             return
         }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
+            val pieceType = PieceType(name = trimmedName, unitPrice = roundedUnitPrice)
             repository.insertPieceType(pieceType)
             SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
             recordGuestOperationIfNeeded("piece:${pieceType.clientUuid}")
             _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
-            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
+            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(roundedUnitPrice.toInt())}")
         }
     }
 
     fun updatePieceType(pieceType: PieceType) {
-        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) {
-            _userNotice.tryEmit("⚠️ اسم الصنف والسعر يجب أن يكونا صالحين")
+        val roundedUnitPrice = MoneyUtils.roundMoney2(pieceType.unitPrice)
+        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || roundedUnitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ اسم الصنف والسعر يجب أن يكونا صالحين ولا يقل السعر عن 0.01")
             return
         }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
                 name = pieceType.name.trim(),
+                unitPrice = roundedUnitPrice,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
@@ -4053,11 +4056,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         note: String? = null,
         customTimestamp: Long? = null
     ) {
-        if (!quantity.isFinite() || quantity <= 0.0 || !pieceType.unitPrice.isFinite() || pieceType.unitPrice <= 0.0) {
+        val normalizedUnitPrice = MoneyUtils.roundMoney2(pieceType.unitPrice)
+        if (!quantity.isFinite() || quantity <= 0.0 || !pieceType.unitPrice.isFinite() || normalizedUnitPrice <= 0.0) {
             _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين")
             return
         }
-        val rawTotal = quantity * pieceType.unitPrice
+        val rawTotal = quantity * normalizedUnitPrice
         val totalAmount = if (rawTotal.isFinite()) MoneyUtils.roundMoney2(rawTotal) else 0.0
         if (totalAmount <= 0.0) {
             _userNotice.tryEmit("⚠️ إجمالي الإنتاج خارج النطاق المالي المسموح")
@@ -4071,7 +4075,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
-            val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
+            val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(normalizedUnitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
                 type = "PIECE_WORK",
@@ -4080,7 +4084,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 voiceText = finalNote,
                 pieceName = pieceType.name,
                 pieceQuantity = quantity,
-                pieceUnitPrice = pieceType.unitPrice
+                pieceUnitPrice = normalizedUnitPrice
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
@@ -4395,14 +4399,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة.")
                 return@launch
             }
-            val calculatedPieceAmount = if (tx.type == "PIECE_WORK" && tx.pieceQuantity > 0.0 && tx.pieceUnitPrice > 0.0) {
-                val raw = tx.pieceQuantity * tx.pieceUnitPrice
+            val normalizedPiecePrice = if (tx.type == "PIECE_WORK" && tx.pieceUnitPrice.isFinite()) {
+                MoneyUtils.roundMoney2(tx.pieceUnitPrice)
+            } else {
+                tx.pieceUnitPrice
+            }
+            val calculatedPieceAmount = if (tx.type == "PIECE_WORK" && tx.pieceQuantity > 0.0 && normalizedPiecePrice > 0.0) {
+                val raw = tx.pieceQuantity * normalizedPiecePrice
                 if (raw.isFinite()) MoneyUtils.roundMoney2(raw) else 0.0
             } else {
                 tx.amount
             }
             val updatedTx = tx.copy(
                 amount = if (tx.type == "ABSENCE") calculatedPieceAmount else MoneyUtils.roundMoney2(calculatedPieceAmount),
+                pieceUnitPrice = normalizedPiecePrice,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
