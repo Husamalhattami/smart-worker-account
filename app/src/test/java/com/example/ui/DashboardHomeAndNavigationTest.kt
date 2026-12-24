@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -260,6 +261,43 @@ class DashboardHomeAndNavigationTest {
         }
         composeRule.onNodeWithText("Previous debt / advances owed").assertIsDisplayed()
         composeRule.onNodeWithText("-12.75").assertIsDisplayed()
+    }
+
+    @Test
+    fun mainMenuPiecePriceEntryAppearsOnlyInPieceWorkMode() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    appLanguage = "en",
+                    workMode = "MONTHLY",
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = {},
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+        assertEquals(0, composeRule.onAllNodesWithText("✂️ Piece types & prices").fetchSemanticsNodes().size)
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                MainMenuDialog(
+                    appLanguage = "en",
+                    workMode = "PIECE",
+                    onDismiss = {},
+                    onOpenAppSettings = {},
+                    onOpenUserSettings = {},
+                    onOpenBackup = {},
+                    onCheckUpdate = {},
+                    onOpenGuide = {},
+                    onOpenDeveloperInfo = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("✂️ Piece types & prices").assertIsDisplayed()
     }
 
 }
