@@ -344,6 +344,33 @@ class PhoneProfileLinkingAndRecoveryTest {
     }
 
     @Test
+    fun currentPhoneLinkRequirementUsesServerConfirmedStatus() = runBlocking {
+        val session = SupabaseSession(
+            "status-token",
+            "status-refresh",
+            "auth-status-user",
+            System.currentTimeMillis() + 3_600_000L,
+            false,
+            email = "status@example.com"
+        )
+        var verified = false
+        val transport = object : FakeSupabaseTransport() {
+            override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
+                TransportCallResult.Success(session)
+
+            override suspend fun currentAuthPhoneLinkStatus(
+                context: Context,
+                session: SupabaseSession
+            ): TransportCallResult<Boolean> = TransportCallResult.Success(verified)
+        }
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true })
+
+        assertEquals(false, SyncManager.currentAuthPhoneLinkVerified(context))
+        verified = true
+        assertEquals(true, SyncManager.currentAuthPhoneLinkVerified(context))
+    }
+
+    @Test
     fun emailAndPhoneOtpPasswordRecoveryFlowsWorkEndToEnd() = runBlocking {
         val nowMs = 1_766_500_000_000L
         var emailResetTarget: String? = null
