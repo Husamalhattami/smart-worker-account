@@ -114,6 +114,9 @@ class Phase345ReviewFixesTest {
             "اسم قديم",
             org.json.JSONObject(childQueued.payloadJson).getString("local_worker_key")
         )
+
+        assertTrue(SyncManager.clearWorkerRenameAlias(context, "الاسم الأحدث"))
+        assertEquals("الاسم الأحدث", SyncManager.resolveCloudWorkerKey(context, "الاسم الأحدث"))
     }
 
     // -------------------------------------------------------------------------
