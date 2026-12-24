@@ -44,9 +44,14 @@ object SalaryCalculationEngine {
         if (!quantity.isFinite() || quantity <= 0.0 || !unitPrice.isFinite()) return null
         val normalizedPrice = MoneyUtils.roundMoney2(unitPrice)
         if (normalizedPrice <= 0.0) return null
-        val rawAmount = quantity * normalizedPrice
-        if (!rawAmount.isFinite() || rawAmount <= 0.0) return null
-        return MoneyUtils.roundMoney2(rawAmount).takeIf { it.isFinite() && it > 0.0 }
+        // Decimal multiplication avoids binary floating-point drift at half-cent boundaries
+        // (for example 1.5 × 823.05 must round HALF_UP to 1234.58).
+        val decimalAmount = java.math.BigDecimal.valueOf(quantity)
+            .multiply(java.math.BigDecimal.valueOf(normalizedPrice))
+            .setScale(2, java.math.RoundingMode.HALF_UP)
+        val amount = decimalAmount.toDouble()
+        if (!amount.isFinite() || amount <= 0.0) return null
+        return amount
     }
 
     private fun safeSignedAmount(value: Double): Double = value.takeIf { it.isFinite() } ?: 0.0
