@@ -142,7 +142,7 @@ jobs:
           retention-days: 14
 
       - name: Publish direct APK download
-        if: success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && success() && steps.build.outcome == 'success' && steps.keystore.outputs.mode == 'fixed'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.name }}-debug.${{ github.run_number }}
