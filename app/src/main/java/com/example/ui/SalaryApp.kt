@@ -7592,10 +7592,18 @@ fun WorkerAccountsDialog(
                                             }
                                         }
 
-                                        IconButton(onClick = {
-                                            if (!canWriteOperations) onRequireSubscription() else userToDelete = user
-                                        }) {
-                                            Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                        IconButton(
+                                            onClick = {
+                                                if (isLockedForSwitch) return@IconButton
+                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = user
+                                            },
+                                            enabled = !isLockedForSwitch
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "حذف العامل",
+                                                tint = if (isLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                            )
                                         }
                                     }
                                 }
@@ -7610,6 +7618,9 @@ fun WorkerAccountsDialog(
                                 color = AmberOrange
                             )
                             filteredArchivedWorkers.forEach { archivedUser ->
+                                val isArchivedLockedForSwitch = isIndividualSwitchLocked &&
+                                    !cloudLinkedWorker.isNullOrBlank() &&
+                                    !archivedUser.equals(cloudLinkedWorker, ignoreCase = true)
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.bg.copy(alpha = 0.45f)),
@@ -7638,21 +7649,43 @@ fun WorkerAccountsDialog(
                                             }
                                         }
                                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            IconButton(onClick = {
-                                                renameWorkerInput = archivedUser
-                                                workerToRename = archivedUser
-                                            }) {
-                                                Icon(Icons.Default.Edit, contentDescription = "تعديل اسم العامل", tint = EarnedBlue)
+                                            IconButton(
+                                                onClick = {
+                                                    renameWorkerInput = archivedUser
+                                                    workerToRename = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = "تعديل اسم العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EarnedBlue
+                                                )
                                             }
-                                            TextButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
-                                            }) {
-                                                Text("استعادة", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                                            TextButton(
+                                                onClick = {
+                                                    if (!canWriteOperations) onRequireSubscription() else onUnarchiveWorker(archivedUser)
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Text(
+                                                    if (isArchivedLockedForSwitch) "مقفل" else "استعادة",
+                                                    color = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else EmeraldGreen,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
-                                            IconButton(onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
-                                            }) {
-                                                Icon(imageVector = Icons.Default.Delete, contentDescription = "حذف العامل", tint = CrimsonRed)
+                                            IconButton(
+                                                onClick = {
+                                                    if (isArchivedLockedForSwitch) return@IconButton
+                                                    if (!canWriteOperations) onRequireSubscription() else userToDelete = archivedUser
+                                                },
+                                                enabled = !isArchivedLockedForSwitch
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "حذف العامل",
+                                                    tint = if (isArchivedLockedForSwitch) LocalAppColors.current.textMuted else CrimsonRed
+                                                )
                                             }
                                         }
                                     }
