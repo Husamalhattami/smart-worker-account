@@ -102,10 +102,10 @@ data class ServerAccountStatus(
 
 data class AdminTrialConfigDto(
     val trialMode: String = "BOTH_FIRST_EXPIRES",
-    val defaultTrialDays: Int = 15,
-    val defaultOperationsLimit: Int = 150,
-    val startTrigger: String = "REGISTRATION",
-    val defaultGraceDays: Int = 3,
+    val defaultTrialDays: Int = 5,
+    val defaultOperationsLimit: Int = 20,
+    val startTrigger: String = "FIRST_USAGE",
+    val defaultGraceDays: Int = 5,
     val supportContact: String = "",
     val adminWhatsappNumber: String = "967778383570",
     val transferInstructions: String = ""
@@ -3044,10 +3044,10 @@ object SupabaseClient : SupabaseTransport {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
-            defaultTrialDays = tcObj.optInt("default_trial_days", 15),
-            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
-            startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
-            defaultGraceDays = tcObj.optInt("default_grace_days", 3),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 5),
+            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 20),
+            startTrigger = tcObj.optString("start_trigger", "FIRST_USAGE"),
+            defaultGraceDays = tcObj.optInt("default_grace_days", 5),
             supportContact = tcObj.optString("support_contact", ""),
             adminWhatsappNumber = tcObj.optString("admin_whatsapp_number", "967778383570").ifBlank { "967778383570" },
             transferInstructions = tcObj.optString("transfer_instructions", "")

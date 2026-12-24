@@ -69,15 +69,15 @@ class SubscriptionAccessControlTest {
         assertEquals(AccountStatus.TRIAL, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 16 -> inside 3-day grace period after 15-day trial
-        fakeWallMs += 16L * oneDayMs
-        fakeElapsedMs += 16L * oneDayMs
+        // Day 6 -> inside the 5-day grace period after the 5-day trial
+        fakeWallMs += 6L * oneDayMs
+        fakeElapsedMs += 6L * oneDayMs
         assertEquals(AccountStatus.GRACE_PERIOD, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 20 -> expired completely
-        fakeWallMs += 4L * oneDayMs
-        fakeElapsedMs += 4L * oneDayMs
+        // Day 11 -> expired completely
+        fakeWallMs += 5L * oneDayMs
+        fakeElapsedMs += 5L * oneDayMs
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertFalse(SyncManager.canPerformWriteOperation(context, account))
     }
@@ -90,13 +90,13 @@ class SubscriptionAccessControlTest {
 
         val account = SyncManager.ensureInitializedOffline(context)
 
-        // Advance past 15-day trial + grace period
-        fakeWallMs += 20L * oneDayMs
-        fakeElapsedMs += 20L * oneDayMs
+        // Advance past 5-day trial + 5-day grace period
+        fakeWallMs += 11L * oneDayMs
+        fakeElapsedMs += 11L * oneDayMs
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
 
-        // User rewinds phone clock backward by 15 days offline!
-        fakeWallMs -= 15L * oneDayMs
+        // User rewinds phone clock backward by 5 days offline!
+        fakeWallMs -= 5L * oneDayMs
         // elapsedRealtime did not move backward -> monotonic guard catches tampering
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertFalse(SyncManager.canPerformWriteOperation(context, account))
