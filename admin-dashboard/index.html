@@ -506,10 +506,10 @@
     function renderTrialCfg() {
       const c = snapshot.trial_config || {};
       document.getElementById("cfgMode").value = c.trial_mode || "BOTH_FIRST_EXPIRES";
-      document.getElementById("cfgDays").value = c.default_trial_days ?? 30;
-      document.getElementById("cfgOps").value = c.default_operations_limit ?? 150;
-      document.getElementById("cfgTrigger").value = c.start_trigger || "REGISTRATION";
-      document.getElementById("cfgGrace").value = c.default_grace_days ?? 3;
+      document.getElementById("cfgDays").value = c.default_trial_days ?? 5;
+      document.getElementById("cfgOps").value = c.default_operations_limit ?? 20;
+      document.getElementById("cfgTrigger").value = c.start_trigger || "FIRST_USAGE";
+      document.getElementById("cfgGrace").value = c.default_grace_days ?? 5;
       document.getElementById("cfgSupport").value = c.support_contact || "";
       document.getElementById("cfgWhatsapp").value = c.admin_whatsapp_number || "967778383570";
       document.getElementById("cfgTransferInfo").value = c.transfer_instructions || "";
@@ -581,14 +581,14 @@
         accessIso = parsedDate.toISOString();
       }
       const opsRaw = document.getElementById("editOpsLimit").value.trim();
-      const parsedOps = opsRaw === "" ? null : parseInt(opsRaw, 10);
-      if (opsRaw !== "" && !Number.isFinite(parsedOps)) {
+      const parsedOps = opsRaw === "" ? null : (/^\\d+$/.test(opsRaw) ? Number(opsRaw) : NaN);
+      if (opsRaw !== "" && (!Number.isSafeInteger(parsedOps) || parsedOps < 0)) {
         alert("حد العمليات يجب أن يكون رقماً صحيحاً");
         return;
       }
       const graceRaw = document.getElementById("editGraceDays").value.trim();
-      const parsedGrace = graceRaw === "" ? 0 : parseInt(graceRaw, 10);
-      if (!Number.isFinite(parsedGrace) || parsedGrace < 0) {
+      const parsedGrace = graceRaw === "" ? 0 : (/^\\d+$/.test(graceRaw) ? Number(graceRaw) : NaN);
+      if (!Number.isSafeInteger(parsedGrace) || parsedGrace < 0 || parsedGrace > 365) {
         alert("أيام السماح يجب أن تكون رقماً غير سالب");
         return;
       }
@@ -720,10 +720,10 @@
 
     async function saveTrialConfig() {
       const cleanWa = document.getElementById("cfgWhatsapp").value.replace(/[^0-9]/g, "");
-      const days = parseInt(document.getElementById("cfgDays").value, 10);
-      const ops = parseInt(document.getElementById("cfgOps").value, 10);
-      const grace = parseInt(document.getElementById("cfgGrace").value, 10);
-      if (!Number.isFinite(days) || days < 0 || !Number.isFinite(ops) || ops < 0 || !Number.isFinite(grace) || grace < 0) {
+      const daysRaw = document.getElementById("cfgDays").value.trim();\n      const days = /^\\d+$/.test(daysRaw) ? Number(daysRaw) : NaN;
+      const opsRaw = document.getElementById("cfgOps").value.trim();\n      const ops = /^\\d+$/.test(opsRaw) ? Number(opsRaw) : NaN;
+      const graceRaw = document.getElementById("cfgGrace").value.trim();\n      const grace = /^\\d+$/.test(graceRaw) ? Number(graceRaw) : NaN;
+      if (!Number.isSafeInteger(days) || days < 1 || days > 3650 || !Number.isSafeInteger(ops) || ops < 0 || !Number.isSafeInteger(grace) || grace < 0 || grace > 365) {
         alert("يرجى إدخال قيم رقمية غير سالبة لإعدادات التجربة");
         return;
       }
