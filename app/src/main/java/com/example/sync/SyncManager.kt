@@ -2697,6 +2697,7 @@ object SyncManager {
                 .putStringSet("archived_workers", emptySet())
                 .putStringSet(KEY_CLOUD_OWNED_WORKERS, emptySet())
                 .remove(KEY_CLOUD_WORKER_KEY_ALIASES)
+                .remove(KEY_PENDING_WORKER_CLOUD_DELETIONS)
                 .remove(KEY_CLOUD_LINKED_WORKER)
                 .remove(KEY_CANONICAL_PROFILE_ID)
                 .remove(KEY_CLOUD_BACKUP_OWNER_UID)
