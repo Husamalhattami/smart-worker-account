@@ -4608,6 +4608,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         return repository.hasDailyReportApprovalInRange(start, end)
     }
 
+    /** A history row controls its effective day up to (but not including) the next row. */
+    private suspend fun hasApprovedReportAffectedByHistory(
+        effectiveDateMs: Long,
+        laterEffectiveDates: List<Long>
+    ): Boolean {
+        val start = SalaryCalculationEngine.startOfDayMs(effectiveDateMs)
+        val nextStart = laterEffectiveDates
+            .map(SalaryCalculationEngine::startOfDayMs)
+            .filter { it > start }
+            .minOrNull()
+        val end = nextStart?.minus(1L)
+        return hasApprovedReportInRange(start, end)
+    }
+
     // Add Direct Transaction
     fun addTransaction(
         type: String,
@@ -5676,6 +5690,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSalaryHistoriesDirect()
+            val nextSalaryDates = existingList.filter {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) > effectiveMidnight
+            }.map { it.effectiveStartDate }
+            if (hasApprovedReportAffectedByHistory(effectiveMidnight, nextSalaryDates)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة أو تغيير سجل راتب يؤثر على تقرير يومي معتمد.")
+                return@launch
+            }
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
             if (currentSettings.monthlySalary.isFinite() &&
@@ -5735,6 +5756,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر في فترة مالية مقفلة.")
                 return@launch
             }
+            if (existing != null) {
+                val laterDates = repository.getAllSalaryHistoriesDirect()
+                    .filter { !it.isDeleted && it.id != existing.id }
+                    .map { it.effectiveStartDate }
+                if (hasApprovedReportAffectedByHistory(existing.effectiveStartDate, laterDates)) {
+                    _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر على تقرير يومي معتمد.")
+                    return@launch
+                }
+            }
             repository.deleteSalaryHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
@@ -5779,6 +5809,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSpendingHistoriesDirect()
+            val nextSpendingDates = existingList.filter {
+                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) > effectiveMidnight
+            }.map { it.effectiveStartDate }
+            if (hasApprovedReportAffectedByHistory(effectiveMidnight, nextSpendingDates)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة أو تغيير سجل صرفية يؤثر على تقرير يومي معتمد.")
+                return@launch
+            }
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
             if (currentSettings.standardSpendingAmount.isFinite() &&
@@ -5834,6 +5871,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
                 _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر في فترة مالية مقفلة.")
                 return@launch
+            }
+            if (existing != null) {
+                val laterDates = repository.getAllSpendingHistoriesDirect()
+                    .filter { !it.isDeleted && it.id != existing.id }
+                    .map { it.effectiveStartDate }
+                if (hasApprovedReportAffectedByHistory(existing.effectiveStartDate, laterDates)) {
+                    _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر على تقرير يومي معتمد.")
+                    return@launch
+                }
             }
             repository.deleteSpendingHistoryById(id)
             if (existing != null) {
