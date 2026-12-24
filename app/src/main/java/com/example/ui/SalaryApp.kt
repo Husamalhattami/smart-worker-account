@@ -3944,6 +3944,8 @@ fun AddTransactionDialog(
                     Text(
                         text = when (selectedType) {
                             "DEPOSIT" -> "بيان وملاحظة الإيداع (اختياري - تفاصيل الدفعة):"
+                            "BONUS" -> "سبب المكافأة وملاحظاتها (اختياري):"
+                            "DEDUCTION" -> "سبب الخصم المالي (اختياري):"
                             else -> "ملاحظة وبيان العملية (اختياري - لأيش):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -6641,6 +6643,8 @@ fun EditTransactionDialog(
                         // Input label
                         val inputLabel = when (transaction.type) {
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                            "BONUS" -> "مبلغ المكافأة ($currency):"
+                            "DEDUCTION" -> "مبلغ الخصم المالي ($currency):"
                             else -> "المبلغ ($currency):"
                         }
 
