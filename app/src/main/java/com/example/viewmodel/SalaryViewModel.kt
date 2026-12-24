@@ -55,7 +55,9 @@ data class SalaryMetrics(
     val accumulatedEarned: Double = 0.0,
     val todayPendingEarned: Double = 0.0,
     val todayPiecesProduced: Double = 0.0,
-    val todayAbsenceDeduction: Double = 0.0
+    val todayAbsenceDeduction: Double = 0.0,
+    val totalBonuses: Double = 0.0,
+    val totalOtherDeductions: Double = 0.0
 )
 
 data class AppSecurityState(
@@ -501,7 +503,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             userDb.salaryHistoryDao(),
             userDb.leaveDao(),
             userDb.pieceTypeDao(),
-            userDb.spendingHistoryDao()
+            userDb.spendingHistoryDao(),
+            userDb
         )
     }
 
@@ -522,6 +525,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val ttsHelper: ArabicTtsHelper = ArabicTtsHelper(application)
     private val recorderHelper: VoiceRecorderHelper = VoiceRecorderHelper(application)
     private var isCheckingAutoSpendings = false
+    private val settlementMutex = Mutex()
 
     val settings: StateFlow<SalarySettings?> = currentRepoFlow
         .flatMapLatest { it.salarySettings }
@@ -3283,19 +3287,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val uDb = AppDatabase.getDatabaseForUser(getApplication(), userName)
                 val uSettings = uDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(employeeName = userName)
-                // Keep worker setting employeeName strictly in sync with userName
-                if (uSettings.employeeName != userName) {
-                    try {
-                        val syncedSettings = uSettings.copy(
-                            employeeName = userName,
-                            updatedAt = System.currentTimeMillis(),
-                            syncState = "PENDING"
-                        )
-                        uDb.salaryDao().insertOrUpdateSalarySettings(syncedSettings)
-                        SyncManager.enqueueWorkerSettings(getApplication(), userName, syncedSettings)
-                    } catch (_: Exception) {}
-                }
-
                 // مزامنة الصرفيات التلقائية اليومية لهذا العامل أولاً قبل احتساب الرصيد لمنع أي فروقات في الصرفة اليومية
                 if (uSettings.autoAddDailySpending && uSettings.standardSpendingAmount > 0) {
                     syncAutoDailySpendingsForWorker(userName, uDb, uSettings)
@@ -3333,6 +3324,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 )
             } catch (e: Exception) {
                 Log.e("SalaryViewModel", "Error calculating balance for user $userName", e)
+                throw IllegalStateException("تعذر احتساب كشف العامل ($userName)", e)
             }
         }
         result
@@ -3413,11 +3405,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMs, currentSettings, salaryHistories)
             val hourlyRate = dailyRate / 12.0
             return when (tx.type) {
-                "DEPOSIT", "PIECE_WORK" -> +tx.amount
+                "DEPOSIT", "BONUS" -> +tx.amount
+                "PIECE_WORK" -> +SalaryCalculationEngine.resolvePieceWorkAmount(tx)
+                "DEDUCTION" -> -tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
                 "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
-                    val hrs = if (tx.amount <= 0.0) 12.0 else tx.amount
+                    val hrs = AbsenceHours.normalize(tx.amount)
                     -(hrs * hourlyRate)
                 }
                 else -> 0.0
@@ -3427,65 +3421,120 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val delta = txEffect(newTx) - txEffect(oldTx)
         if (kotlin.math.abs(delta) > 0.0001) {
             return currentSettings.copy(
-                openingBalance = MoneyUtils.roundMoney2(currentSettings.openingBalance + delta)
+                openingBalance = MoneyUtils.roundMoney2((currentSettings.openingBalance.takeIf { it.isFinite() } ?: 0.0) + delta)
             )
         }
         return currentSettings
     }
 
-    // Explicitly Settle and Lock current active period: turns current net balance into new opening balance, resets active counters
+    // Explicitly settle a completed period. Current-day work is never included before its daily close.
     fun settleAndLockAccount(cutOffDateMs: Long = System.currentTimeMillis()) {
         viewModelScope.launch {
-            if (!enforceWriteAccess()) return@launch
-            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
-            val txList = repository.getAllTransactionsDirect()
-            val salaryHistories = repository.getAllSalaryHistoriesDirect()
-            val leaves = repository.getAllLeavesDirect()
+            settlementMutex.withLock {
+                if (!enforceWriteAccess()) return@withLock
 
-            val plan = SalaryCalculationEngine.computeSettlementPlan(
-                settings = currentSettings,
-                txList = txList,
-                salaryHistories = salaryHistories,
-                leaves = leaves,
-                cutOffDateMs = cutOffDateMs
-            )
+                val cutoffDayMs = SalaryCalculationEngine.startOfDayMs(cutOffDateMs)
+                if (!SalaryCalculationEngine.canClosePeriodThrough(cutoffDayMs, System.currentTimeMillis())) {
+                    _userNotice.tryEmit("⚠️ لا يمكن إقفال الفترة على اليوم الحالي؛ مستحقات اليوم تبقى معلّقة حتى إغلاق تقريره.")
+                    return@withLock
+                }
 
-            // 1. Preserve pre-settlement baseline if not yet stored as OPENING_BALANCE
-            plan.openingBaselineTxToInsert?.let { baselineTx ->
-                repository.insertTransaction(baselineTx)
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+                val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+                if (cutoffDayMs < SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)) {
+                    _userNotice.tryEmit("ℹ️ تاريخ الإقفال المحدد يقع قبل بداية الفترة الحالية، ولا يمكن ترحيله مرة أخرى.")
+                    return@withLock
+                }
+                val workerKey = activeUser.value?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: currentSettings.employeeName.trim().ifBlank { "default" }
+                val settlementClientUuid = SalaryCalculationEngine.settlementClosureClientUuid(
+                    workerKey,
+                    cutoffDayMs
+                )
+                val nextPeriodStartMs = Calendar.getInstance().apply {
+                    timeInMillis = cutoffDayMs
+                    add(Calendar.DAY_OF_YEAR, 1)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+
+                val existingSettlement = repository.getTransactionByClientUuid(settlementClientUuid)
+                if (existingSettlement != null && !existingSettlement.isDeleted &&
+                    currentSettings.startWorkDate >= nextPeriodStartMs
+                ) {
+                    // Re-enqueue every pending transaction through the closed cutoff. This also
+                    // recovers the opening baseline if the process stopped after the Room commit
+                    // but before its cloud queue entry was created.
+                    val pendingThroughCutoff = repository.getAllTransactionsDirect().filter {
+                        it.syncState == "PENDING" && it.timestamp <= existingSettlement.timestamp
+                    }
+                    pendingThroughCutoff.forEach { pendingTx ->
+                        SyncManager.enqueueTransaction(getApplication(), activeUser.value, pendingTx)
+                    }
+                    if (pendingThroughCutoff.none { it.clientUuid == existingSettlement.clientUuid }) {
+                        SyncManager.enqueueTransaction(getApplication(), activeUser.value, existingSettlement)
+                    }
+                    SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, currentSettings)
+                    // Re-run the repair because the process may have stopped after the Room commit.
+                    repairSettlementBalancesIfNeeded(repository)
+                    _userNotice.tryEmit("ℹ️ هذا اليوم مُقفل ومُرحّل مسبقاً. لم يتم إنشاء ترحيل مكرر.")
+                    return@withLock
+                }
+
+                val txList = repository.getAllTransactionsDirect()
+                val salaryHistories = repository.getAllSalaryHistoriesDirect()
+                val leaves = repository.getAllLeavesDirect()
+                val plan = SalaryCalculationEngine.computeSettlementPlan(
+                    settings = currentSettings,
+                    txList = txList,
+                    salaryHistories = salaryHistories,
+                    leaves = leaves,
+                    cutOffDateMs = cutoffDayMs
+                )
+
+                val settlementTx = existingSettlement?.takeUnless { it.isDeleted } ?: Transaction(
+                    type = "SETTLEMENT",
+                    amount = plan.settlementAmount,
+                    timestamp = plan.effectiveCutoffMs,
+                    voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد",
+                    clientUuid = settlementClientUuid
+                )
+                val updated = currentSettings.copy(
+                    openingBalance = settlementTx.amount,
+                    startWorkDate = nextPeriodStartMs,
+                    stopWorkDate = null,
+                    isWorkPaused = false,
+                    priorAbsenceCount = 0,
+                    priorSpendingsAmount = 0.0,
+                    priorDrawsAmount = 0.0,
+                    updatedAt = System.currentTimeMillis(),
+                    syncState = "PENDING"
+                )
+
+                // Commit the opening baseline, closure marker, and next-period settings together.
+                val committedSettlement = repository.saveFinancialSettlementAtomically(
+                    openingBaseline = plan.openingBaselineTxToInsert,
+                    settlement = settlementTx,
+                    nextPeriodSettings = updated
+                )
+                val committedSettings = updated.copy(openingBalance = committedSettlement.amount)
+
+                // Queue cloud synchronization only after the local Room transaction commits.
+                plan.openingBaselineTxToInsert?.let { baselineTx ->
+                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineTx)
+                }
+                SyncManager.enqueueTransaction(getApplication(), activeUser.value, committedSettlement)
+                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, committedSettings)
+                repairSettlementBalancesIfNeeded(repository)
+
+                val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+                val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
+                val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
+                _userNotice.tryEmit("🔒 تم إقفال الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(committedSettlement.amount)} $currLabel) دون تكرار.")
+                speakOutText("تم إقفال الفترة وتدوير الرصيد بنجاح")
             }
-
-            // 2. Record chronological SETTLEMENT transaction into database with effective cutoff timestamp
-            val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
-            val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
-            val settlementTx = Transaction(
-                type = "SETTLEMENT",
-                amount = plan.settlementAmount,
-                timestamp = plan.effectiveCutoffMs,
-                voiceText = "🔒 تصفية وإقفال حساب وتدوير الرصيد"
-            )
-            repository.insertTransaction(settlementTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
-
-            // 3. Update baseline settings for the new period starting on nextPeriodStartMs
-            val updated = currentSettings.copy(
-                openingBalance = plan.settlementAmount,
-                startWorkDate = plan.nextPeriodStartMs,
-                stopWorkDate = null,
-                isWorkPaused = false,
-                priorAbsenceCount = 0,
-                priorSpendingsAmount = 0.0,
-                priorDrawsAmount = 0.0,
-                updatedAt = System.currentTimeMillis(),
-                syncState = "PENDING"
-            )
-            repository.insertOrUpdateSalarySettings(updated)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updated)
-            repairSettlementBalancesIfNeeded(repository)
-            val currLabel = currentSettings.currency.ifBlank { "ريال يمني" }
-            _userNotice.tryEmit("🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح")
-            speakOutText("تمت تصفية وإقفال حساب الفترة وتدوير الصافي المتبقي بنجاح")
         }
     }
 
@@ -3505,19 +3554,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (!repair.changed) return
 
         val now = System.currentTimeMillis()
-        repair.updatedSettlements.forEach { updatedTx ->
-            val syncedTx = updatedTx.copy(updatedAt = now, syncState = "PENDING")
-            repo.insertTransaction(syncedTx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        val syncedSettlements = repair.updatedSettlements.map { updatedTx ->
+            updatedTx.copy(updatedAt = now, syncState = "PENDING")
         }
-        repair.updatedOpeningBalance?.let { newOpening ->
-            val updatedSettings = currentSettings.copy(
+        val updatedSettings = repair.updatedOpeningBalance?.let { newOpening ->
+            currentSettings.copy(
                 openingBalance = newOpening,
                 updatedAt = now,
                 syncState = "PENDING"
             )
-            repo.insertOrUpdateSalarySettings(updatedSettings)
-            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
+        }
+        repo.saveSettlementRepairsAtomically(syncedSettlements, updatedSettings)
+        syncedSettlements.forEach { syncedTx ->
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
+        }
+        updatedSettings?.let { settings ->
+            SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, settings)
         }
     }
 
@@ -3726,9 +3778,44 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             if (!enforceWriteAccess()) return@launch
             val current = repository.getSalarySettingsDirect() ?: SalarySettings()
             val resolvedWorkMode = workMode ?: current.workMode
-            val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else salary
+            val roundedSalaryInput = MoneyUtils.roundMoney2(salary)
+            val roundedStandardSpending = MoneyUtils.roundMoney2(standardSpending)
+            val roundedPriorSpendings = MoneyUtils.roundMoney2(priorSpendings)
+            val roundedPriorDraws = MoneyUtils.roundMoney2(priorDraws)
+            val financialInputsValid =
+                resolvedWorkMode in setOf("MONTHLY", "PIECE") &&
+                    (resolvedWorkMode == "PIECE" ||
+                        (salary.isFinite() && salary >= 0.0 && (salary == 0.0 || roundedSalaryInput > 0.0))) &&
+                    standardSpending.isFinite() && standardSpending >= 0.0 &&
+                    (standardSpending == 0.0 || roundedStandardSpending > 0.0) &&
+                    openingBalance.isFinite() &&
+                    priorAbsences >= 0 &&
+                    priorSpendings.isFinite() && priorSpendings >= 0.0 &&
+                    (priorSpendings == 0.0 || roundedPriorSpendings > 0.0) &&
+                    priorDraws.isFinite() && priorDraws >= 0.0 &&
+                    (priorDraws == 0.0 || roundedPriorDraws > 0.0) &&
+                    startDate > 0L
+            if (!financialInputsValid) {
+                _userNotice.tryEmit("⚠️ توجد قيمة مالية أو تاريخ غير صالح. لم يتم حفظ التعديلات.")
+                return@launch
+            }
+            val resolvedSalary = if (resolvedWorkMode == "PIECE") 0.0 else roundedSalaryInput
             val txList = repository.getAllTransactionsDirect()
             val historiesList = repository.getAllSalaryHistoriesDirect()
+            val latestSettlement = txList.filter { !it.isDeleted && it.type == "SETTLEMENT" }.maxOfOrNull { it.timestamp }
+            val priorInputsChangedAfterClose = latestSettlement != null && (
+                priorAbsences != current.priorAbsenceCount ||
+                    kotlin.math.abs(roundedPriorSpendings - current.priorSpendingsAmount) > 0.01 ||
+                    kotlin.math.abs(roundedPriorDraws - current.priorDrawsAmount) > 0.01
+                )
+            if (priorInputsChangedAfterClose) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل الأرصدة السابقة بعد إقفال الفترة المالية. سجّل التعديل كحركة مالية جديدة.")
+                return@launch
+            }
+            if (latestSettlement != null && startDate != current.startWorkDate && startDate <= latestSettlement) {
+                _userNotice.tryEmit("🔒 تاريخ بداية العمل الجديد لا يمكن إرجاعه إلى فترة مالية مقفلة.")
+                return@launch
+            }
 
             val requestedCurrency = currency.trim().ifBlank { current.currency.ifBlank { "ريال يمني" } }
             val hasFinData = SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(txList, historiesList)
@@ -3742,71 +3829,47 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
             val targetWorkerForSync = employeeName.ifBlank { activeUser.value }
 
-            // Check if monthly salary rate changed mid-period after active elapsed work
-            var finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
-            var finalStartDate = startDate
-            var finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
-            var finalPriorSpendings = priorSpendings
-            var finalPriorDraws = priorDraws
+            // A mid-period salary change is effective from the next day.
+            // Current-day earnings stay pending in the live balance. A separate daily-report
+            // approval flag is not yet represented in this financial model and must be
+            // supplied by the daily-reports module before pending earnings are released.
+            val finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
+            val finalStartDate = startDate
+            val finalPriorAbsences = if (resolvedWorkMode == "PIECE") 0 else priorAbsences
+            val finalPriorSpendings = roundedPriorSpendings
+            val finalPriorDraws = roundedPriorDraws
 
             val nowMs = System.currentTimeMillis()
-            val hasPriorDaysOrTx = SalaryCalculationEngine.startOfDayMs(current.startWorkDate) < SalaryCalculationEngine.startOfDayMs(nowMs) ||
+            val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
+            val hasPriorDaysOrTx = SalaryCalculationEngine.startOfDayMs(current.startWorkDate) < todayMidnight ||
                 txList.any { !it.isDeleted && it.type != "OPENING_BALANCE" && it.type != "SETTLEMENT" }
-
-            if (resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
-                current.monthlySalary > 0.0 &&
+            val salaryChangedMidPeriod = resolvedWorkMode != "PIECE" && current.workMode != "PIECE" &&
+                current.monthlySalary.isFinite() && current.monthlySalary > 0.0 &&
                 kotlin.math.abs(resolvedSalary - current.monthlySalary) > 0.01 &&
                 startDate == current.startWorkDate && hasPriorDaysOrTx
-            ) {
-                val leaves = repository.getAllLeavesDirect()
+
+            if (salaryChangedMidPeriod) {
                 val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
-                var effectiveHistories = historiesList
-                if (effectiveHistories.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }) {
+                val hasBaseline = historiesList.any {
+                    !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight
+                }
+                if (!hasBaseline && !isFinancialDateClosed(startMidnight)) {
                     val prevHist = SalaryHistory(
-                        monthlySalary = current.monthlySalary,
+                        monthlySalary = MoneyUtils.roundMoney2(current.monthlySalary),
                         dailyRate = MoneyUtils.roundMoney2(current.monthlySalary / 30.0),
                         effectiveStartDate = startMidnight,
                         note = "الراتب قبل التعديل"
                     )
                     repository.insertSalaryHistory(prevHist)
                     SyncManager.enqueueSalaryHistory(getApplication(), targetWorkerForSync, prevHist)
-                    effectiveHistories = effectiveHistories + prevHist
                 }
-
-                val plan = SalaryCalculationEngine.computeSettlementPlan(
-                    settings = current,
-                    txList = txList,
-                    salaryHistories = effectiveHistories,
-                    leaves = leaves,
-                    cutOffDateMs = nowMs
-                )
-                plan.openingBaselineTxToInsert?.let { baselineTx ->
-                    repository.insertTransaction(baselineTx)
-                    SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, baselineTx)
-                }
-
-                finalOpeningBalance = plan.settlementAmount
-                finalStartDate = plan.nextPeriodStartMs
-
-                val settlementTx = Transaction(
-                    type = "SETTLEMENT",
-                    amount = plan.settlementAmount,
-                    timestamp = plan.effectiveCutoffMs,
-                    voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${formatReportAmount(resolvedSalary)} (الراتب السابق: ${formatReportAmount(current.monthlySalary)})"
-                )
-                repository.insertTransaction(settlementTx)
-                SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, settlementTx)
-
-                finalPriorAbsences = 0
-                finalPriorSpendings = 0.0
-                finalPriorDraws = 0.0
             }
 
             val updated = current.copy(
                 monthlySalary = resolvedSalary,
                 startWorkDate = finalStartDate,
                 currency = finalCurrency,
-                standardSpendingAmount = standardSpending,
+                standardSpendingAmount = roundedStandardSpending,
                 priorAbsenceCount = finalPriorAbsences,
                 priorSpendingsAmount = finalPriorSpendings,
                 priorDrawsAmount = finalPriorDraws,
@@ -3849,7 +3912,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             if (resolvedWorkMode != "PIECE" && resolvedSalary > 0.0) {
-                val calMidnight = SalaryCalculationEngine.startOfDayMs(finalStartDate)
+                val salaryEffectiveDate = if (salaryChangedMidPeriod) {
+                    Calendar.getInstance().apply {
+                        timeInMillis = SalaryCalculationEngine.startOfDayMs(nowMs)
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }.timeInMillis
+                } else {
+                    finalStartDate
+                }
+                val calMidnight = SalaryCalculationEngine.startOfDayMs(salaryEffectiveDate)
                 val existingSameDay = historiesList.firstOrNull {
                     !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == calMidnight
                 }
@@ -3870,11 +3941,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // Preserve baseline SpendingHistory and log new rate when standardSpending changes
-            if (kotlin.math.abs(standardSpending - current.standardSpendingAmount) > 0.01 && standardSpending > 0.0) {
+            if (kotlin.math.abs(roundedStandardSpending - current.standardSpendingAmount) > 0.01 && roundedStandardSpending > 0.0) {
                 val spendingHistoriesList = repository.getAllSpendingHistoriesDirect()
                 val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
                 val todayMidnight = SalaryCalculationEngine.startOfDayMs(nowMs)
-                if (current.standardSpendingAmount > 0.0 &&
+                if (current.standardSpendingAmount.isFinite() && current.standardSpendingAmount > 0.0 &&
+                    !isFinancialDateClosed(startMidnight) &&
                     spendingHistoriesList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
                 ) {
                     val prevSpendHist = SpendingHistory(
@@ -3888,10 +3960,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val existingSameDaySpend = spendingHistoriesList.firstOrNull {
                     !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == todayMidnight
                 }
-                if (existingSameDaySpend == null || kotlin.math.abs(existingSameDaySpend.dailyAmount - standardSpending) > 0.01) {
+                if (existingSameDaySpend == null || kotlin.math.abs(existingSameDaySpend.dailyAmount - roundedStandardSpending) > 0.01) {
                     val newSpendHist = SpendingHistory(
                         id = existingSameDaySpend?.id ?: 0,
-                        dailyAmount = MoneyUtils.roundMoney2(standardSpending),
+                        dailyAmount = roundedStandardSpending,
                         effectiveStartDate = todayMidnight,
                         note = "تحديث إعدادات الصرفية",
                         clientUuid = existingSameDaySpend?.clientUuid ?: UUID.randomUUID().toString(),
@@ -3940,24 +4012,33 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     // Piece Types & Piece Work Operations
     fun addPieceType(name: String, unitPrice: Double) {
         val trimmedName = name.trim()
-        if (trimmedName.isBlank() || unitPrice <= 0.0) return
+        val roundedUnitPrice = MoneyUtils.roundMoney2(unitPrice)
+        if (trimmedName.isBlank() || !unitPrice.isFinite() || roundedUnitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل اسم صنف وسعرًا صحيحًا لا يقل عن 0.01")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val pieceType = PieceType(name = trimmedName, unitPrice = unitPrice)
+            val pieceType = PieceType(name = trimmedName, unitPrice = roundedUnitPrice)
             repository.insertPieceType(pieceType)
             SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
             recordGuestOperationIfNeeded("piece:${pieceType.clientUuid}")
             _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
-            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
+            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(roundedUnitPrice.toInt())}")
         }
     }
 
     fun updatePieceType(pieceType: PieceType) {
-        if (pieceType.name.isBlank() || pieceType.unitPrice <= 0.0) return
+        val roundedUnitPrice = MoneyUtils.roundMoney2(pieceType.unitPrice)
+        if (pieceType.name.isBlank() || !pieceType.unitPrice.isFinite() || roundedUnitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ اسم الصنف والسعر يجب أن يكونا صالحين ولا يقل السعر عن 0.01")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val updated = pieceType.copy(
                 name = pieceType.name.trim(),
+                unitPrice = roundedUnitPrice,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
@@ -3985,21 +4066,34 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         note: String? = null,
         customTimestamp: Long? = null
     ) {
-        if (quantity <= 0.0 || pieceType.unitPrice <= 0.0) return
+        val normalizedUnitPrice = MoneyUtils.roundMoney2(pieceType.unitPrice)
+        if (!quantity.isFinite() || quantity <= 0.0 || !pieceType.unitPrice.isFinite() || normalizedUnitPrice <= 0.0) {
+            _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين")
+            return
+        }
+        val totalAmount = SalaryCalculationEngine.calculatePieceWorkAmount(quantity, normalizedUnitPrice)
+        if (totalAmount == null) {
+            _userNotice.tryEmit("⚠️ إجمالي الإنتاج خارج النطاق المالي المسموح")
+            return
+        }
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            val totalAmount = MoneyUtils.roundMoney2(quantity * pieceType.unitPrice)
-            val qtyDisplay = if (quantity % 1.0 == 0.0) quantity.toInt().toString() else String.format(Locale.US, "%.1f", quantity)
-            val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(pieceType.unitPrice)} للقطعة)"
+            val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
+            if (isFinancialDateClosed(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة إنتاج بتاريخ داخلها.")
+                return@launch
+            }
+            val qtyDisplay = SalaryCalculationEngine.formatDecimalInput(quantity)
+            val autoDesc = "إنتاج $qtyDisplay × ${pieceType.name} (${formatReportAmount(normalizedUnitPrice)} للقطعة)"
             val finalNote = if (!note.isNullOrBlank()) "$autoDesc - ${note.trim()}" else autoDesc
             val tx = Transaction(
                 type = "PIECE_WORK",
                 amount = totalAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = transactionTimestamp,
                 voiceText = finalNote,
                 pieceName = pieceType.name,
                 pieceQuantity = quantity,
-                pieceUnitPrice = pieceType.unitPrice
+                pieceUnitPrice = normalizedUnitPrice
             )
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
@@ -4027,6 +4121,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** The settlement marker is the local mirror of the server's immutable closed-period boundary. */
+    private suspend fun isFinancialDateClosed(timestampMs: Long): Boolean {
+        return SalaryCalculationEngine.isFinancialDateClosed(timestampMs, repository.getAllTransactionsDirect())
+    }
+
     // Add Direct Transaction
     fun addTransaction(
         type: String,
@@ -4038,15 +4137,28 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
+            val transactionTimestamp = customTimestamp ?: System.currentTimeMillis()
+            if (isFinancialDateClosed(transactionTimestamp)) {
+                _userNotice.tryEmit("🔒 هذه الفترة مقفلة ماليًا. لا يمكن إضافة عملية بتاريخ داخلها.")
+                return@launch
+            }
+            if (type !in setOf("SPENDING", "DRAW", "DEPOSIT", "ABSENCE", "BONUS", "DEDUCTION")) {
+                _userNotice.tryEmit("⚠️ نوع العملية المالية غير مدعوم")
+                return@launch
+            }
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)
             val tx = Transaction(
                 type = type,
                 amount = normalizedAmount,
-                timestamp = customTimestamp ?: System.currentTimeMillis(),
+                timestamp = transactionTimestamp,
                 voiceNotePath = audioPath,
                 voiceText = text,
                 withSpending = if (type == "ABSENCE") withSpending else true
             )
+            if (!SalaryCalculationEngine.isValidManualTransaction(type, normalizedAmount)) {
+                _userNotice.tryEmit("⚠️ قيمة العملية غير صالحة. تحقق من المبلغ أو مدة الغياب.")
+                return@launch
+            }
             repository.insertTransaction(tx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx)
             recordGuestOperationIfNeeded("tx:${tx.clientUuid}")
@@ -4072,12 +4184,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "SPENDING" -> "تم تسجيل صرفة بقيمة $amountInWords $cur"
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
                 "DEPOSIT" -> "تم تسجيل إيداع للحساب بقيمة $amountInWords $cur"
+                "BONUS" -> "تم تسجيل مكافأة بقيمة $amountInWords $cur"
+                "DEDUCTION" -> "تم تسجيل خصم مالي بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
                     val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
-                    if (amount >= 12.0 || amount <= 0.0) {
+                    if (amount >= 12.0) {
                         "تم تسجيل غياب يوم كامل$spendingNote"
+                    } else if (AbsenceHours.normalize(amount) <= 0.0) {
+                        "تم تسجيل سجل غياب بصفر ساعة$spendingNote"
                     } else {
-                        val hrsDesc = AbsenceUtils.formatAbsenceHoursDescription(amount)
+                        val hrsDesc = AbsenceUtils.formatAbsenceHoursDescription(AbsenceHours.normalize(amount))
                         "تم تسجيل غياب لمدة $hrsDesc$spendingNote"
                     }
                 }
@@ -4222,24 +4338,41 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteTransaction(tx: Transaction) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (tx.type == "SPENDING") {
+            val currentTransactions = repository.getAllTransactionsDirect()
+            val currentTx = currentTransactions.firstOrNull {
+                it.id == tx.id && it.clientUuid == tx.clientUuid
+            } ?: run {
+                _userNotice.tryEmit("⚠️ العملية غير موجودة أو حُذفت مسبقًا")
+                return@launch
+            }
+            if (!SalaryCalculationEngine.canDeleteFinancialTransaction(currentTx, currentTransactions)) {
+                _userNotice.tryEmit(
+                    if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(currentTx)) {
+                        "🔒 لا يمكن حذف الرصيد الافتتاحي أو حركة التصفية؛ فهي تحافظ على تسلسل الحساب."
+                    } else {
+                        "🔒 لا يمكن حذف عملية من فترة مالية مقفلة."
+                    }
+                )
+                return@launch
+            }
+            if (currentTx.type == "SPENDING") {
                 val cal = Calendar.getInstance().apply {
-                    timeInMillis = tx.timestamp
+                    timeInMillis = currentTx.timestamp
                 }
                 val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
                 val dateStr = sdf.format(cal.time)
                 saveDeletedSpendingDate(activeUser.value, dateStr)
             }
 
-            repository.deleteTransaction(tx)
-            SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx, "DELETE")
+            repository.deleteTransaction(currentTx)
+            SyncManager.enqueueTransaction(getApplication(), activeUser.value, currentTx, "DELETE")
             
             val currentSettings = repository.getSalarySettingsDirect()
             if (currentSettings != null) {
                 val allTxs = repository.getAllTransactionsDirect()
                 val histories = repository.getAllSalaryHistoriesDirect()
                 val hasSettlements = allTxs.any { !it.isDeleted && it.type == "SETTLEMENT" }
-                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, tx, null, histories, hasSettlements)
+                val adjusted = adjustOpeningBalanceForOldTx(currentSettings, currentTx, null, histories, hasSettlements)
                 if (adjusted != currentSettings) {
                     val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
                     repository.insertOrUpdateSalarySettings(syncedAdj)
@@ -4249,7 +4382,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             repairSettlementBalancesIfNeeded(repository)
 
             // Delete voice file if exists
-            tx.voiceNotePath?.let { path ->
+            currentTx.voiceNotePath?.let { path ->
                 val file = File(path)
                 if (file.exists()) {
                     file.delete()
@@ -4264,12 +4397,51 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val oldTxList = repository.getAllTransactionsDirect()
-            val oldTx = oldTxList.find { it.id == tx.id }
+            val oldTx = oldTxList.firstOrNull { it.id == tx.id && it.clientUuid == tx.clientUuid }
+            if (oldTx == null || oldTx.isDeleted || oldTx.type != tx.type || oldTx.clientUuid != tx.clientUuid) {
+                _userNotice.tryEmit("⚠️ تعذر تعديل العملية: السجل غير موجود أو تغير نوعه")
+                return@launch
+            }
+            if (SalaryCalculationEngine.isSystemManagedFinancialTransaction(oldTx)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل الرصيد الافتتاحي أو حركة التصفية.")
+                return@launch
+            }
+            if (isFinancialDateClosed(oldTx.timestamp)) {
+                _userNotice.tryEmit("🔒 لا يمكن تعديل عملية من فترة مالية مقفلة.")
+                return@launch
+            }
+            val normalizedPiecePrice = if (tx.type == "PIECE_WORK" && tx.pieceUnitPrice.isFinite()) {
+                MoneyUtils.roundMoney2(tx.pieceUnitPrice)
+            } else {
+                tx.pieceUnitPrice
+            }
+            val hasStructuredPieceSnapshot = tx.type == "PIECE_WORK" &&
+                (tx.pieceQuantity != 0.0 || tx.pieceUnitPrice != 0.0)
+            val calculatedPieceAmount = if (hasStructuredPieceSnapshot) {
+                SalaryCalculationEngine.calculatePieceWorkAmount(tx.pieceQuantity, normalizedPiecePrice)
+                    ?: run {
+                        _userNotice.tryEmit("⚠️ لا يمكن حفظ إنتاج بكمية أو سعر غير صالح")
+                        return@launch
+                    }
+            } else {
+                tx.amount
+            }
             val updatedTx = tx.copy(
-                amount = if (tx.type == "ABSENCE") tx.amount else MoneyUtils.roundMoney2(tx.amount),
+                amount = if (tx.type == "ABSENCE") calculatedPieceAmount else MoneyUtils.roundMoney2(calculatedPieceAmount),
+                pieceUnitPrice = normalizedPiecePrice,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
+            if (!SalaryCalculationEngine.canEditFinancialTransaction(oldTx, updatedTx, oldTxList)) {
+                _userNotice.tryEmit(
+                    if (isFinancialDateClosed(updatedTx.timestamp)) {
+                        "🔒 لا يمكن نقل العملية إلى تاريخ داخل فترة مالية مقفلة."
+                    } else {
+                        "⚠️ لم يتم حفظ العملية: المبلغ أو تفاصيل الإنتاج غير صالحة."
+                    }
+                )
+                return@launch
+            }
             repository.insertTransaction(updatedTx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, updatedTx)
 
@@ -4996,19 +5168,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSalaryHistory(monthlySalary: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (monthlySalary <= 0.0) {
-                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح أكبر من الصفر")
+            val roundedSalary = MoneyUtils.roundMoney2(monthlySalary)
+            if (!monthlySalary.isFinite() || roundedSalary <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ راتب صحيح لا يقل عن 0.01")
                 return@launch
             }
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
             val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            if (effectiveMidnight <= 0L || isFinancialDateClosed(effectiveMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة سجل راتب بتاريخ داخل فترة مالية مقفلة.")
+                return@launch
+            }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSalaryHistoriesDirect()
 
             // Preserve baseline old salary so previous periods are NEVER recalculated with the new rate
-            if (currentSettings.monthlySalary > 0.0 &&
+            if (currentSettings.monthlySalary.isFinite() &&
+                MoneyUtils.roundMoney2(currentSettings.monthlySalary) > 0.0 &&
                 effectiveMidnight > startMidnight &&
+                !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
             ) {
                 val baseline = SalaryHistory(
@@ -5024,7 +5203,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingSameDay = existingList.firstOrNull {
                 !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
             }
-            val roundedSalary = MoneyUtils.roundMoney2(monthlySalary)
             val history = SalaryHistory(
                 id = existingSameDay?.id ?: 0,
                 monthlySalary = roundedSalary,
@@ -5059,6 +5237,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getSalaryHistoryByIdDirect(id)
+            if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف سجل راتب يؤثر في فترة مالية مقفلة.")
+                return@launch
+            }
             repository.deleteSalaryHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSalaryHistory(getApplication(), activeUser.value, existing, "DELETE")
@@ -5089,19 +5271,26 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (dailyAmount <= 0.0) {
-                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
+            val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
+            if (!dailyAmount.isFinite() || roundedAmount <= 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح لا يقل عن 0.01")
                 return@launch
             }
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
             val startMidnight = SalaryCalculationEngine.startOfDayMs(currentSettings.startWorkDate)
             val effectiveMidnight = SalaryCalculationEngine.startOfDayMs(effectiveStartDate)
+            if (effectiveMidnight <= 0L || isFinancialDateClosed(effectiveMidnight)) {
+                _userNotice.tryEmit("🔒 لا يمكن إضافة سجل صرفية بتاريخ داخل فترة مالية مقفلة.")
+                return@launch
+            }
             val todayMidnight = SalaryCalculationEngine.startOfDayMs(System.currentTimeMillis())
             val existingList = repository.getAllSpendingHistoriesDirect()
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
-            if (currentSettings.standardSpendingAmount > 0.0 &&
+            if (currentSettings.standardSpendingAmount.isFinite() &&
+                MoneyUtils.roundMoney2(currentSettings.standardSpendingAmount) > 0.0 &&
                 effectiveMidnight > startMidnight &&
+                !isFinancialDateClosed(startMidnight) &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
             ) {
                 val baseline = SpendingHistory(
@@ -5116,7 +5305,6 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingSameDay = existingList.firstOrNull {
                 !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
             }
-            val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
             val history = SpendingHistory(
                 id = existingSameDay?.id ?: 0,
                 dailyAmount = roundedAmount,
@@ -5149,6 +5337,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
             val existing = repository.getSpendingHistoryByIdDirect(id)
+            if (existing != null && isFinancialDateClosed(existing.effectiveStartDate)) {
+                _userNotice.tryEmit("🔒 لا يمكن حذف سجل صرفية يؤثر في فترة مالية مقفلة.")
+                return@launch
+            }
             repository.deleteSpendingHistoryById(id)
             if (existing != null) {
                 SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, existing, "DELETE")
