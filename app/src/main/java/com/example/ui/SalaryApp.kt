@@ -204,6 +204,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val offerGoogleBrowserFallback by viewModel.offerGoogleBrowserFallback.collectAsStateWithLifecycle()
     val phoneOtpState by viewModel.phoneOtpState.collectAsStateWithLifecycle()
     val phoneLinkState by viewModel.phoneLinkState.collectAsStateWithLifecycle()
+    val requiresPhoneLink by viewModel.requiresPhoneLink.collectAsStateWithLifecycle()
     val passwordResetState by viewModel.passwordResetState.collectAsStateWithLifecycle()
     val isCloudRecoveryBusy by viewModel.isCloudRecoveryBusy.collectAsStateWithLifecycle()
     val isPlansRefreshing by viewModel.isPlansRefreshing.collectAsStateWithLifecycle()
@@ -240,9 +241,27 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
     var showMainMenuDialog by remember { mutableStateOf(false) }
     var showAccountSyncDialog by remember { mutableStateOf(false) }
+    var autoOpenedPhoneLinkDialog by remember { mutableStateOf(false) }
     var showCloudAuthDialog by remember { mutableStateOf(false) }
     var showAdminDashboardDialog by remember { mutableStateOf(false) }
     val isCloudAuthOpen by rememberUpdatedState(showCloudAuthDialog)
+
+    LaunchedEffect(localAccountState?.isAuthenticatedUser, localAccountState?.supabaseUserId) {
+        viewModel.refreshPhoneLinkRequirement()
+    }
+    LaunchedEffect(requiresPhoneLink) {
+        if (requiresPhoneLink) {
+            autoOpenedPhoneLinkDialog = true
+            showAccountSyncDialog = true
+            if (phoneLinkState.step == com.example.viewmodel.PhoneLinkStep.IDLE) {
+                viewModel.startPhoneLinkFlow()
+            }
+        } else if (autoOpenedPhoneLinkDialog) {
+            autoOpenedPhoneLinkDialog = false
+            viewModel.resetPhoneLinkFlow()
+            showAccountSyncDialog = false
+        }
+    }
 
     LaunchedEffect(isAdFree) {
         AdMobManager.setAdsDisabled(isAdFree)
@@ -2015,6 +2034,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onTriggerCloudBackup = { viewModel.triggerManualCloudBackup() },
             onRestoreCloudBackup = { viewModel.restoreLatestCloudBackupFromStorage() },
             phoneLinkState = phoneLinkState,
+            phoneLinkRequired = requiresPhoneLink,
             isPhoneLinkBusy = cloudAuthBusy && activeAuthMethod == "PHONE_LINK",
             phoneLinkError = cloudAuthError,
             onStartPhoneLink = { initialPhone -> viewModel.startPhoneLinkFlow(initialPhone) },
@@ -2023,8 +2043,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onConfirmPhoneLinkOtp = { otp -> viewModel.confirmPhoneLinkOtp(otp) },
             onCancelPhoneLink = { viewModel.resetPhoneLinkFlow() },
             onDismiss = {
-                viewModel.resetPhoneLinkFlow()
-                showAccountSyncDialog = false
+                if (!requiresPhoneLink) {
+                    viewModel.resetPhoneLinkFlow()
+                    showAccountSyncDialog = false
+                }
             }
         )
     }
