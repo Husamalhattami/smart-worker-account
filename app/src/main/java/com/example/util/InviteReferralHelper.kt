@@ -176,6 +176,18 @@ object InviteReferralHelper {
             underLimit
     }
 
+    fun isRewardSmsRequestQueued(status: String): Boolean =
+        status.trim().uppercase(Locale.US) in setOf(
+            SmsRequestStatus.PENDING,
+            SmsRequestStatus.PROCESSING,
+            SmsRequestStatus.SENDING,
+            SmsRequestStatus.SENT,
+            SmsRequestStatus.FAILED,
+            SmsRequestStatus.RETRY,
+            SmsRequestStatus.REJECTED,
+            SmsRequestStatus.CANCELLED
+        )
+
     fun statusArabic(status: String): String = when (status.uppercase(Locale.US)) {
         ReferralStatus.GRANTED -> "تم منح المكافأة"
         ReferralStatus.ELIGIBLE -> "مستحقة للمراجعة"
