@@ -1192,7 +1192,7 @@ object SyncManager {
             }
         }
 
-        pendingPhoneLinkState = null
+        pendingPhoneLinkPhoneE164 = null
         val updatedLocal = account0.copy(
             supabaseUserId = verifiedSession.userId,
             phone = cleanPhone,
