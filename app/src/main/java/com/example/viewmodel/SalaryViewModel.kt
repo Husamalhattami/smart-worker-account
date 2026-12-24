@@ -2045,10 +2045,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _isAdminLoading.value = true
             try {
                 val res = SyncManager.adminGrantReferralReward(getApplication(), request)
-                val msg = if (request.queueSms) {
-                    "✅ تم منح المكافأة وتسجيل طلب إرسال SMS في قائمة الانتظار"
-                } else {
-                    "✅ تم منح المكافأة وتطبيقها على حساب المستفيد بنجاح"
+                val queuedSmsStatuses = setOf("PENDING", "PROCESSING", "SENDING", "SENT", "FAILED", "RETRY", "REJECTED", "CANCELLED")
+                val smsWasQueued = request.queueSms &&
+                    (res as? AdminActionResult.Success)?.data?.referrals
+                        ?.firstOrNull { it.invitedProfileId == request.invitedProfileId }
+                        ?.smsStatus
+                        ?.uppercase()
+                        ?.let { it in queuedSmsStatuses } == true
+                val msg = when {
+                    !request.queueSms ->
+                        "✅ تم منح المكافأة وتطبيقها على حساب المستفيد بنجاح"
+                    smsWasQueued ->
+                        "✅ تم منح المكافأة وتسجيل طلب إرسال SMS في قائمة الانتظار"
+                    else ->
+                        "✅ تم منح المكافأة، لكن لم يُسجّل طلب SMS لعدم توفر رقم يمني صالح للمستفيد"
                 }
                 handleAdminActionResult(res, msg, onSuccess)
             } finally {
