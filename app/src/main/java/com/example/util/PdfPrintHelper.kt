@@ -193,7 +193,7 @@ object PdfPrintHelper {
 
         // Exclude deleted records and no-spending absences; deduplicate by clientUuid to prevent duplicate statement rows
         val activeAllTransactions = transactions
-            .filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
+            .filter { SalaryCalculationEngine.isValidFinancialTransaction(it) && !(it.type == "ABSENCE" && !it.withSpending) }
             .distinctBy { tx ->
                 tx.clientUuid.trim().ifBlank { "${tx.id}|${tx.type}|${tx.timestamp}|${tx.amount}" }
             }
