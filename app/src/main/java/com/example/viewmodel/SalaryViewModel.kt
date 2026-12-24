@@ -3663,24 +3663,34 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         appLanguage: String
     ) {
         viewModelScope.launch {
-            SalaryRepository.withSystemWriteAccess {
+            val normalized = AppSettingsNormalizer.normalize(
+                themeMode = themeMode,
+                appLanguage = appLanguage,
+                reminderHour = dailyReminderHour,
+                reminderMinute = dailyReminderMinute
+            )
+            val updated = SalaryRepository.withSystemWriteAccess {
                 val current = repository.getSalarySettingsDirect() ?: SalarySettings()
-                val updated = current.copy(
+                current.copy(
                     voiceEnabled = voiceEnabled,
                     dailyReminderEnabled = dailyReminderEnabled,
-                    dailyReminderHour = dailyReminderHour,
-                    dailyReminderMinute = dailyReminderMinute,
-                    themeMode = themeMode,
-                    appLanguage = appLanguage
-                )
-                repository.insertOrUpdateSalarySettings(updated)
+                    dailyReminderHour = normalized.reminderHour,
+                    dailyReminderMinute = normalized.reminderMinute,
+                    themeMode = normalized.themeMode,
+                    appLanguage = normalized.appLanguage,
+                    updatedAt = System.currentTimeMillis()
+                ).also { repository.insertOrUpdateSalarySettings(it) }
             }
+
+            // Theme, language, voice, and reminder preferences are device-local.
+            // They are intentionally not sent as WORKER data because worker_accounts
+            // has no corresponding columns and the sync RPC ignores unknown fields.
 
             if (dailyReminderEnabled) {
                 ReminderHelper.scheduleDailyReminder(
                     getApplication(),
-                    dailyReminderHour,
-                    dailyReminderMinute
+                    normalized.reminderHour,
+                    normalized.reminderMinute
                 )
             } else {
                 ReminderHelper.cancelDailyReminder(getApplication())
