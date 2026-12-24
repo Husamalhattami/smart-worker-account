@@ -56,7 +56,6 @@ data class CompanySettings(
         .put("phone", phone.trim())
         .put("email", email.trim())
         .put("notes", notes.trim())
-        .put("work_schedules_json", workSchedulesJson.ifBlank { "[]" })
         .put("updated_at_ms", updatedAt)
 
     companion object {
@@ -92,8 +91,8 @@ data class CompanySettings(
 data class ConfigurableTrialPolicy(
     val individualMaxWorkers: Int = 1,
     val enterpriseMaxWorkers: Int = 3,
-    val trialDurationDays: Int = 7,
-    val trialOperationsLimit: Int = 150
+    val trialDurationDays: Int = 5,
+    val trialOperationsLimit: Int = 20
 ) {
     fun maxWorkersForTier(tier: String): Int {
         return if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) {
@@ -115,8 +114,8 @@ data class ConfigurableTrialPolicy(
             return ConfigurableTrialPolicy(
                 individualMaxWorkers = obj.optInt("individualMaxWorkers", 1).coerceAtLeast(1),
                 enterpriseMaxWorkers = obj.optInt("enterpriseMaxWorkers", 3).coerceAtLeast(1),
-                trialDurationDays = obj.optInt("trialDurationDays", 7).coerceAtLeast(1),
-                trialOperationsLimit = obj.optInt("trialOperationsLimit", 150).coerceAtLeast(1)
+                trialDurationDays = obj.optInt("trialDurationDays", 5).coerceAtLeast(1),
+                trialOperationsLimit = obj.optInt("trialOperationsLimit", 20).coerceAtLeast(1)
             )
         }
     }
@@ -194,7 +193,7 @@ object CompanySettingsStore {
 
     /**
      * Last-Write-Wins merge when pulling company_settings from cloud.
-     * Never overwrites newer local PENDING edits.
+     * Never overwrites newer local PENDING edits or local-only weekly work schedules.
      */
     fun mergeFromCloud(prefs: SharedPreferences, incoming: CompanySettings): Boolean {
         val current = load(prefs)
@@ -202,7 +201,10 @@ object CompanySettingsStore {
             incoming.updatedAt > current.updatedAt ||
             (incoming.updatedAt == current.updatedAt && current.syncState != "PENDING")
         if (shouldApply) {
-            save(prefs, incoming.copy(syncState = "SYNCED"))
+            // Weekly work schedules are strictly local; never let cloud company_settings wipe them.
+            val preservedSchedulesJson = current.workSchedulesJson.takeIf { it.isNotBlank() && it != "[]" }
+                ?: incoming.workSchedulesJson.ifBlank { "[]" }
+            save(prefs, incoming.copy(workSchedulesJson = preservedSchedulesJson, syncState = "SYNCED"))
         }
         return shouldApply
     }

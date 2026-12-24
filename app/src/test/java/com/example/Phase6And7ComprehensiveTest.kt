@@ -138,13 +138,14 @@ class Phase6And7ComprehensiveTest {
         assertTrue("Overlapping schedule must be rejected", validation.isFailure)
         assertTrue(validation.exceptionOrNull()?.message.orEmpty().contains("تعارض"))
 
-        // Partial schedule missing Friday MUST return UnscheduledDay (never assume holiday)
+        // Partial schedule missing Friday MUST return UnscheduledDay and block erroneous 12h absence deduction
         val onlySatThu = schedules.filter { it.daysOfWeek.contains(Calendar.SATURDAY) }
         val friMs = dateMs(2026, 12, 25)
         val res = WorkScheduleResolver.resolveForDay(friMs, onlySatThu)
         assertTrue(res is DayScheduleResolution.UnscheduledDay)
         assertEquals(Calendar.FRIDAY, (res as DayScheduleResolution.UnscheduledDay).dayOfWeek)
-        assertEquals(12.0, res.effectiveHours, 0.01)
+        assertEquals(0.0, res.effectiveHours, 0.01)
+        assertTrue(res.blocksAbsenceDeduction)
         assertEquals(listOf(Calendar.FRIDAY), WorkScheduleResolver.findUnscheduledDays(onlySatThu))
 
         // No schedules configured -> legacy fallback 12h
@@ -256,9 +257,10 @@ class Phase6And7ComprehensiveTest {
         assertEquals(6.0, reloaded.workSchedules.first { it.daysOfWeek.contains(Calendar.FRIDAY) }.hoursPerDay, 0.01)
 
         val syncPayload = reloaded.toSyncPayloadJson()
-        assertTrue(syncPayload.has("work_schedules_json"))
-        val parsedFromCloud = CompanySettings.fromJson(syncPayload)
-        assertEquals(2, parsedFromCloud.workSchedules.size)
+        // Weekly work schedules are strictly local and MUST NOT be sent to Supabase
+        assertFalse("work_schedules_json must not be sent to Supabase", syncPayload.has("work_schedules_json"))
+        val parsedFromBackup = CompanySettings.fromJson(reloaded.toJson())
+        assertEquals(2, parsedFromBackup.workSchedules.size)
 
         // Older cloud payload must NOT overwrite newer local PENDING schedules
         val olderCloud = local.copy(companyName = "قديم", updatedAt = 2_000L, syncState = "SYNCED")
@@ -267,10 +269,12 @@ class Phase6And7ComprehensiveTest {
         assertFalse("Older cloud payload must not overwrite newer local PENDING", mergedOlder)
         assertEquals(2, CompanySettingsStore.load(prefs).workSchedules.size)
 
-        // Newer cloud payload MUST apply cleanly
+        // Newer cloud payload MUST apply company fields while preserving local weekly work schedules
         val newerCloud = local.copy(companyName = "شركة النخبة المحدثة", updatedAt = 9_000L, syncState = "SYNCED")
+            .withWorkSchedules(emptyList())
         assertTrue(CompanySettingsStore.mergeFromCloud(prefs, newerCloud))
         assertEquals("شركة النخبة المحدثة", CompanySettingsStore.load(prefs).companyName)
+        assertEquals(2, CompanySettingsStore.load(prefs).workSchedules.size)
     }
 
     @Test

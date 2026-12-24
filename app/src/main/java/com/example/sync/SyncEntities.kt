@@ -18,7 +18,7 @@ data class LocalAccountEntity(
     val trialStartedAt: Long,
     val trialEndsAt: Long = 0L,
     val accessUntil: Long,
-    val trialOperationsLimit: Int = 150,
+    val trialOperationsLimit: Int = 20,
     val trialOperationsUsed: Int = 0,
     val graceDays: Int = 3,
     val graceUntil: Long? = null,

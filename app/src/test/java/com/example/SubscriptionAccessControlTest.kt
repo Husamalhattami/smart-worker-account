@@ -69,13 +69,13 @@ class SubscriptionAccessControlTest {
         assertEquals(AccountStatus.TRIAL, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 16 -> inside 3-day grace period after 15-day trial
-        fakeWallMs += 16L * oneDayMs
-        fakeElapsedMs += 16L * oneDayMs
+        // Day 6 -> inside 3-day grace period after 5-day trial
+        fakeWallMs += 6L * oneDayMs
+        fakeElapsedMs += 6L * oneDayMs
         assertEquals(AccountStatus.GRACE_PERIOD, SyncManager.evaluateEffectiveLocalAccess(context, account))
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
 
-        // Day 20 -> expired completely
+        // Day 10 -> expired completely
         fakeWallMs += 4L * oneDayMs
         fakeElapsedMs += 4L * oneDayMs
         assertEquals(AccountStatus.EXPIRED, SyncManager.evaluateEffectiveLocalAccess(context, account))

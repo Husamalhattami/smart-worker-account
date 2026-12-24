@@ -197,13 +197,14 @@ object SalaryCalculationEngine {
             }
 
             currentDailyRate = resolveDailyRateForDay(startOfDayMs(minOf(nowMs, effectiveEndMs)), settings, activeHistories)
-            val currentDayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(
+            val currentDayRes = WorkScheduleResolver.resolveForDay(
                 startOfDayMs(minOf(nowMs, effectiveEndMs)),
                 weeklySchedules
             )
-            val currentHourlyRate = currentDailyRate / currentDayScheduledHours
+            val currentDayScheduledHours = if (currentDayRes.effectiveHours > 0.0) currentDayRes.effectiveHours else 0.0
+            val currentHourlyRate = if (currentDayScheduledHours > 0.0) currentDailyRate / currentDayScheduledHours else 0.0
 
-            // Skip ABSENCE deductions on any day covered by an official LeaveRecord
+            // Skip ABSENCE deductions on any day covered by an official LeaveRecord or disabled weekly holiday / unscheduled day
             val validAbsenceTxs = activeTxList.filter { tx ->
                 tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
             }
@@ -212,10 +213,14 @@ object SalaryCalculationEngine {
 
             for (tx in validAbsenceTxs) {
                 val txDayMs = startOfDayMs(tx.timestamp)
-                val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(txDayMs, weeklySchedules)
+                val dayRes = WorkScheduleResolver.resolveForDay(txDayMs, weeklySchedules)
+                if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
+                    continue
+                }
+                val dayScheduledHours = dayRes.effectiveHours
                 val txHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
                 val txRate = resolveDailyRateForDay(txDayMs, settings, activeHistories)
-                val ded = WorkScheduleResolver.calculateHourlyAbsenceDeduction(txRate, txHours, dayScheduledHours)
+                val ded = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(txRate, txHours, dayRes)
                 totalAbsenceDaysEquiv += minOf(1.0, txHours / dayScheduledHours)
                 if (txDayMs < todayMidnightMs) {
                     priorAbsenceDeduction += ded
@@ -223,8 +228,12 @@ object SalaryCalculationEngine {
                     todayAbsenceDeduction += ded
                 }
             }
-            // Prior absence count always belongs to accumulated prior days
-            priorAbsenceDeduction += settings.priorAbsenceCount * currentDayScheduledHours * currentHourlyRate
+            // Prior absence count always belongs to accumulated prior days (safe when today is holiday)
+            priorAbsenceDeduction += if (currentDayScheduledHours > 0.0) {
+                settings.priorAbsenceCount * currentDayScheduledHours * currentHourlyRate
+            } else {
+                settings.priorAbsenceCount * currentDailyRate
+            }
 
             absenceCount = totalAbsenceDaysEquiv
         }
@@ -388,14 +397,17 @@ object SalaryCalculationEngine {
                     val dayAbsTxs = activeTxs.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
-                    val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
-                    for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                        val ded = WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayDailyRate, absHours, dayScheduledHours)
-                        if (dayMs < todayMidnightMs) {
-                            priorAbsenceDeduction += ded
-                        } else if (dayMs == todayMidnightMs) {
-                            todayAbsenceDeduction += ded
+                    val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
+                    if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                        val dayScheduledHours = dayRes.effectiveHours
+                        for (tx in dayAbsTxs) {
+                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                            val ded = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyRate, absHours, dayRes)
+                            if (dayMs < todayMidnightMs) {
+                                priorAbsenceDeduction += ded
+                            } else if (dayMs == todayMidnightMs) {
+                                todayAbsenceDeduction += ded
+                            }
                         }
                     }
                 }
@@ -489,10 +501,13 @@ object SalaryCalculationEngine {
                     val dayAbsTxs = activeTxList.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
-                    val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
-                    for (tx in dayAbsTxs) {
-                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                        absenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayRate, absHours, dayScheduledHours)
+                    val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
+                    if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                        val dayScheduledHours = dayRes.effectiveHours
+                        for (tx in dayAbsTxs) {
+                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                            absenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayRate, absHours, dayRes)
+                        }
                     }
                 }
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
@@ -622,10 +637,13 @@ object SalaryCalculationEngine {
                         val dayAbsTxs = activeTxList.filter { tx ->
                             tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                         }
-                        val dayScheduledHours = WorkScheduleResolver.resolveScheduledHoursForDay(dayMs, weeklySchedules)
-                        for (tx in dayAbsTxs) {
-                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                            periodAbsenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeduction(dayRate, absHours, dayScheduledHours)
+                        val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
+                        if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                            val dayScheduledHours = dayRes.effectiveHours
+                            for (tx in dayAbsTxs) {
+                                val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                                periodAbsenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayRate, absHours, dayRes)
+                            }
                         }
                     }
                     calcCal.add(Calendar.DAY_OF_YEAR, 1)

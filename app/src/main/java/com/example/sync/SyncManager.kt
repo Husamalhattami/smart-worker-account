@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
 import com.example.data.*
+import com.example.util.AccountClosure
+import com.example.util.AccountClosureGuard
 import com.example.util.AppErrorFormatter
 import com.example.util.CompanySettings
 import com.example.util.CompanySettingsStore
@@ -17,9 +19,11 @@ import com.example.util.EmployeeRegistryManager
 import com.example.util.GoogleSignInHelper
 import com.example.util.GuestTrialManager
 import com.example.util.GuestTrialState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -86,8 +90,8 @@ object SyncManager {
     private const val TAG_CLOUD_RECOVERY = "CloudRecovery"
     private const val TAG_PLANS_SYNC = "PlansSync"
     private const val TAG_ROOM_DB = "RoomDatabase"
-    const val DEFAULT_TRIAL_DAYS = 15L
-    const val DEFAULT_TRIAL_OPS_LIMIT = 150
+    const val DEFAULT_TRIAL_DAYS = 5L
+    const val DEFAULT_TRIAL_OPS_LIMIT = 20
     const val DEFAULT_GRACE_DAYS = 3
     const val DEFAULT_ADMIN_WHATSAPP = "967778383570"
     const val TRIAL_EXPIRED_MESSAGE =
@@ -611,60 +615,212 @@ object SyncManager {
             )
         }
 
-        // 2) Dispatch queued sync batches with eventId idempotency
+        // 2) Dispatch queued sync items with strict per-worker closure ordering barrier:
+        //    For any worker with a pending/retryable/in-flight/deferred ACCOUNT_CLOSURE:
+        //      a) All events with id < closure.id go to process_sync_batch FIRST.
+        //      b) The closure executes ONLY via RPC close_worker_period (never inside process_sync_batch).
+        //      c) All events with id > closure.id stay HARD-BLOCKED until close_worker_period succeeds
+        //         (including idempotent already_closed: true).
         var totalSynced = 0
+        var lastClosureError: String? = null
         while (true) {
-            val batch = dao.getDispatchableBatch(wallClockProvider(), limit = 25)
-            if (batch.isEmpty()) break
+            val allQueue = dao.getAllQueueItemsDirect()
+            val unsynced = allQueue.filter {
+                it.status == "PENDING" ||
+                    it.status == "FAILED_RETRYABLE" ||
+                    it.status == "IN_FLIGHT" ||
+                    it.status == "DEFERRED_ACCESS"
+            }
+            if (unsynced.isEmpty()) break
 
-            val batchIds = batch.map { it.eventId }
-            dao.markInFlight(batchIds)
-
-            when (val batchRes = transport.processSyncBatch(context, session, account, meta, batch)) {
-                is TransportCallResult.Success -> {
-                    val acked = batchRes.data.ackedEventIds
-                    val deferredFromServer = batchRes.data.deferredEventIds
-                    val now = wallClockProvider()
-                    if (acked.isNotEmpty()) {
-                        dao.markSynced(acked.toList(), now)
-                        totalSynced += acked.size
+            val nowDispatchMs = wallClockProvider()
+            val earliestClosureByWorker = linkedMapOf<String, SyncQueueItemEntity>()
+            unsynced.forEach { item ->
+                if (item.entityType == "ACCOUNT_CLOSURE") {
+                    val wKey = workerBarrierKeyForItem(item) ?: "default"
+                    if (!earliestClosureByWorker.containsKey(wKey)) {
+                        earliestClosureByWorker[wKey] = item
                     }
-                    val unacked = batchIds.filterNot { acked.contains(it) }
-                    if (unacked.isNotEmpty()) {
-                        val deferredIds = unacked.filter {
-                            deferredFromServer.contains(it) || !batchRes.data.canWrite
+                }
+            }
+
+            // Step A: dispatch non-closure events that are NOT behind any pending closure barrier for their worker
+            val batch = unsynced.filter { item ->
+                if (item.entityType == "ACCOUNT_CLOSURE") return@filter false
+                if (item.status != "PENDING" && item.status != "FAILED_RETRYABLE") return@filter false
+                if (item.nextRetryAt > nowDispatchMs) return@filter false
+                val wKey = workerBarrierKeyForItem(item)
+                if (wKey != null) {
+                    val barrier = earliestClosureByWorker[wKey]
+                    if (barrier != null && item.id > barrier.id) {
+                        return@filter false
+                    }
+                }
+                true
+            }.take(25)
+
+            if (batch.isNotEmpty()) {
+                val batchIds = batch.map { it.eventId }
+                dao.markInFlight(batchIds)
+
+                when (val batchRes = transport.processSyncBatch(context, session, account, meta, batch)) {
+                    is TransportCallResult.Success -> {
+                        val acked = batchRes.data.ackedEventIds
+                        val deferredFromServer = batchRes.data.deferredEventIds
+                        val now = wallClockProvider()
+                        if (acked.isNotEmpty()) {
+                            dao.markSynced(acked.toList(), now)
+                            totalSynced += acked.size
                         }
-                        val retryableIds = unacked.filterNot { deferredIds.contains(it) }
-                        if (deferredIds.isNotEmpty()) {
-                            dao.markDeferredAccess(deferredIds, "الحساب مقيد بانتظار الاشتراك أو التفعيل")
-                        }
-                        if (retryableIds.isNotEmpty()) {
-                            dao.markFailedRetryable(retryableIds, now + 60_000L, "بانتظار إعادة المحاولة")
+                        val unacked = batchIds.filterNot { acked.contains(it) }
+                        if (unacked.isNotEmpty()) {
+                            val deferredIds = unacked.filter {
+                                deferredFromServer.contains(it) || !batchRes.data.canWrite
+                            }
+                            val retryableIds = unacked.filterNot { deferredIds.contains(it) }
+                            if (deferredIds.isNotEmpty()) {
+                                dao.markDeferredAccess(deferredIds, "الحساب مقيد بانتظار الاشتراك أو التفعيل")
+                            }
+                            if (retryableIds.isNotEmpty()) {
+                                dao.markFailedRetryable(retryableIds, now + 60_000L, "بانتظار إعادة المحاولة")
+                            }
+                            account = applyServerStatus(context, dao, account, batchRes.data, session)
+                            break
                         }
                         account = applyServerStatus(context, dao, account, batchRes.data, session)
-                        break
+                        continue
                     }
-                    account = applyServerStatus(context, dao, account, batchRes.data, session)
+                    is TransportCallResult.HttpError -> {
+                        val backoffMs = 30_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
+                        val detailed = friendlySyncError("إرسال دفعة المزامنة", batchRes.code, batchRes.message)
+                        dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, detailed)
+                        return@withLock SyncRunResult.RetryLater(
+                            AppErrorFormatter.withCode(
+                                detailed,
+                                AppErrorFormatter.httpCode("SYNC-BATCH", batchRes.code, batchRes.message),
+                                replaceExisting = true
+                            )
+                        )
+                    }
+                    is TransportCallResult.NetworkError -> {
+                        val backoffMs = 20_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
+                        dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, batchRes.message)
+                        return@withLock SyncRunResult.RetryLater(
+                            AppErrorFormatter.withCode(
+                                batchRes.message,
+                                AppErrorFormatter.networkCode("SYNC-BATCH", batchRes.message)
+                            )
+                        )
+                    }
+                    TransportCallResult.NotConfigured -> {
+                        dao.resetInFlightToPending()
+                        return@withLock SyncRunResult.DeferredConfigMissing(
+                            AppErrorFormatter.withCode("غير مهيأ", "SYNC-CFG-MISSING")
+                        )
+                    }
+                }
+            }
+
+            // Step B: find earliest ready ACCOUNT_CLOSURE whose worker has NO earlier unsynced events at all
+            val readyClosure = earliestClosureByWorker.entries.firstOrNull { (wKey, closureItem) ->
+                if (closureItem.status != "PENDING" && closureItem.status != "FAILED_RETRYABLE") return@firstOrNull false
+                if (closureItem.nextRetryAt > nowDispatchMs) return@firstOrNull false
+                val hasEarlierForWorker = unsynced.any { other ->
+                    other.id < closureItem.id && workerBarrierKeyForItem(other) == wKey
+                }
+                !hasEarlierForWorker
+            }?.value ?: break
+
+            val payloadObj = try {
+                JSONObject(readyClosure.payloadJson)
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val closedByScope = payloadObj.optString("closed_by_user_id", "")
+                .ifBlank { payloadObj.optJSONObject("snapshot")?.optString("closed_by_user_id", "").orEmpty() }
+            if (payloadObj.optBoolean("local_only", false) ||
+                AccountClosureGuard.isLocalOnlyScope(closedByScope) ||
+                !isCloudIdentityConfirmedForClosures(account)
+            ) {
+                dao.markDeferredAccess(
+                    listOf(readyClosure.eventId),
+                    "إقفال محلي بانتظار تأكيد هوية الحساب السحابية"
+                )
+                continue
+            }
+
+            val closeUuid = payloadObj.optString("close_uuid", "")
+                .ifBlank { payloadObj.optString("client_uuid", "") }
+                .trim()
+                .ifBlank { readyClosure.eventId }
+            val workerKey = payloadObj.optString("local_worker_key", readyClosure.localEntityKey)
+                .trim()
+                .ifBlank { "default" }
+            val periodStartMs = payloadObj.optLong("period_start_ms", 0L)
+            val periodEndMs = payloadObj.optLong("period_end_ms", 0L)
+            val openingBalance = payloadObj.optDouble("opening_balance", 0.0)
+            val closingBalance = if (payloadObj.has("closing_balance") && !payloadObj.isNull("closing_balance")) {
+                payloadObj.optDouble("closing_balance", 0.0)
+            } else {
+                payloadObj.optDouble("net_balance_carried_forward", 0.0)
+            }
+            val currency = payloadObj.optString("currency", "")
+            val workMode = payloadObj.optString("work_mode", "MONTHLY").ifBlank { "MONTHLY" }
+            val snapshotJson = payloadObj.optJSONObject("snapshot") ?: JSONObject()
+                .put("earned_total", payloadObj.optDouble("earned_total", 0.0))
+                .put("spending_total", payloadObj.optDouble("spending_total", 0.0))
+                .put("draw_total", payloadObj.optDouble("draw_total", 0.0))
+                .put("deposit_total", payloadObj.optDouble("deposit_total", 0.0))
+                .put("absence_deduction_total", payloadObj.optDouble("absence_deduction_total", 0.0))
+                .put("settlement_tx_uuid", closeUuid)
+                .put("note", payloadObj.optString("note", ""))
+                .put("closed_by_user_id", closedByScope)
+                .put("closed_at_ms", payloadObj.optLong("closed_at_ms", wallClockProvider()))
+
+            dao.markInFlight(listOf(readyClosure.eventId))
+            when (
+                val closeRes = transport.closeWorkerPeriod(
+                    context = context,
+                    session = session,
+                    localUserId = account.localUserId,
+                    deviceId = meta.deviceId,
+                    localWorkerKey = workerKey,
+                    closeUuid = closeUuid,
+                    periodStartMs = periodStartMs,
+                    periodEndMs = periodEndMs,
+                    openingBalance = openingBalance,
+                    closingBalance = closingBalance,
+                    currency = currency,
+                    workMode = workMode,
+                    snapshotJson = snapshotJson
+                )
+            ) {
+                is TransportCallResult.Success -> {
+                    val now = wallClockProvider()
+                    val canonicalCloseUuid = closeRes.data.closeUuid.trim().ifBlank { closeUuid }
+                    dao.markSynced(listOf(readyClosure.eventId), now)
+                    markLocalClosureAndSettlementSynced(context, workerKey, closeUuid, canonicalCloseUuid)
+                    totalSynced += 1
+                    continue
                 }
                 is TransportCallResult.HttpError -> {
-                    val backoffMs = 30_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
-                    val detailed = friendlySyncError("إرسال دفعة المزامنة", batchRes.code, batchRes.message)
-                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, detailed)
-                    return@withLock SyncRunResult.RetryLater(
-                        AppErrorFormatter.withCode(
-                            detailed,
-                            AppErrorFormatter.httpCode("SYNC-BATCH", batchRes.code, batchRes.message),
-                            replaceExisting = true
-                        )
+                    val backoffMs = 30_000L * (1 shl min(readyClosure.retryCount, 5))
+                    val detailed = friendlySyncError("إقفال الفترة المالية", closeRes.code, closeRes.message)
+                    dao.markFailedRetryable(listOf(readyClosure.eventId), wallClockProvider() + backoffMs, detailed)
+                    lastClosureError = AppErrorFormatter.withCode(
+                        detailed,
+                        AppErrorFormatter.httpCode("SYNC-CLOSE", closeRes.code, closeRes.message),
+                        replaceExisting = true
                     )
+                    continue
                 }
                 is TransportCallResult.NetworkError -> {
-                    val backoffMs = 20_000L * (1 shl min(batch.maxOf { it.retryCount }, 5))
-                    dao.markFailedRetryable(batchIds, wallClockProvider() + backoffMs, batchRes.message)
+                    val backoffMs = 20_000L * (1 shl min(readyClosure.retryCount, 5))
+                    dao.markFailedRetryable(listOf(readyClosure.eventId), wallClockProvider() + backoffMs, closeRes.message)
                     return@withLock SyncRunResult.RetryLater(
                         AppErrorFormatter.withCode(
-                            batchRes.message,
-                            AppErrorFormatter.networkCode("SYNC-BATCH", batchRes.message)
+                            closeRes.message,
+                            AppErrorFormatter.networkCode("SYNC-CLOSE", closeRes.message)
                         )
                     )
                 }
@@ -675,6 +831,9 @@ object SyncManager {
                     )
                 }
             }
+        }
+        if (lastClosureError != null && totalSynced == 0) {
+            return@withLock SyncRunResult.RetryLater(lastClosureError)
         }
 
         if (account.isAuthenticatedUser && !session.isAnonymous) {
@@ -3597,22 +3756,38 @@ object SyncManager {
                         withSpending = t.optBoolean("with_spending", true),
                         lockedClosureUuid = lockedClosureUuid
                     )
-                    val natKey = com.example.backup.CompressedJsonBackupCodec.transactionNaturalKey(candidate)
+                    val matchedClosure = if (candidate.type == "SETTLEMENT") {
+                        localClosures.firstOrNull {
+                            it.isLocked && (it.clientUuid == cuuid || it.settlementTxUuid == cuuid)
+                        }
+                    } else null
+                    val effectiveCandidate = if (matchedClosure != null && candidate.lockedClosureUuid.isNullOrBlank()) {
+                        candidate.copy(lockedClosureUuid = matchedClosure.clientUuid)
+                    } else {
+                        candidate
+                    }
+                    val natKey = com.example.backup.CompressedJsonBackupCodec.transactionNaturalKey(effectiveCandidate)
                     val existing = byUuid[cuuid] ?: byNatural[natKey]
                     val existingIsLocked = existing != null && (
                         !existing.lockedClosureUuid.isNullOrBlank() ||
-                            (latestLockedCutoffMs != null && existing.timestamp <= latestLockedCutoffMs)
+                            (latestLockedCutoffMs != null && existing.timestamp <= latestLockedCutoffMs) ||
+                            (existing.type == "SETTLEMENT" && localClosures.any {
+                                it.isLocked && (
+                                    it.clientUuid == existing.clientUuid ||
+                                        it.settlementTxUuid == existing.clientUuid ||
+                                        existing.timestamp <= it.periodEndMs
+                                    )
+                            })
                         )
-                    val incomingUnlockedInsideClosedPeriod = existing == null &&
-                        latestLockedCutoffMs != null &&
-                        txTime <= latestLockedCutoffMs &&
-                        lockedClosureUuid.isNullOrBlank()
-                    if (existingIsLocked || incomingUnlockedInsideClosedPeriod) {
+                    // NOTE: Live Supabase `worker_transactions` has no `locked_closure_uuid` column.
+                    // Never drop missing historical rows (`existing == null`) inside closed periods during recovery;
+                    // only protect EXISTING locked rows from reverse mutation/deletion.
+                    if (existingIsLocked) {
                         if (existing != null && !existing.isDeleted) txCount++
                         return@forEach
                     }
                     if (existing == null || serverUpdatedMs > existing.updatedAt || (serverUpdatedMs == existing.updatedAt && existing.syncState != "PENDING")) {
-                        val toSave = candidate.copy(
+                        val toSave = effectiveCandidate.copy(
                             id = existing?.id ?: 0,
                             voiceNotePath = existing?.voiceNotePath,
                             clientUuid = existing?.clientUuid ?: cuuid
@@ -4262,6 +4437,14 @@ object SyncManager {
             DeviceIdentityProvider.persistLocalUserId(context, updated.localUserId)
         }
 
+        if (isCloudIdentityConfirmedForClosures(updated)) {
+            try {
+                promoteGuestClosuresAfterCloudLink(context, updated)
+            } catch (e: Exception) {
+                Log.w(TAG, "promoteGuestClosuresAfterCloudLink failed: ${e.message}")
+            }
+        }
+
         if (server.canWrite) {
             dao.requeueDeferredAccessItems()
         }
@@ -4584,8 +4767,199 @@ object SyncManager {
         enqueue(context, "SPENDING_HISTORY", user, operation, spendingHistoryPayload(user, value, isDeleted = operation == "DELETE"))
     }
 
-    suspend fun enqueueAccountClosure(context: Context, user: String?, closure: com.example.util.AccountClosure) {
-        enqueue(context, "ACCOUNT_CLOSURE", user, "UPSERT", closure.toSyncPayloadJson().toString())
+    fun isCloudIdentityConfirmedForClosures(account: LocalAccountEntity?): Boolean {
+        return account != null &&
+            account.isAuthenticatedUser &&
+            account.accountLinked &&
+            !account.supabaseUserId.isNullOrBlank() &&
+            SupabaseClient.isValidUuid(account.localUserId)
+    }
+
+    fun localGuestClosureScope(context: Context): String {
+        return "${AccountClosureGuard.LOCAL_GUEST_SCOPE_PREFIX}${DeviceIdentityProvider.getOrCreateDeviceId(context)}"
+    }
+
+    private fun workerBarrierKeyForItem(item: SyncQueueItemEntity): String? {
+        return when (item.entityType) {
+            "WORKER",
+            "TRANSACTION",
+            "SALARY_HISTORY",
+            "SPENDING_HISTORY",
+            "LEAVE",
+            "PIECE_TYPE",
+            "ACCOUNT_CLOSURE" -> {
+                val payloadKey = try {
+                    JSONObject(item.payloadJson).optString("local_worker_key", "").trim()
+                } catch (_: Exception) {
+                    ""
+                }
+                val raw = payloadKey.ifBlank { item.localEntityKey.trim() }
+                raw.lowercase().ifBlank { "default" }
+            }
+            else -> null
+        }
+    }
+
+    private suspend fun markLocalClosureAndSettlementSynced(
+        context: Context,
+        workerKey: String,
+        localCloseUuid: String,
+        canonicalCloseUuid: String
+    ) = withContext(Dispatchers.IO) {
+        try {
+            val workerDb = AppDatabase.getDatabaseForUser(context, workerKey.takeUnless { it == "default" })
+            val sqlDb = workerDb.openHelper.writableDatabase
+            workerDb.runInTransaction {
+                if (canonicalCloseUuid != localCloseUuid) {
+                    sqlDb.execSQL(
+                        "UPDATE account_closures SET clientUuid = ?, settlementTxUuid = ?, syncState = 'SYNCED' WHERE clientUuid = ?",
+                        arrayOf(canonicalCloseUuid, canonicalCloseUuid, localCloseUuid)
+                    )
+                    sqlDb.execSQL(
+                        "UPDATE transactions SET clientUuid = ?, lockedClosureUuid = ?, syncState = 'SYNCED' WHERE clientUuid = ? OR lockedClosureUuid = ?",
+                        arrayOf(canonicalCloseUuid, canonicalCloseUuid, localCloseUuid, localCloseUuid)
+                    )
+                } else {
+                    sqlDb.execSQL(
+                        "UPDATE account_closures SET syncState = 'SYNCED' WHERE clientUuid = ?",
+                        arrayOf(canonicalCloseUuid)
+                    )
+                    sqlDb.execSQL(
+                        "UPDATE transactions SET syncState = 'SYNCED', lockedClosureUuid = ? WHERE clientUuid = ? AND type = 'SETTLEMENT'",
+                        arrayOf(canonicalCloseUuid, canonicalCloseUuid)
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "markLocalClosureAndSettlementSynced failed for $workerKey: ${e.message}")
+        }
+    }
+
+    /**
+     * Promotes strictly local guest period closures (never sent to Supabase yet) once the account
+     * is authenticated, linked, and has a server-confirmed `localUserId`.
+     * Atomically re-keys `account_closures` and its matching `SETTLEMENT` row inside a Room transaction
+     * without changing Room schemas.
+     */
+    suspend fun promoteGuestClosuresAfterCloudLink(context: Context, account: LocalAccountEntity): Int = withContext(Dispatchers.IO) {
+        if (!isCloudIdentityConfirmedForClosures(account)) return@withContext 0
+        val prefs = context.applicationContext.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val candidateKeys = LinkedHashSet<String>().apply {
+            add("default")
+            prefs.getStringSet("registered_users", emptySet()).orEmpty().forEach { k ->
+                val clean = k.trim()
+                if (clean.isNotBlank()) add(clean)
+            }
+        }
+        val syncDao = db(context).syncDao()
+        var promotedCount = 0
+        for (rawKey in candidateKeys) {
+            val workerArg = rawKey.takeUnless { it == "default" }
+            val dbName = AppDatabase.getDatabaseNameForUser(workerArg)
+            if (!context.getDatabasePath(dbName).exists()) continue
+            val workerDb = AppDatabase.getDatabaseForUser(context, workerArg)
+            val closures = workerDb.accountClosureDao().getAllClosuresDirect()
+                .filter {
+                    it.syncState == AccountClosureGuard.SYNC_STATE_LOCAL_ONLY ||
+                        AccountClosureGuard.isLocalOnlyScope(it.closedByUserId)
+                }
+                .sortedBy { it.periodEndMs }
+            if (closures.isEmpty()) continue
+            val settingsNow = workerDb.salaryDao().getSalarySettingsDirect()
+            val currency = settingsNow?.currency.orEmpty()
+            val workMode = settingsNow?.workMode.orEmpty().ifBlank { "MONTHLY" }
+            val allQueueItems = syncDao.getAllQueueItemsDirect()
+            val existingQueueEventIds = allQueueItems.map { it.eventId }.toSet()
+            val existingQueueTxClientUuids = allQueueItems
+                .filter { it.entityType == "TRANSACTION" }
+                .mapNotNull { item ->
+                    try {
+                        JSONObject(item.payloadJson).optString("client_uuid", "").takeIf { it.isNotBlank() }
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                .toSet()
+
+            for (entity in closures) {
+                val oldUuid = entity.clientUuid
+                val normKey = entity.workerKey.trim().ifBlank { rawKey }
+                val newCloseUuid = AccountClosureGuard.deterministicClosureUuid(
+                    accountScope = account.localUserId,
+                    workerKey = normKey,
+                    periodStartMs = entity.periodStartMs,
+                    periodEndMs = entity.periodEndMs
+                )
+                if (newCloseUuid in existingQueueEventIds || oldUuid in existingQueueEventIds) {
+                    continue
+                }
+                val oldSettlementUuid = entity.settlementTxUuid.ifBlank { oldUuid }
+                val txListBefore = workerDb.transactionDao().getAllTransactionsDirect()
+                val openingTx = txListBefore.firstOrNull {
+                    !it.isDeleted && it.type == "OPENING_BALANCE" && it.timestamp <= entity.periodEndMs
+                }
+                val openingBalanceValue = openingTx?.amount ?: 0.0
+
+                val sqlDb = workerDb.openHelper.writableDatabase
+                workerDb.runInTransaction {
+                    sqlDb.execSQL(
+                        "UPDATE account_closures SET clientUuid = ?, settlementTxUuid = ?, closedByUserId = ?, syncState = 'PENDING' WHERE clientUuid = ?",
+                        arrayOf(newCloseUuid, newCloseUuid, account.localUserId, oldUuid)
+                    )
+                    sqlDb.execSQL(
+                        "UPDATE transactions SET clientUuid = ?, lockedClosureUuid = ?, syncState = 'SYNCED' WHERE clientUuid = ? OR clientUuid = ? OR lockedClosureUuid = ?",
+                        arrayOf(newCloseUuid, newCloseUuid, oldUuid, oldSettlementUuid, oldUuid)
+                    )
+                }
+
+                // Ensure pre-closure OPENING_BALANCE is enqueued BEFORE the promoted closure barrier
+                if (openingTx != null &&
+                    openingTx.clientUuid !in existingQueueEventIds &&
+                    openingTx.clientUuid !in existingQueueTxClientUuids
+                ) {
+                    enqueueTransaction(context, workerArg, openingTx, "UPSERT", countUsage = false)
+                }
+                val promoted = AccountClosure.fromEntity(entity).copy(
+                    clientUuid = newCloseUuid,
+                    workerKey = normKey,
+                    settlementTxUuid = newCloseUuid,
+                    closedByUserId = account.localUserId,
+                    syncState = "PENDING",
+                    openingBalance = openingBalanceValue,
+                    currency = currency,
+                    workMode = workMode
+                )
+                enqueueAccountClosure(context, workerArg, promoted, isLocalOnly = false)
+                promotedCount++
+            }
+        }
+        promotedCount
+    }
+
+    suspend fun enqueueAccountClosure(
+        context: Context,
+        user: String?,
+        closure: AccountClosure,
+        isLocalOnly: Boolean = false
+    ) {
+        if (isLocalOnly || AccountClosureGuard.isLocalOnlyScope(closure.closedByUserId)) {
+            // Strictly local-only for unlinked guests; promoted once cloud identity is confirmed.
+            return
+        }
+        val dao = db(context).syncDao()
+        val key = user?.trim().orEmpty().ifBlank { closure.workerKey.trim().ifBlank { "default" } }
+        val payload = closure.copy(workerKey = key, settlementTxUuid = closure.clientUuid)
+            .toCloseRpcPayloadJson()
+            .toString()
+        enqueueInternal(
+            dao = dao,
+            entityType = "ACCOUNT_CLOSURE",
+            operation = "UPSERT",
+            localKey = key,
+            payload = payload,
+            eventId = closure.clientUuid
+        )
+        SyncScheduler.scheduleOneTimeSync(context)
     }
 
     suspend fun enqueueCurrency(context: Context, user: String?, value: CurrencyItem, operation: String = "UPSERT") {
@@ -4964,7 +5338,6 @@ object SyncManager {
             .put("piece_quantity", t.pieceQuantity)
             .put("piece_unit_price", t.pieceUnitPrice)
             .put("with_spending", t.withSpending)
-            .put("locked_closure_uuid", t.lockedClosureUuid ?: JSONObject.NULL)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()

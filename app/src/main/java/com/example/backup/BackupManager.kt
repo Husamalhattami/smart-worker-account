@@ -556,7 +556,15 @@ object BackupManager {
                 ownerEmail = finalOwnerEmail,
                 usedEmployeeNumbers = com.example.util.EmployeeRegistryManager.readUsedNumbers(prefs).sorted(),
                 nextEmployeeNumber = com.example.util.EmployeeRegistryManager.getNextCounterValue(prefs),
-                companySettingsJson = com.example.util.CompanySettingsStore.load(prefs).toJson().toString()
+                companySettingsJson = com.example.util.CompanySettingsStore.load(prefs).toJson().toString(),
+                individualWorkSchedulesJson = com.example.util.LocalWorkScheduleStore.exportJsonString(
+                    prefs,
+                    com.example.util.WorkScheduleScope.INDIVIDUAL
+                ).takeIf { it.isNotBlank() },
+                enterpriseWorkSchedulesJson = com.example.util.LocalWorkScheduleStore.exportJsonString(
+                    prefs,
+                    com.example.util.WorkScheduleScope.ENTERPRISE
+                ).takeIf { it.isNotBlank() }
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->
@@ -1918,11 +1926,23 @@ object BackupManager {
                             payload.companySettingsJson?.takeIf { it.isNotBlank() }?.let { raw ->
                                 try {
                                     val restoredCompany = com.example.util.CompanySettings.fromJson(org.json.JSONObject(raw))
-                                    if (restoredCompany.companyName.isNotBlank() || restoredCompany.phone.isNotBlank() || restoredCompany.address.isNotBlank()) {
+                                    val hasCompanyFields = restoredCompany.companyName.isNotBlank() ||
+                                        restoredCompany.phone.isNotBlank() ||
+                                        restoredCompany.address.isNotBlank() ||
+                                        restoredCompany.email.isNotBlank() ||
+                                        restoredCompany.notes.isNotBlank() ||
+                                        restoredCompany.workSchedules.isNotEmpty()
+                                    if (hasCompanyFields) {
                                         com.example.util.CompanySettingsStore.save(prefs, restoredCompany)
                                     }
                                 } catch (_: Exception) {}
                             }
+                            com.example.util.LocalWorkScheduleStore.restoreFromBackup(
+                                prefs = prefs,
+                                individualJson = payload.individualWorkSchedulesJson,
+                                enterpriseJson = payload.enterpriseWorkSchedulesJson,
+                                legacyCompanySettingsJson = payload.companySettingsJson
+                            )
 
                             Log.d(
                                 TAG_BACKUP_RESTORE,

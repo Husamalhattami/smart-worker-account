@@ -185,6 +185,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val accountClosuresState by viewModel.accountClosuresState.collectAsStateWithLifecycle()
     val localAccountState by viewModel.localAccountState.collectAsStateWithLifecycle()
     val companySettingsState by viewModel.companySettings.collectAsStateWithLifecycle()
+    val individualWorkSchedulesState by viewModel.individualWorkSchedules.collectAsStateWithLifecycle()
+    val enterpriseWorkSchedulesState by viewModel.enterpriseWorkSchedules.collectAsStateWithLifecycle()
     val guestTrialState by viewModel.guestTrialState.collectAsStateWithLifecycle()
     val trialPolicyState by viewModel.trialPolicy.collectAsStateWithLifecycle()
     val employeeNumbersState by viewModel.employeeNumbers.collectAsStateWithLifecycle()
@@ -192,6 +194,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         if (it.isAuthenticatedUser) it.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
         else guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
     } ?: guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+    val activeWeeklySchedules = if (isEnterpriseMode) enterpriseWorkSchedulesState else individualWorkSchedulesState
     val effectiveMaxWorkers = viewModel.effectiveMaxAllowedWorkers()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncingNow by viewModel.isSyncingNow.collectAsStateWithLifecycle()
@@ -1153,7 +1156,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         val pdfCompanyContact = if (isEnterpriseMode) {
             listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ")
         } else ""
-        val pdfWeeklySchedules = if (isEnterpriseMode) viewModel.currentWorkSchedules() else emptyList()
+        val pdfWeeklySchedules = activeWeeklySchedules
         PdfOptionsDialog(
             settings = settingsState ?: SalarySettings(),
             onDismiss = { showPdfOptionsDialog = false },
@@ -1226,7 +1229,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
                     companyContact = if (isEnterpriseMode) listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ") else "",
-                    weeklySchedules = if (isEnterpriseMode) viewModel.currentWorkSchedules() else emptyList(),
+                    weeklySchedules = activeWeeklySchedules,
                     onSuccess = { AdMobManager.showInterstitialAd(activity) }
                 )
             }
@@ -1236,7 +1239,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- PHASE 5: COMPANY SETTINGS DIALOG (Separate from Employee Settings) ---
     if (showCompanySettingsDialog) {
         CompanySettingsDialog(
-            currentSettings = companySettingsState,
+            currentSettings = companySettingsState.withWorkSchedules(enterpriseWorkSchedulesState),
             onDismiss = { showCompanySettingsDialog = false },
             onSave = { updatedCompany ->
                 viewModel.saveCompanySettings(updatedCompany)
@@ -1953,6 +1956,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         SettingsDialog(
             currentSettings = settingsState ?: SalarySettings(),
             currentAppSecurity = appSecurityState,
+            showIndividualWorkSchedules = !isEnterpriseMode,
+            individualWorkSchedules = individualWorkSchedulesState,
+            onSaveIndividualWorkSchedules = { updated ->
+                viewModel.saveWorkSchedules(com.example.util.WorkScheduleScope.INDIVIDUAL, updated)
+            },
             onDismiss = { showSettingsDialog = false },
             onSave = { voiceEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, securityEnabled, securityPin, biometricEnabled, themeMode, appLanguage ->
                 AdMobManager.showInterstitial(activity) {
@@ -1979,6 +1987,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             settings = settingsState ?: SalarySettings(),
             pieceTypes = pieceTypesState,
             spendingHistories = spendingHistoriesState,
+            weeklySchedules = activeWeeklySchedules,
             initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
             onSave = { type, amount, note, timestamp, withSpending ->
@@ -3514,6 +3523,7 @@ fun AddTransactionDialog(
     settings: SalarySettings,
     pieceTypes: List<PieceType> = emptyList(),
     spendingHistories: List<SpendingHistory> = emptyList(),
+    weeklySchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
     initialType: String? = null,
     onDismiss: () -> Unit,
     onSave: (type: String, amount: Double, note: String, timestamp: Long, withSpending: Boolean) -> Unit,
@@ -4089,6 +4099,54 @@ fun AddTransactionDialog(
                         }
                     }
 
+                    val absDayRes = remember(transactionDate, weeklySchedules) {
+                        com.example.util.WorkScheduleResolver.resolveForDay(transactionDate, weeklySchedules)
+                    }
+                    val absDayName = remember(transactionDate) {
+                        com.example.util.WorkScheduleResolver.dayLabelAr(
+                            com.example.util.WorkScheduleResolver.dayOfWeekForMs(transactionDate)
+                        )
+                    }
+                    if (absDayRes.isHoliday) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmberOrange.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "🏖️ يوم $absDayName عطلة أسبوعية — لا يُحسب غياباً ولا تُخصم بسببه مستحقات.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmberOrange,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (absDayRes is com.example.util.DayScheduleResolution.UnscheduledDay) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmberOrange.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.40f)),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ يوم $absDayName غير محدد في جدول الدوام — لن يُخصم غياب تلقائياً. يمكنك ضبط ساعاته من إعدادات الدوام.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AmberOrange,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (absDayRes.effectiveHours > 0.0) {
+                        val hLabel = if (absDayRes.effectiveHours % 1.0 == 0.0) "${absDayRes.effectiveHours.toInt()}" else "${absDayRes.effectiveHours}"
+                        Text(
+                            text = "🕒 ساعات دوام يوم $absDayName: $hLabel ساعة",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+
                     if (!absenceIsFullDay) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -4117,10 +4175,11 @@ fun AddTransactionDialog(
                             )
                         )
                         if (absenceHoursInput.isNotBlank()) {
-                            val calcHrs = AbsenceUtils.parseAbsenceHours(absenceHoursInput)
+                            val dayCap = if (absDayRes.effectiveHours > 0.0) absDayRes.effectiveHours else 12.0
+                            val calcHrs = AbsenceUtils.parseAbsenceHours(absenceHoursInput, maxHours = dayCap)
                             if (calcHrs > 0) {
                                 Text(
-                                    text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs)}",
+                                    text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs, dayCap)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EmeraldGreen,
                                     fontWeight = FontWeight.Bold,
@@ -4298,8 +4357,26 @@ fun AddTransactionDialog(
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
                             } else if (selectedType == "ABSENCE") {
-                                val hrs = if (absenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(absenceHoursInput)
-                                val descText = AbsenceUtils.formatAbsenceHoursDescription(hrs)
+                                val dayRes = com.example.util.WorkScheduleResolver.resolveForDay(transactionDate, weeklySchedules)
+                                if (dayRes.isHoliday && absenceWithSpending) {
+                                    Toast.makeText(
+                                        context,
+                                        "هذا اليوم عطلة أسبوعية — لا يُحسب غياباً ولا تُخصم مستحقات.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@Button
+                                }
+                                if (dayRes is com.example.util.DayScheduleResolution.UnscheduledDay && absenceWithSpending) {
+                                    Toast.makeText(
+                                        context,
+                                        "هذا اليوم غير محدد في جدول الدوام — حدد ساعاته أولاً من إعدادات الدوام.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@Button
+                                }
+                                val dayCap = if (dayRes.effectiveHours > 0.0) dayRes.effectiveHours else 12.0
+                                val hrs = if (absenceIsFullDay) dayCap else AbsenceUtils.parseAbsenceHours(absenceHoursInput, maxHours = dayCap)
+                                val descText = AbsenceUtils.formatAbsenceHoursDescription(hrs, dayCap)
                                 val note = if (noteInput.isBlank()) {
                                     if (absenceIsFullDay) "غياب يوم كامل" else "غياب جزئي ($descText)"
                                 } else noteInput
@@ -4347,6 +4424,9 @@ fun AddTransactionDialog(
 fun SettingsDialog(
     currentSettings: SalarySettings,
     currentAppSecurity: AppSecurityState,
+    showIndividualWorkSchedules: Boolean = false,
+    individualWorkSchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
+    onSaveIndividualWorkSchedules: (List<com.example.util.WeeklyWorkSchedule>) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         voiceEnabled: Boolean,
@@ -4361,6 +4441,7 @@ fun SettingsDialog(
     ) -> Unit
 ) {
     val context = LocalContext.current
+    var showIndividualScheduleEditor by remember { mutableStateOf(false) }
 
     // Voice State
     var voiceEnabled by remember(currentSettings) { mutableStateOf(currentSettings.voiceEnabled) }
@@ -4687,6 +4768,16 @@ fun SettingsDialog(
                     }
                 }
 
+                if (showIndividualWorkSchedules) {
+                    HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+                    WeeklyWorkSchedulesEntryCard(
+                        title = "ساعات العمل وأيام الأسبوع",
+                        schedules = individualWorkSchedules,
+                        onEditClick = { showIndividualScheduleEditor = true },
+                        testTag = "open_individual_work_schedules_button"
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(
@@ -4729,6 +4820,19 @@ fun SettingsDialog(
                 }
             }
         }
+    }
+
+    if (showIndividualScheduleEditor) {
+        WeeklyWorkScheduleEditorDialog(
+            title = "ساعات الدوام الأسبوعية",
+            subtitle = "إعداد خاص بحسابك الفردي: حدّد ساعات كل يوم أو عطّله كعطلة أسبوعية (حفظ محلي بالكامل).",
+            initialSchedules = individualWorkSchedules,
+            onDismiss = { showIndividualScheduleEditor = false },
+            onSave = { updated ->
+                onSaveIndividualWorkSchedules(updated)
+                showIndividualScheduleEditor = false
+            }
+        )
     }
 }
 

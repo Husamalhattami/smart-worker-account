@@ -55,19 +55,22 @@ class TrialReadOnlyAndSecurityTest {
     }
 
     @Test
-    fun freshInstallDefaultsToSystemAutoThemeAndFifteenDayTrial() = runTest {
+    fun freshInstallDefaultsToSystemAutoThemeAndFiveDayTrial() = runTest {
         val defaultSettings = SalarySettings()
         assertEquals("SYSTEM", defaultSettings.themeMode)
-        assertEquals(15L, SyncManager.DEFAULT_TRIAL_DAYS)
-        assertEquals(15, AdminTrialConfigDto().defaultTrialDays)
+        assertEquals(5L, SyncManager.DEFAULT_TRIAL_DAYS)
+        assertEquals(20, SyncManager.DEFAULT_TRIAL_OPS_LIMIT)
+        assertEquals(5, AdminTrialConfigDto().defaultTrialDays)
+        assertEquals(20, AdminTrialConfigDto().defaultOperationsLimit)
 
         val fakeNow = 1_760_000_000_000L
         SyncManager.setTestHooks(wallClock = { fakeNow }, elapsedClock = { 10_000L })
         val account = SyncManager.ensureInitializedOffline(context)
 
         assertEquals(AccountStatus.TRIAL, account.accountStatus)
-        assertEquals(15L * oneDayMs, account.trialEndsAt - account.trialStartedAt)
-        assertEquals(15L, SyncManager.remainingTrialOrAccessDays(context, account))
+        assertEquals(5L * oneDayMs, account.trialEndsAt - account.trialStartedAt)
+        assertEquals(5L, SyncManager.remainingTrialOrAccessDays(context, account))
+        assertEquals(20, account.trialOperationsLimit)
         assertTrue(SyncManager.canPerformWriteOperation(context, account))
     }
 

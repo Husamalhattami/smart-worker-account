@@ -60,7 +60,9 @@ data class GzipJsonBackupPayload(
     val ownerEmail: String? = null,
     val usedEmployeeNumbers: List<Int> = emptyList(),
     val nextEmployeeNumber: Int = 101,
-    val companySettingsJson: String? = null
+    val companySettingsJson: String? = null,
+    val individualWorkSchedulesJson: String? = null,
+    val enterpriseWorkSchedulesJson: String? = null
 )
 
 object CompressedJsonBackupCodec {
@@ -116,6 +118,8 @@ object CompressedJsonBackupCodec {
             }
             put("nextEmployeeNumber", payload.nextEmployeeNumber.coerceAtLeast(101))
             payload.companySettingsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("companySettingsJson", it) }
+            payload.individualWorkSchedulesJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("individualWorkSchedulesJson", it) }
+            payload.enterpriseWorkSchedulesJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseWorkSchedulesJson", it) }
 
             val workersArr = JSONArray()
             payload.workers.forEach { w ->
@@ -526,7 +530,9 @@ object CompressedJsonBackupCodec {
             ownerEmail = root.optString("ownerEmail", "").trim().takeIf { it.isNotBlank() },
             usedEmployeeNumbers = usedNumbers.distinct().sorted(),
             nextEmployeeNumber = root.optInt("nextEmployeeNumber", 101).coerceAtLeast(101),
-            companySettingsJson = root.optString("companySettingsJson", "").trim().takeIf { it.isNotBlank() }
+            companySettingsJson = root.optString("companySettingsJson", "").trim().takeIf { it.isNotBlank() },
+            individualWorkSchedulesJson = root.optString("individualWorkSchedulesJson", "").trim().takeIf { it.isNotBlank() },
+            enterpriseWorkSchedulesJson = root.optString("enterpriseWorkSchedulesJson", "").trim().takeIf { it.isNotBlank() }
         )
     }
 

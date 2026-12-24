@@ -215,8 +215,69 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _guestTrialState = MutableStateFlow(com.example.util.GuestTrialManager.loadState(sharedPrefs))
     val guestTrialState: StateFlow<com.example.util.GuestTrialState> = _guestTrialState.asStateFlow()
 
-    fun currentWorkSchedules(): List<com.example.util.WeeklyWorkSchedule> {
-        return _companySettings.value.workSchedules.filter { !it.isDeleted }
+    private val _individualWorkSchedules = MutableStateFlow(
+        com.example.util.LocalWorkScheduleStore.load(sharedPrefs, com.example.util.WorkScheduleScope.INDIVIDUAL)
+    )
+    val individualWorkSchedules: StateFlow<List<com.example.util.WeeklyWorkSchedule>> = _individualWorkSchedules.asStateFlow()
+
+    private val _enterpriseWorkSchedules = MutableStateFlow(
+        com.example.util.LocalWorkScheduleStore.load(sharedPrefs, com.example.util.WorkScheduleScope.ENTERPRISE)
+    )
+    val enterpriseWorkSchedules: StateFlow<List<com.example.util.WeeklyWorkSchedule>> = _enterpriseWorkSchedules.asStateFlow()
+
+    fun isEnterpriseAccountActive(): Boolean {
+        val acc = localAccountState.value
+        val guestTier = _guestTrialState.value.selectedAccountTier
+        return if (acc != null && acc.isAuthenticatedUser) {
+            acc.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        } else {
+            guestTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        }
+    }
+
+    fun currentWorkSchedules(isEnterprise: Boolean = isEnterpriseAccountActive()): List<com.example.util.WeeklyWorkSchedule> {
+        return if (isEnterprise) {
+            _enterpriseWorkSchedules.value.filter { !it.isDeleted }
+        } else {
+            _individualWorkSchedules.value.filter { !it.isDeleted }
+        }
+    }
+
+    fun reloadLocalWorkSchedules() {
+        _companySettings.value = com.example.util.CompanySettingsStore.load(sharedPrefs)
+        _individualWorkSchedules.value = com.example.util.LocalWorkScheduleStore.load(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.INDIVIDUAL
+        )
+        _enterpriseWorkSchedules.value = com.example.util.LocalWorkScheduleStore.load(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.ENTERPRISE
+        )
+    }
+
+    fun saveWorkSchedules(
+        scope: com.example.util.WorkScheduleScope,
+        schedules: List<com.example.util.WeeklyWorkSchedule>
+    ): Boolean {
+        val check = com.example.util.WorkScheduleResolver.validateScheduleList(schedules)
+        return check.fold(
+            onSuccess = { valid ->
+                val saved = com.example.util.LocalWorkScheduleStore.save(sharedPrefs, scope, valid)
+                when (scope) {
+                    com.example.util.WorkScheduleScope.INDIVIDUAL -> _individualWorkSchedules.value = saved
+                    com.example.util.WorkScheduleScope.ENTERPRISE -> {
+                        _enterpriseWorkSchedules.value = saved
+                        _companySettings.value = com.example.util.CompanySettingsStore.load(sharedPrefs)
+                    }
+                }
+                _userNotice.tryEmit("✅ تم حفظ ساعات وأيام الدوام محلياً")
+                true
+            },
+            onFailure = { err ->
+                _userNotice.tryEmit("⚠️ ${err.message ?: "تعذر حفظ جدول الدوام"}")
+                false
+            }
+        )
     }
 
     fun approveDailyReport(dayMs: Long = System.currentTimeMillis()): Boolean {
@@ -284,7 +345,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     weeklySchedules = schedules
                 )
                 val now = System.currentTimeMillis()
-                val closureUuid = com.example.util.AccountClosureGuard.deterministicClosureUuid(workerKey, plan.effectiveCutoffMs)
+                val isCloudBound = SyncManager.isCloudIdentityConfirmedForClosures(cloudAcc)
+                val closureScope = if (isCloudBound) {
+                    cloudAcc!!.localUserId.trim()
+                } else {
+                    SyncManager.localGuestClosureScope(getApplication())
+                }
+                val closureUuid = com.example.util.AccountClosureGuard.deterministicClosureUuid(
+                    accountScope = closureScope,
+                    workerKey = workerKey,
+                    periodStartMs = plan.priorStartMidnightMs,
+                    periodEndMs = plan.effectiveCutoffMs
+                )
                 val activePeriodTxs = txList.filter {
                     !it.isDeleted &&
                         it.timestamp >= plan.priorStartMidnightMs &&
@@ -298,15 +370,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val depositTotal = activePeriodTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
 
                 val trimmedNote = note.trim().ifBlank { "إقفال وتدوير حساب" }
-                val settlementTxUuid = java.util.UUID.nameUUIDFromBytes("settlement:$closureUuid".toByteArray(Charsets.UTF_8)).toString()
+                // Unified UUID: live close_worker_period sets SETTLEMENT.client_uuid = close_uuid
                 val settlementTx = Transaction(
                     type = "SETTLEMENT",
                     amount = plan.settlementAmount,
                     timestamp = plan.effectiveCutoffMs,
                     voiceText = "🔒 $trimmedNote (فترة مقفلة)",
-                    clientUuid = settlementTxUuid,
+                    clientUuid = closureUuid,
                     updatedAt = now,
-                    syncState = "PENDING",
+                    syncState = if (isCloudBound) "PENDING" else "SYNCED",
                     lockedClosureUuid = closureUuid
                 )
                 val closure = com.example.util.AccountClosure(
@@ -320,13 +392,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     drawTotal = drawTotal,
                     depositTotal = depositTotal,
                     absenceDeductionTotal = maxOf(0.0, breakdown.totalDeductions - spendingTotal - drawTotal),
-                    settlementTxUuid = settlementTx.clientUuid,
+                    settlementTxUuid = closureUuid,
                     note = trimmedNote,
-                    closedByUserId = cloudAcc?.supabaseUserId ?: "local-owner",
+                    closedByUserId = closureScope,
                     closedAtMs = now,
                     updatedAt = now,
-                    syncState = "PENDING",
-                    isLocked = true
+                    syncState = if (isCloudBound) "PENDING" else com.example.util.AccountClosureGuard.SYNC_STATE_LOCAL_ONLY,
+                    isLocked = true,
+                    openingBalance = settingsNow.openingBalance,
+                    currency = settingsNow.currency,
+                    workMode = settingsNow.workMode
                 )
 
                 val insertedRowId = db.accountClosureDao().insertIfAbsent(closure.toEntity())
@@ -337,14 +412,30 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     return@launch
                 }
 
+                // One-time pre-closure OPENING_BALANCE audit baseline (belongs to CLOSED period, never double-counted).
+                // Deterministic UUID prevents duplicates; enqueued BEFORE closure barrier (id < closure.id).
                 plan.openingBaselineTxToInsert?.let { baseline ->
-                    val baselineLocked = baseline.copy(lockedClosureUuid = closureUuid)
-                    repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
-                    SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineLocked)
+                    val baselineUuid = com.example.util.AccountClosureGuard.deterministicOpeningBaselineUuid(
+                        accountScope = closureScope,
+                        workerKey = workerKey,
+                        periodStartMidnightMs = plan.priorStartMidnightMs
+                    )
+                    if (txList.none { it.clientUuid == baselineUuid }) {
+                        val baselineLocked = baseline.copy(
+                            clientUuid = baselineUuid,
+                            lockedClosureUuid = closureUuid
+                        )
+                        repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
+                        if (isCloudBound) {
+                            SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineLocked, countUsage = false)
+                        }
+                    }
                 }
 
+                // Local optimistic SETTLEMENT uses the exact same UUID as close_uuid;
+                // Do NOT enqueue SETTLEMENT or rolled-over WORKER settings separately to process_sync_batch
+                // because live close_worker_period creates SETTLEMENT and rolls balance/start_work_date atomically.
                 repository.insertTransaction(settlementTx, allowInternalClosureSettlement = true)
-                SyncManager.enqueueTransaction(getApplication(), activeUser.value, settlementTx)
 
                 val rolledSettings = settingsNow.copy(
                     openingBalance = plan.settlementAmount,
@@ -355,11 +446,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     priorSpendingsAmount = 0.0,
                     priorDrawsAmount = 0.0,
                     updatedAt = now,
-                    syncState = "PENDING"
+                    syncState = if (isCloudBound) "SYNCED" else "LOCAL_ONLY"
                 )
                 repository.insertOrUpdateSalarySettings(rolledSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, rolledSettings)
-                SyncManager.enqueueAccountClosure(getApplication(), activeUser.value, closure)
+
+                if (isCloudBound) {
+                    SyncManager.enqueueAccountClosure(
+                        context = getApplication(),
+                        user = activeUser.value,
+                        closure = closure,
+                        isLocalOnly = false
+                    )
+                }
 
                 val currLabel = settingsNow.currency.ifBlank { "ريال يمني" }
                 val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
@@ -377,7 +475,24 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveCompanySettings(updated: com.example.util.CompanySettings) {
+        val incomingSchedules = updated.workSchedules.filter { !it.isDeleted }
+        val validatedSchedules = if (incomingSchedules.isNotEmpty()) {
+            com.example.util.WorkScheduleResolver.validateScheduleList(incomingSchedules).getOrElse { err ->
+                _userNotice.tryEmit("⚠️ ${err.message ?: "تعذر حفظ جدول الدوام"}")
+                return
+            }
+        } else {
+            emptyList()
+        }
+        val savedSchedules = com.example.util.LocalWorkScheduleStore.save(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.ENTERPRISE,
+            validatedSchedules
+        )
+        _enterpriseWorkSchedules.value = savedSchedules
+
         val pending = updated.copy(
+            workSchedulesJson = com.example.util.WorkScheduleResolver.toJsonArrayString(savedSchedules),
             updatedAt = System.currentTimeMillis(),
             syncState = "PENDING"
         )
@@ -386,35 +501,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _companySettings.value = saved
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Mirror into normalized Room weekly_work_schedules table for Phase 6 parity
-                val schedDao = AppDatabase.getDatabaseForUser(getApplication(), activeUser.value).weeklyWorkScheduleDao()
-                val incoming = saved.workSchedules
-                val incomingUuids = incoming.filter { !it.isDeleted }.map { it.clientUuid }.toSet()
-                schedDao.getAllSchedulesDirect().forEach { existing ->
-                    if (existing.clientUuid !in incomingUuids) {
-                        schedDao.softDeleteByClientUuid(existing.clientUuid, saved.updatedAt)
-                    }
-                }
-                incoming.forEach { ws ->
-                    schedDao.insertOrUpdate(
-                        com.example.data.WeeklyWorkScheduleEntity(
-                            name = ws.name,
-                            hoursPerDay = ws.hoursPerDay,
-                            daysOfWeekCsv = ws.daysOfWeek.sorted().joinToString(","),
-                            isActive = ws.isActive,
-                            clientUuid = ws.clientUuid,
-                            updatedAt = ws.updatedAt,
-                            syncState = "PENDING",
-                            isDeleted = ws.isDeleted
-                        )
-                    )
-                }
+                // Mirror into local Room table only — weekly schedules are NEVER sent to Supabase
                 SyncManager.enqueueCompanySettings(getApplication(), saved)
             } catch (e: Exception) {
                 Log.w("SalaryViewModel", "Failed to save/enqueue company settings sync: ${e.message}")
             }
         }
-        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة وجداول الدوام ومزامنتها")
+        _userNotice.tryEmit("✅ تم حفظ إعدادات الشركة وساعات الدوام")
     }
 
     fun updateConfigurableTrialPolicy(policy: com.example.util.ConfigurableTrialPolicy) {
@@ -2304,6 +2397,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         activeUser.value = target
         currentRepoFlow.value = getRepoForUser(target)
         _cloudLinkedWorkerName.value = SyncManager.getCloudLinkedWorkerKey(getApplication())
+        reloadLocalWorkSchedules()
     }
 
     private fun rebindOpenRepositoryPreservingUser(preferredActiveUser: String?) {
@@ -4197,6 +4291,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val lockCheck = com.example.util.AccountClosureGuard.canInsertTransactionAt(targetTs, type, closures)
             if (lockCheck is com.example.util.ClosureGuardResult.Blocked) {
                 _userNotice.tryEmit("🔒 ${lockCheck.messageAr}")
+                return@launch
+            }
+            val absDayRes = if (type == "ABSENCE") {
+                com.example.util.WorkScheduleResolver.resolveForDay(
+                    com.example.util.SalaryCalculationEngine.startOfDayMs(targetTs),
+                    currentWorkSchedules()
+                )
+            } else null
+            if (type == "ABSENCE" && absDayRes != null && absDayRes.isHoliday && withSpending) {
+                val dayName = com.example.util.WorkScheduleResolver.dayLabelAr(
+                    com.example.util.WorkScheduleResolver.dayOfWeekForMs(targetTs)
+                )
+                _userNotice.tryEmit("🏖️ يوم $dayName عطلة أسبوعية — لا يُحسب غياباً ولا تُخصم مستحقات.")
                 return@launch
             }
             val normalizedAmount = if (type == "ABSENCE") amount else MoneyUtils.roundMoney2(amount)

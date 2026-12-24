@@ -78,7 +78,7 @@ data class ServerAccountStatus(
     val accessUntil: Long = 0L,
     val graceDays: Int = 3,
     val graceUntil: Long? = null,
-    val trialOperationsLimit: Int = 150,
+    val trialOperationsLimit: Int = 20,
     val trialOperationsUsed: Int = 0,
     val adminNote: String = "",
     val supportContact: String = "",
@@ -102,8 +102,8 @@ data class ServerAccountStatus(
 
 data class AdminTrialConfigDto(
     val trialMode: String = "BOTH_FIRST_EXPIRES",
-    val defaultTrialDays: Int = 15,
-    val defaultOperationsLimit: Int = 150,
+    val defaultTrialDays: Int = 5,
+    val defaultOperationsLimit: Int = 20,
     val startTrigger: String = "REGISTRATION",
     val defaultGraceDays: Int = 3,
     val supportContact: String = "",
@@ -415,6 +415,12 @@ data class GuestTrialServerDecision(
     val reason: String = ""
 )
 
+data class CloseWorkerPeriodResult(
+    val closeUuid: String,
+    val alreadyClosed: Boolean = false,
+    val rawJson: String = "{}"
+)
+
 sealed class TransportCallResult<out T> {
     data class Success<T>(val data: T) : TransportCallResult<T>()
     data class HttpError(val code: Int, val message: String, val isRetryable: Boolean) : TransportCallResult<Nothing>()
@@ -587,6 +593,22 @@ interface SupabaseTransport {
         installIdHash: String,
         accountTier: String
     ): TransportCallResult<GuestTrialServerDecision> = TransportCallResult.NotConfigured
+
+    suspend fun closeWorkerPeriod(
+        context: Context,
+        session: SupabaseSession,
+        localUserId: String,
+        deviceId: String,
+        localWorkerKey: String,
+        closeUuid: String,
+        periodStartMs: Long,
+        periodEndMs: Long,
+        openingBalance: Double,
+        closingBalance: Double,
+        currency: String,
+        workMode: String,
+        snapshotJson: JSONObject
+    ): TransportCallResult<CloseWorkerPeriodResult> = TransportCallResult.NotConfigured
 
     suspend fun createCheckoutPayment(
         context: Context,
@@ -2064,7 +2086,7 @@ object SupabaseClient : SupabaseTransport {
             startedAtMs = startedMs,
             endsAtMs = endsMs,
             operationsUsed = obj.optInt("operations_used", 0).coerceAtLeast(0),
-            operationsLimit = obj.optInt("operations_limit", 150).coerceAtLeast(1),
+            operationsLimit = obj.optInt("operations_limit", 20).coerceAtLeast(1),
             maxWorkers = obj.optInt("max_workers", if (tier.equals(AccountTier.ENTERPRISE, ignoreCase = true)) 3 else 1).coerceAtLeast(1),
             reason = obj.optString("reason", "").trim()
         )
@@ -2222,7 +2244,7 @@ object SupabaseClient : SupabaseTransport {
             accessUntil = obj.optLong("access_until", 0L),
             graceDays = obj.optInt("grace_days", 3),
             graceUntil = if (obj.isNull("grace_until")) null else obj.optLong("grace_until"),
-            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 150),
+            trialOperationsLimit = if (obj.isNull("trial_operations_limit")) 0 else obj.optInt("trial_operations_limit", 20),
             trialOperationsUsed = obj.optInt("trial_operations_used", 0),
             adminNote = obj.optString("admin_note", ""),
             supportContact = obj.optString("support_contact", ""),
@@ -2575,7 +2597,11 @@ object SupabaseClient : SupabaseTransport {
                 val currencies = jsonList("currencies")
                 val companySettings = obj.optJSONObject("company_settings")
                 val employeeRegistry = obj.optJSONObject("employee_registry")
-                val accountClosures = jsonList("account_closures")
+                val accountClosures = if (obj.has("period_closures")) {
+                    jsonList("period_closures")
+                } else {
+                    jsonList("account_closures")
+                }
                 Log.d(
                     TAG_CLOUD_RECOVERY,
                     "pullUserCloudData parsed: found=$found, workers=${workers.size}, tx=${txs.size}, salaries=${salaries.size}, spendingHistories=${spendingHistories.size}, leaves=${leaves.size}, pieces=${pieces.size}, currencies=${currencies.size}, closures=${accountClosures.size}, hasCompany=${companySettings != null}, hasEmpReg=${employeeRegistry != null}, rpcErr=$rpcErr"
@@ -2688,6 +2714,64 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    override suspend fun closeWorkerPeriod(
+        context: Context,
+        session: SupabaseSession,
+        localUserId: String,
+        deviceId: String,
+        localWorkerKey: String,
+        closeUuid: String,
+        periodStartMs: Long,
+        periodEndMs: Long,
+        openingBalance: Double,
+        closingBalance: Double,
+        currency: String,
+        workMode: String,
+        snapshotJson: JSONObject
+    ): TransportCallResult<CloseWorkerPeriodResult> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanLocalUserId = localUserId.trim()
+        val cleanCloseUuid = closeUuid.trim()
+        if (!isValidUuid(cleanLocalUserId)) {
+            return TransportCallResult.HttpError(400, "Invalid p_local_user_id for close_worker_period", false)
+        }
+        if (!isValidUuid(cleanCloseUuid)) {
+            return TransportCallResult.HttpError(400, "Invalid p_close_uuid for close_worker_period", false)
+        }
+        val params = JSONObject()
+            .put("p_local_user_id", cleanLocalUserId)
+            .put("p_device_id", deviceId.trim())
+            .put("p_local_worker_key", localWorkerKey.trim().ifBlank { "default" })
+            .put("p_close_uuid", cleanCloseUuid)
+            .put("p_period_start_ms", periodStartMs)
+            .put("p_period_end_ms", periodEndMs)
+            .put("p_opening_balance", openingBalance)
+            .put("p_closing_balance", closingBalance)
+            .put("p_currency", currency.trim())
+            .put("p_work_mode", workMode.trim().ifBlank { "MONTHLY" })
+            .put("p_snapshot", snapshotJson)
+        return when (val res = callRpc(session, "close_worker_period", params)) {
+            is TransportCallResult.Success -> {
+                val data = res.data
+                val returnedUuid = data.optString("close_uuid", "")
+                    .ifBlank { data.optString("client_uuid", "") }
+                    .trim()
+                    .ifBlank { cleanCloseUuid }
+                val alreadyClosed = data.optBoolean("already_closed", false)
+                TransportCallResult.Success(
+                    CloseWorkerPeriodResult(
+                        closeUuid = returnedUuid,
+                        alreadyClosed = alreadyClosed,
+                        rawJson = data.toString()
+                    )
+                )
+            }
+            is TransportCallResult.HttpError -> res
+            is TransportCallResult.NetworkError -> res
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
     override suspend fun createCheckoutPayment(
         context: Context,
         session: SupabaseSession,
@@ -2780,7 +2864,7 @@ object SupabaseClient : SupabaseTransport {
         val trialEnds = parseIsoOrEpochMs(row.opt("trial_ends_at")) ?: accessUntil
         val graceUntil = parseIsoOrEpochMs(row.opt("grace_until"))
         val graceDays = row.optInt("grace_days", 3)
-        val opsLimit = if (row.isNull("trial_operations_limit")) 150 else row.optInt("trial_operations_limit", 150)
+        val opsLimit = if (row.isNull("trial_operations_limit")) 20 else row.optInt("trial_operations_limit", 20)
         val opsUsed = row.optInt("trial_operations_used", 0)
         val now = System.currentTimeMillis()
         val canWrite = when (rawStatus) {
@@ -3047,8 +3131,8 @@ object SupabaseClient : SupabaseTransport {
         val tcObj = obj.optJSONObject("trial_config") ?: JSONObject()
         val trialCfg = AdminTrialConfigDto(
             trialMode = tcObj.optString("trial_mode", "BOTH_FIRST_EXPIRES"),
-            defaultTrialDays = tcObj.optInt("default_trial_days", 15),
-            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 150),
+            defaultTrialDays = tcObj.optInt("default_trial_days", 5),
+            defaultOperationsLimit = tcObj.optInt("default_operations_limit", 20),
             startTrigger = tcObj.optString("start_trigger", "REGISTRATION"),
             defaultGraceDays = tcObj.optInt("default_grace_days", 3),
             supportContact = tcObj.optString("support_contact", ""),
