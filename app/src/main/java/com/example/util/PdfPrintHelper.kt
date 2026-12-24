@@ -70,7 +70,7 @@ object PdfPrintHelper {
         return if (kotlin.math.abs(rounded - nearestWhole) < 0.005) {
             nearestWhole.toLong().toString()
         } else {
-            String.format(Locale.US, "%.1f", rounded)
+            String.format(Locale.US, "%,.2f", rounded).trimEnd('0').trimEnd('.')
         }
     }
 
