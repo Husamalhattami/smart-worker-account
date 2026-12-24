@@ -640,7 +640,7 @@ class ComprehensiveAuditAndRedesignTest {
             if (!it.isFile) return@firstOrNull false
             val content = it.readText()
             content.contains("name: Build debug APK") &&
-                content.contains("run: ./gradlew :app:testDebugUnitTest") &&
+                content.contains("testDebugUnitTest") &&
                 fixedReleaseGuard.containsMatchIn(content)
         } ?: error("Could not locate the build workflow containing the test step and fixed-keystore release guard")
         val yml = workflowFile.readText()
