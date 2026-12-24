@@ -93,7 +93,8 @@ class SalaryCalculationEngineTest {
         )
         val txs = listOf(
             Transaction(id = 1, clientUuid = "bonus-1", type = "BONUS", amount = 500.0, timestamp = day1),
-            Transaction(id = 2, clientUuid = "deduction-1", type = "DEDUCTION", amount = 200.0, timestamp = day1)
+            Transaction(id = 2, clientUuid = "deduction-1", type = "DEDUCTION", amount = 200.0, timestamp = day1),
+            Transaction(id = 3, clientUuid = "future-bonus", type = "BONUS", amount = 900.0, timestamp = dayAt(2026, Calendar.APRIL, 3))
         )
 
         val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
