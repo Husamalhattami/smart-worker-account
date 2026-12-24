@@ -100,4 +100,25 @@ class StatementFinancialConsistencyTest {
         )
         assertEquals(1_000.0, result.netBalance, 0.01)
     }
+
+    @Test
+    fun reversedStatementDateRangeReturnsWarningInsteadOfFinancialTotals() {
+        val settings = SalarySettings(
+            id = 1,
+            monthlySalary = 30_000.0,
+            startWorkDate = day(2026, Calendar.MARCH, 1),
+            employeeName = "عامل اختبار"
+        )
+        val now = day(2026, Calendar.MARCH, 10, 12)
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = emptyList(),
+            metrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, emptyList(), nowMs = now),
+            startDateFilter = day(2026, Calendar.MARCH, 8),
+            endDateFilter = day(2026, Calendar.MARCH, 7),
+            nowMs = now
+        )
+        assertTrue(html.contains("تاريخ البداية يجب ألا يتجاوز تاريخ النهاية"))
+        assertFalse(html.contains("final-total-row"))
+    }
 }
