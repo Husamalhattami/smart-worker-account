@@ -72,6 +72,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-worker-account-unit-test-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/**/*.xml
+            app/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Restore fixed debug keystore
         if: always()
         id: keystore
