@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.SalaryMetrics
+import com.example.data.SalarySettings
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -157,6 +158,22 @@ class DashboardHomeAndNavigationTest {
             }
         }
         composeRule.onNodeWithText("12.75-").assertIsDisplayed()
+    }
+
+    @Test
+    fun welcomeSectionQuickActionsFollowSelectedLanguageAndWorkMode() {
+        composeRule.setContent {
+            MyApplicationTheme {
+                WelcomeSection(
+                    settings = SalarySettings(appLanguage = "en", workMode = "PIECE"),
+                    onAddPieceWorkClick = {},
+                    onManagePiecesClick = {}
+                )
+            }
+        }
+        composeRule.onNodeWithText("🧵 Piece-work").assertIsDisplayed()
+        composeRule.onNodeWithText("➕ Record today’s production").assertIsDisplayed()
+        composeRule.onNodeWithText("✂️ Piece rates").assertIsDisplayed()
     }
 
 }
