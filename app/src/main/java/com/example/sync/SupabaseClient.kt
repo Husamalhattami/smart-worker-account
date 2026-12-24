@@ -2916,7 +2916,7 @@ object SupabaseClient : SupabaseTransport {
         } else {
             null
         }
-        val msg = listOfNotNull("Profile bootstrap fallback failed (HTTP $restStatusCode)", rpcNote)
+        val msg = listOfNotNull("POST /profiles failed (HTTP $restStatusCode)", rpcNote)
             .joinToString(" | ")
         return TransportCallResult.HttpError(restStatusCode, msg, restRetryable)
     }
