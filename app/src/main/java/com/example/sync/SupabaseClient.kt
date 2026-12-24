@@ -1443,8 +1443,8 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        if (cleanPhone.isBlank()) {
-            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        if (!isValidYemeniE164Phone(cleanPhone)) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يجب استخدام رقم يمني صحيح بصيغة +967", false)
         }
         return try {
             val payload = JSONObject()
@@ -1577,8 +1577,8 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        if (cleanPhone.isBlank()) {
-            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        if (!isValidYemeniE164Phone(cleanPhone)) {
+            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يجب استخدام رقم يمني صحيح بصيغة +967", false)
         }
         return try {
             val payload = JSONObject()
@@ -1615,7 +1615,7 @@ object SupabaseClient : SupabaseTransport {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
-        if (cleanPhone.isBlank() || cleanOtp.length < 4) {
+        if (!isValidYemeniE164Phone(cleanPhone) || cleanOtp.length != 6) {
             return TransportCallResult.HttpError(400, "INVALID_OTP_FORMAT: يرجى إدخال رمز التحقق الصحيح", false)
         }
         return try {
