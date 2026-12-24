@@ -2905,6 +2905,7 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        setPendingReferralCode(context, null)
         clearPendingPhoneLinkState()
         val sessionToRevoke = transport.getSavedSession(context)
         if (sessionToRevoke != null && transport.isConfigured()) {
