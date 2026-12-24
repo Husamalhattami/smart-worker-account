@@ -3004,6 +3004,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _userNotice.tryEmit("⚠️ اسم العامل مطلوب.")
             return
         }
+        if (trimmedName.length > 80) {
+            _userNotice.tryEmit("⚠️ اسم العامل طويل جداً. الحد الأقصى 80 حرفاً.")
+            return
+        }
         val resolvedWorkMode = workMode.trim().uppercase()
         if (resolvedWorkMode !in setOf("MONTHLY", "PIECE")) {
             _userNotice.tryEmit("⚠️ اختر نظام عمل صحيحاً للعامل.")
