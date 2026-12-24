@@ -4071,9 +4071,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             _userNotice.tryEmit("⚠️ أدخل كمية وسعرًا صالحين")
             return
         }
-        val rawTotal = quantity * normalizedUnitPrice
-        val totalAmount = if (rawTotal.isFinite()) MoneyUtils.roundMoney2(rawTotal) else 0.0
-        if (totalAmount <= 0.0) {
+        val totalAmount = SalaryCalculationEngine.calculatePieceWorkAmount(quantity, normalizedUnitPrice)
+        if (totalAmount == null) {
             _userNotice.tryEmit("⚠️ إجمالي الإنتاج خارج النطاق المالي المسموح")
             return
         }
@@ -4416,9 +4415,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 tx.pieceUnitPrice
             }
-            val calculatedPieceAmount = if (tx.type == "PIECE_WORK" && tx.pieceQuantity > 0.0 && normalizedPiecePrice > 0.0) {
-                val raw = tx.pieceQuantity * normalizedPiecePrice
-                if (raw.isFinite()) MoneyUtils.roundMoney2(raw) else 0.0
+            val hasStructuredPieceSnapshot = tx.type == "PIECE_WORK" &&
+                (tx.pieceQuantity != 0.0 || tx.pieceUnitPrice != 0.0)
+            val calculatedPieceAmount = if (hasStructuredPieceSnapshot) {
+                SalaryCalculationEngine.calculatePieceWorkAmount(tx.pieceQuantity, normalizedPiecePrice)
+                    ?: run {
+                        _userNotice.tryEmit("⚠️ لا يمكن حفظ إنتاج بكمية أو سعر غير صالح")
+                        return@launch
+                    }
             } else {
                 tx.amount
             }
