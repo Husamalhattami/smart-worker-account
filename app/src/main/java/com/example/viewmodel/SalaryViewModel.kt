@@ -3789,8 +3789,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     val leaves = repository.getAllLeavesDirect().filter { !it.isDeleted }
                     val isPieceMode = currentSettings.workMode == "PIECE"
                     val isLeaveDay = LeaveUtils.isDayInLeave(dayStart, leaves)
-                    val grossEarned = if (isLeaveDay) 0.0 else if (isPieceMode) {
+                    // Match the salary engine: piece-work actually produced is payable even on a leave-marked day.
+                    // Monthly-mode leave days, by contrast, earn no daily wage.
+                    val grossEarned = if (isPieceMode) {
                         dayTx.filter { it.type == "PIECE_WORK" }.sumOf(SalaryCalculationEngine::resolvePieceWorkAmount)
+                    } else if (isLeaveDay) {
+                        0.0
                     } else {
                         SalaryCalculationEngine.resolveDailyRateForDay(dayStart, currentSettings, histories)
                     }
