@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.withTransaction
 import android.content.Context
 import android.util.Log
 import com.example.sync.SyncDatabase
@@ -23,7 +24,8 @@ class SalaryRepository(
     private val salaryHistoryDao: SalaryHistoryDao,
     private val leaveDao: LeaveDao,
     private val pieceTypeDao: PieceTypeDao,
-    private val spendingHistoryDao: SpendingHistoryDao? = null
+    private val spendingHistoryDao: SpendingHistoryDao? = null,
+    private val database: AppDatabase? = null
 ) {
     private object SystemWriteElement : AbstractCoroutineContextElement(Key) {
         object Key : CoroutineContext.Key<SystemWriteElement>
@@ -281,6 +283,42 @@ class SalaryRepository(
     suspend fun insertTransactionIfAbsent(transaction: Transaction): Boolean {
         checkWriteAllowed()
         return transactionDao.insertTransactionIfAbsent(transaction) != -1L
+    }
+
+    /**
+     * Commits the opening baseline, settlement marker, and next-period settings atomically.
+     * The unique client UUID makes retries idempotent; sync is queued only after commit.
+     */
+    suspend fun saveFinancialSettlementAtomically(
+        openingBaseline: Transaction?,
+        settlement: Transaction,
+        nextPeriodSettings: SalarySettings
+    ): Transaction {
+        checkWriteAllowed()
+        val db = database ?: throw IllegalStateException("Room database is required for atomic financial settlement.")
+        return db.withTransaction {
+            openingBaseline?.let { transactionDao.insertTransaction(it) }
+            val committedSettlement = transactionDao.getTransactionByClientUuid(settlement.clientUuid)
+                ?: settlement.also { transactionDao.insertTransaction(it) }
+            salaryDao.insertOrUpdateSalarySettings(
+                nextPeriodSettings.copy(openingBalance = committedSettlement.amount)
+            )
+            committedSettlement
+        }
+    }
+
+    /** Keep repaired settlement markers and their matching opening balance in one local commit. */
+    suspend fun saveSettlementRepairsAtomically(
+        settlements: List<Transaction>,
+        updatedSettings: SalarySettings?
+    ) {
+        if (settlements.isEmpty() && updatedSettings == null) return
+        checkWriteAllowed()
+        val db = database ?: throw IllegalStateException("Room database is required for atomic settlement repair.")
+        db.withTransaction {
+            settlements.forEach { transactionDao.insertTransaction(it) }
+            updatedSettings?.let { salaryDao.insertOrUpdateSalarySettings(it) }
+        }
     }
 
     suspend fun getTransactionByClientUuid(clientUuid: String): Transaction? =
