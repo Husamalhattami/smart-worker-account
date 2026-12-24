@@ -635,9 +635,14 @@ class ComprehensiveAuditAndRedesignTest {
             File(".github/workflows/build-debug-apk.yml"),
             File("../.github/workflows/build-debug-apk.yml")
         )
+        val fixedReleaseGuard = Regex("""if:\\s*steps\\.keystore\\.outputs\\.mode\\s*==\\s*['"]fixed['"]""")
         val workflowFile = candidates.firstOrNull {
-            it.exists() && it.readText().contains("name: Build debug APK")
-        } ?: error("Missing .github/workflows/build-debug-apk.yml from the test working directory")
+            if (!it.isFile) return@firstOrNull false
+            val content = it.readText()
+            content.contains("name: Build debug APK") &&
+                content.contains("run: ./gradlew :app:testDebugUnitTest") &&
+                fixedReleaseGuard.containsMatchIn(content)
+        } ?: error("Could not locate the build workflow containing the test step and fixed-keystore release guard")
         val yml = workflowFile.readText()
 
         val testIdx = yml.indexOf("run: ./gradlew :app:testDebugUnitTest")
