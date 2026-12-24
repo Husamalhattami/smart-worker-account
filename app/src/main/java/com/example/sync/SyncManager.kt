@@ -4408,8 +4408,13 @@ object SyncManager {
         enqueue(context, "COMPANY_SETTINGS", "company", "UPSERT", settings.toSyncPayloadJson().toString())
     }
 
-    suspend fun enqueueWorkerSettings(context: Context, user: String?, value: SalarySettings) {
-        enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value))
+    suspend fun enqueueWorkerSettings(
+        context: Context,
+        user: String?,
+        value: SalarySettings,
+        isArchived: Boolean? = null
+    ) {
+        enqueue(context, "WORKER", user, "UPSERT", workerPayload(user, value, isArchived))
     }
 
     suspend fun enqueueTransaction(
@@ -4797,9 +4802,9 @@ object SyncManager {
         return if (remaining <= 0L) 0L else (remaining + ONE_DAY_MS - 1L) / ONE_DAY_MS
     }
 
-    private fun workerPayload(user: String?, s: SalarySettings): String {
+    private fun workerPayload(user: String?, s: SalarySettings, isArchived: Boolean? = null): String {
         val key = user?.trim().orEmpty().ifBlank { s.employeeName.trim().ifBlank { "default" } }
-        return JSONObject()
+        val payload = JSONObject()
             .put("local_worker_key", key)
             .put("employee_name", s.employeeName)
             .put("work_mode", s.workMode)
@@ -4817,7 +4822,9 @@ object SyncManager {
             .put("employee_notes", s.employeeNotes)
             .put("is_deleted", false)
             .put("updated_at_ms", s.updatedAt.coerceAtLeast(wallClockProvider()))
-            .toString()
+        // Omit this field for ordinary edits so an update cannot accidentally unarchive a worker.
+        if (isArchived != null) payload.put("is_archived", isArchived)
+        return payload.toString()
     }
 
     private fun txPayload(user: String?, t: Transaction, isDeleted: Boolean = t.isDeleted): String {
