@@ -53,10 +53,9 @@ CREATE TRIGGER trg_normalize_financial_precision
 BEFORE INSERT OR UPDATE ON public.worker_piece_types
 FOR EACH ROW EXECUTE FUNCTION public.normalize_worker_financial_precision();
 
-UPDATE public.worker_accounts
-SET opening_balance = round(opening_balance::numeric, 2)::double precision,
-    updated_at = now()
-WHERE opening_balance <> round(opening_balance::numeric, 2)::double precision;
+-- A pre-existing opening balance has sub-cent precision. Its next authorized
+-- account update will normalize it through the trigger below; do not bypass
+-- enforce_account_write_access merely to rewrite historical user data.
 
 ALTER TABLE public.worker_transactions
     DROP CONSTRAINT IF EXISTS worker_transactions_two_decimal_precision;
@@ -75,7 +74,7 @@ ALTER TABLE public.worker_accounts
         opening_balance = round(opening_balance::numeric, 2)::double precision
         AND monthly_salary = round(monthly_salary::numeric, 2)::double precision
         AND standard_spending_amount = round(standard_spending_amount::numeric, 2)::double precision
-    );
+    ) NOT VALID;
 
 ALTER TABLE public.worker_salary_histories
     DROP CONSTRAINT IF EXISTS worker_salary_histories_two_decimal_precision;
