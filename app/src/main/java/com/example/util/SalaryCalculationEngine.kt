@@ -227,6 +227,8 @@ object SalaryCalculationEngine {
         val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
         val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalManualDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val workedDays = if (isPieceMode) {
             pieceWorkTxs.map { startOfDayMs(it.timestamp) }.distinct().size.toDouble()
@@ -250,9 +252,11 @@ object SalaryCalculationEngine {
         }
 
         val netBalance = if (settings.isSpendingDeductedFromSalary) {
-            accumulatedEarned + settings.openingBalance + totalDeposits - totalSpendings - totalDraws
+            accumulatedEarned + settings.openingBalance + totalDeposits + totalBonuses -
+                totalSpendings - totalDraws - totalManualDeductions
         } else {
-            accumulatedEarned + settings.openingBalance + totalDeposits - totalDraws
+            accumulatedEarned + settings.openingBalance + totalDeposits + totalBonuses -
+                totalDraws - totalManualDeductions
         }
 
         val pieceTypeSummaries = if (isPieceMode && pieceWorkTxs.isNotEmpty()) {
@@ -278,6 +282,8 @@ object SalaryCalculationEngine {
             totalSpendings = MoneyUtils.roundMoney2(totalSpendings),
             totalDraws = MoneyUtils.roundMoney2(totalDraws),
             totalDeposits = MoneyUtils.roundMoney2(totalDeposits),
+            totalBonuses = MoneyUtils.roundMoney2(totalBonuses),
+            totalManualDeductions = MoneyUtils.roundMoney2(totalManualDeductions),
             earnedSalary = MoneyUtils.roundMoney2(accumulatedEarned),
             netBalance = MoneyUtils.roundMoney2(netBalance),
             openingBalance = MoneyUtils.roundMoney2(settings.openingBalance),
@@ -407,6 +413,8 @@ object SalaryCalculationEngine {
         val totalSpendings = activeTxs.filter { it.type == "SPENDING" }.sumOf { it.amount } + priorSpendings
         val totalDraws = activeTxs.filter { it.type == "DRAW" }.sumOf { it.amount } + priorDraws
         val totalDeposits = activeTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxs.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalManualDeductions = activeTxs.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val accumulatedEarned = maxOf(0.0, priorEarned - priorAbsenceDeduction)
         val todayPendingEarned = if (settings.workMode == "PIECE") {
@@ -415,10 +423,11 @@ object SalaryCalculationEngine {
             maxOf(0.0, todayEarned - todayAbsenceDeduction)
         }
         val effectiveSpendings = if (settings.isSpendingDeductedFromSalary) totalSpendings else 0.0
-        val netBalance = baseOpening + accumulatedEarned + totalDeposits - effectiveSpendings - totalDraws
-        val totalCreditSide = priorEarned + totalDeposits + (if (baseOpening > 0) baseOpening else 0.0)
+        val netBalance = baseOpening + accumulatedEarned + totalDeposits + totalBonuses -
+            effectiveSpendings - totalDraws - totalManualDeductions
+        val totalCreditSide = priorEarned + totalDeposits + totalBonuses + (if (baseOpening > 0) baseOpening else 0.0)
         val effectiveAbsenceDed = minOf(priorAbsenceDeduction, priorEarned)
-        val totalDebitSide = effectiveSpendings + totalDraws + effectiveAbsenceDed +
+        val totalDebitSide = effectiveSpendings + totalDraws + totalManualDeductions + effectiveAbsenceDed +
             (if (baseOpening < 0) kotlin.math.abs(baseOpening) else 0.0)
 
         return WorkerBalanceBreakdownResult(
@@ -498,12 +507,16 @@ object SalaryCalculationEngine {
         val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
         val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+        val totalBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+        val totalManualDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
         val netEarnedAfterAbsence = maxOf(0.0, totalEarnedSalary - absenceDeduction)
         val netSettlementBalance = if (settings.isSpendingDeductedFromSalary) {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalSpendings - totalDraws
+            settings.openingBalance + netEarnedAfterAbsence + totalDeposits + totalBonuses -
+                totalSpendings - totalDraws - totalManualDeductions
         } else {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalDraws
+            settings.openingBalance + netEarnedAfterAbsence + totalDeposits + totalBonuses -
+                totalDraws - totalManualDeductions
         }
 
         val nextPeriodStartMs = Calendar.getInstance().apply {
@@ -612,13 +625,17 @@ object SalaryCalculationEngine {
             val periodSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + priorSpend
             val periodDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + priorDraw
             val periodDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+            val periodBonuses = activeTxList.filter { it.type == "BONUS" }.sumOf { it.amount }
+            val periodManualDeductions = activeTxList.filter { it.type == "DEDUCTION" }.sumOf { it.amount }
 
             val netEarned = maxOf(0.0, periodEarned - periodAbsenceDeduction)
             val calculatedNetBalance = MoneyUtils.roundMoney2(
                 if (settings.isSpendingDeductedFromSalary) {
-                    prevOpening + netEarned + periodDeposits - periodSpendings - periodDraws
+                    prevOpening + netEarned + periodDeposits + periodBonuses -
+                        periodSpendings - periodDraws - periodManualDeductions
                 } else {
-                    prevOpening + netEarned + periodDeposits - periodDraws
+                    prevOpening + netEarned + periodDeposits + periodBonuses -
+                        periodDraws - periodManualDeductions
                 }
             )
 
@@ -641,6 +658,40 @@ object SalaryCalculationEngine {
             updatedOpeningBalance = if (openingChanged) finalSettlementNet else null,
             changed = updatedSettlements.isNotEmpty() || openingChanged
         )
+    }
+
+    fun isSystemManagedFinancialTransaction(transaction: Transaction): Boolean =
+        transaction.type == "SETTLEMENT" || transaction.type == "OPENING_BALANCE"
+
+    fun isValidManualTransaction(type: String, amount: Double): Boolean {
+        if (!amount.isFinite()) return false
+        return when (type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" ->
+                amount > 0.0 && MoneyUtils.roundMoney2(amount) > 0.0
+            "ABSENCE" -> amount in 0.0..12.0
+            else -> false
+        }
+    }
+
+    fun isValidEditableFinancialTransaction(transaction: Transaction): Boolean {
+        if (isSystemManagedFinancialTransaction(transaction)) return false
+        if (!transaction.amount.isFinite()) return false
+        return when (transaction.type) {
+            "SPENDING", "DRAW", "DEPOSIT", "BONUS", "DEDUCTION" -> transaction.amount > 0.0
+            "ABSENCE" -> transaction.amount in 0.0..12.0
+            "PIECE_WORK" -> {
+                if (transaction.amount <= 0.0) return false
+                val hasStructuredValues = transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0
+                if (!hasStructuredValues) {
+                    true
+                } else {
+                    transaction.pieceQuantity.isFinite() && transaction.pieceQuantity > 0.0 &&
+                        transaction.pieceUnitPrice.isFinite() && transaction.pieceUnitPrice > 0.0 &&
+                        (transaction.pieceQuantity * transaction.pieceUnitPrice).isFinite()
+                }
+            }
+            else -> false
+        }
     }
 
     fun hasFinancialTransactionsAffectingCurrency(txList: List<Transaction>, histories: List<SalaryHistory>): Boolean {

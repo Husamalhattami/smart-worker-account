@@ -2508,10 +2508,13 @@ fun BalanceDial(
             )
 
             // Calculate Angles
-            val total = metrics.accumulatedEarned
+            val total = (
+                metrics.accumulatedEarned + metrics.totalBonuses + metrics.totalDeposits +
+                    metrics.openingBalance.coerceAtLeast(0.0)
+                )
             if (total > 0f) {
                 val spentProportion = (metrics.totalSpendings / total).toFloat()
-                val drawnProportion = (metrics.totalDraws / total).toFloat()
+                val drawnProportion = ((metrics.totalDraws + metrics.totalManualDeductions) / total).toFloat()
                 val remainingProportion = (metrics.netBalance / total).toFloat().coerceIn(0f, 1f)
 
                 var currentAngle = -90f
@@ -2767,6 +2770,34 @@ fun StatsSection(metrics: SalaryMetrics, currency: String) {
                     icon = Icons.Default.Paid,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        if (metrics.totalBonuses > 0 || metrics.totalManualDeductions > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (metrics.totalBonuses > 0) {
+                    StatCard(
+                        title = "المكافآت",
+                        value = "+${com.example.sync.MoneyUtils.formatNumber2(metrics.totalBonuses)}",
+                        unit = currency,
+                        color = EmeraldGreen,
+                        icon = Icons.Default.Star,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (metrics.totalManualDeductions > 0) {
+                    StatCard(
+                        title = "الخصومات المباشرة",
+                        value = "-${com.example.sync.MoneyUtils.formatNumber2(metrics.totalManualDeductions)}",
+                        unit = currency,
+                        color = CrimsonRed,
+                        icon = Icons.Default.RemoveCircle,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -3222,6 +3253,8 @@ fun TransactionItem(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "BONUS" -> EmeraldGreen
+        "DEDUCTION" -> CrimsonRed
         "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
@@ -3233,6 +3266,8 @@ fun TransactionItem(
         "DRAW" -> Icons.Default.AccountBalanceWallet
         "ABSENCE" -> Icons.Default.EventBusy
         "DEPOSIT" -> Icons.Default.Paid
+        "BONUS" -> Icons.Default.Star
+        "DEDUCTION" -> Icons.Default.RemoveCircle
         "PIECE_WORK" -> Icons.Default.ContentCut
         "OPENING_BALANCE" -> Icons.Default.AccountBalance
         "SETTLEMENT" -> Icons.Default.Lock
@@ -3250,6 +3285,8 @@ fun TransactionItem(
         "DRAW" -> "سحبية"
         "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
         "DEPOSIT" -> "إيداع للحساب"
+        "BONUS" -> "مكافأة"
+        "DEDUCTION" -> "خصم مباشر"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
         } else {
@@ -3266,13 +3303,13 @@ fun TransactionItem(
             val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
             if (transaction.withSpending) base else "$base • لا يُخصم"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DRAW", "DEDUCTION" -> "-${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "DEPOSIT", "BONUS" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "PIECE_WORK" -> "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "- ${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency" else "تدوير عليه: -${com.example.sync.MoneyUtils.formatNumber2(kotlin.math.abs(transaction.amount))} $currency"
+        else -> "${com.example.sync.MoneyUtils.formatNumber2(transaction.amount)} $currency"
     }
 
     Card(
@@ -3489,6 +3526,10 @@ fun AddTransactionDialog(
             amountInput = formatSpendingAmount(effectiveSpendingForDate)
         } else if (selectedType == "DEPOSIT") {
             noteInput = "إيداع للحساب"
+        } else if (selectedType == "BONUS") {
+            noteInput = "مكافأة"
+        } else if (selectedType == "DEDUCTION") {
+            noteInput = "خصم"
         } else {
             noteInput = ""
         }
@@ -3580,53 +3621,62 @@ fun AddTransactionDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = LocalAppColors.current.textSub
                 )
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val types = if (isPieceMode) {
                         listOf(
                             Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange),
                             Triple("PIECE_WORK", "إنتاج قطع", EmeraldGreen)
                         )
                     } else {
                         listOf(
-                            Triple("DEPOSIT", "إيداع للحساب", DepositBlue),
+                            Triple("DEPOSIT", "إيداع", DepositBlue),
+                            Triple("BONUS", "مكافأة", EmeraldGreen),
+                            Triple("DEDUCTION", "خصم", CrimsonRed),
                             Triple("ABSENCE", "غياب", Color.Gray),
                             Triple("SPENDING", "صرفة", CrimsonRed),
                             Triple("DRAW", "سحبية", AmberOrange)
                         )
                     }
-                    types.forEach { (type, label, color) ->
-                        val isSelected = selectedType == type
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .background(
-                                    if (isSelected) color else color.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (isSelected) color else color.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    selectedType = type
-                                },
-                            contentAlignment = Alignment.Center
+                    types.chunked(3).forEach { rowTypes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSelected) Color.White else color,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
+                            rowTypes.forEach { (type, label, color) ->
+                                val isSelected = selectedType == type
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .background(
+                                            if (isSelected) color else color.copy(alpha = 0.1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.5.dp,
+                                            color = if (isSelected) color else color.copy(alpha = 0.4f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { selectedType = type },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color.White else color,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -3814,6 +3864,8 @@ fun AddTransactionDialog(
                         text = when (selectedType) {
                             "DRAW" -> "مبلغ السحبية / السلفة (${settings.currency}):"
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب (${settings.currency}):"
+                            "BONUS" -> "مبلغ المكافأة (${settings.currency}):"
+                            "DEDUCTION" -> "مبلغ الخصم (${settings.currency}):"
                             else -> "مبلغ الصرفة (${settings.currency}):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3832,6 +3884,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> formatSpendingAmount(effectiveSpendingForDate)
                                     "DEPOSIT" -> "أدخل المبلغ المودع للحساب..."
+                                    "BONUS" -> "أدخل مبلغ المكافأة..."
+                                    "DEDUCTION" -> "أدخل مبلغ الخصم..."
                                     else -> "أدخل المبلغ هنا..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -3846,6 +3900,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 else -> Color.Gray
                             },
                             unfocusedBorderColor = LocalAppColors.current.border,
@@ -3917,6 +3973,8 @@ fun AddTransactionDialog(
                     Text(
                         text = when (selectedType) {
                             "DEPOSIT" -> "بيان وملاحظة الإيداع (اختياري - تفاصيل الدفعة):"
+                            "BONUS" -> "بيان المكافأة (اختياري):"
+                            "DEDUCTION" -> "سبب الخصم (اختياري):"
                             else -> "ملاحظة وبيان العملية (اختياري - لأيش):"
                         },
                         style = MaterialTheme.typography.bodyMedium,
@@ -3931,6 +3989,8 @@ fun AddTransactionDialog(
                                 text = when (selectedType) {
                                     "SPENDING" -> "مثال: صرفة غداء، باص..."
                                     "DEPOSIT" -> "مثال: تسليم دفعة للعم، فوق الحساب..."
+                                    "BONUS" -> "مثال: مكافأة إنجاز أو عمل إضافي..."
+                                    "DEDUCTION" -> "مثال: خصم متفق عليه أو عهدة..."
                                     else -> "مثال: سلفة لمصاريف العيد..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
@@ -3957,7 +4017,13 @@ fun AddTransactionDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = if (selectedType == "SPENDING") CrimsonRed else AmberOrange,
+                            focusedBorderColor = when (selectedType) {
+                                "SPENDING", "DEDUCTION" -> CrimsonRed
+                                "BONUS" -> EmeraldGreen
+                                "DEPOSIT" -> DepositBlue
+                                "DRAW" -> AmberOrange
+                                else -> LocalAppColors.current.border
+                            },
                             unfocusedBorderColor = LocalAppColors.current.border,
                             focusedTextColor = LocalAppColors.current.text,
                             unfocusedTextColor = LocalAppColors.current.text
@@ -4238,6 +4304,8 @@ fun AddTransactionDialog(
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
                                     "DEPOSIT" -> "إيداع للحساب"
+                                    "BONUS" -> "مكافأة"
+                                    "DEDUCTION" -> "خصم"
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
@@ -4251,6 +4319,8 @@ fun AddTransactionDialog(
                                 "SPENDING" -> CrimsonRed
                                 "DRAW" -> AmberOrange
                                 "DEPOSIT" -> DepositBlue
+                                "BONUS" -> EmeraldGreen
+                                "DEDUCTION" -> CrimsonRed
                                 "PIECE_WORK" -> EmeraldGreen
                                 else -> Color.Gray
                             }
@@ -4882,6 +4952,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت فقط",
+                        "DEDUCTION" to "➖ الخصومات المباشرة فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
                 } else {
@@ -4890,6 +4962,8 @@ fun PdfOptionsDialog(
                         "SPENDING" to "🛒 الصرفيات والمصروفات فقط",
                         "DRAW" to "💰 السحبيات (السلف المالية) فقط",
                         "DEPOSIT" to "💳 الإيداعات والدفعات للحساب فقط",
+                        "BONUS" to "🎁 المكافآت فقط",
+                        "DEDUCTION" to "➖ الخصومات المباشرة فقط",
                         "ABSENCE" to "📅 سجل الغيابات والخصومات فقط",
                         "SETTLEMENT" to "🔒 التصفيات والأرصدة الافتتاحية فقط"
                     )
@@ -6306,13 +6380,16 @@ fun EditTransactionDialog(
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
+    val context = LocalContext.current
+    val isSystemManagedFinancialTransaction =
+        com.example.util.SalaryCalculationEngine.isSystemManagedFinancialTransaction(transaction)
     var amountInput by remember {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
                 if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
                 else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
-                transaction.amount.toInt().toString()
+                com.example.sync.MoneyUtils.formatNumber2(transaction.amount)
             }
         )
     }
@@ -6325,14 +6402,12 @@ fun EditTransactionDialog(
     val isStructuredPieceTx = transaction.type == "PIECE_WORK" && (transaction.pieceQuantity > 0.0 || transaction.pieceUnitPrice > 0.0)
     var pieceQtyInput by remember {
         mutableStateOf(
-            if (transaction.pieceQuantity % 1.0 == 0.0) transaction.pieceQuantity.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceQuantity)
+            transaction.pieceQuantity.toString()
         )
     }
     var piecePriceInput by remember {
         mutableStateOf(
-            if (transaction.pieceUnitPrice % 1.0 == 0.0) transaction.pieceUnitPrice.toInt().toString()
-            else String.format(Locale.US, "%.1f", transaction.pieceUnitPrice)
+            transaction.pieceUnitPrice.toString()
         )
     }
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
@@ -6346,6 +6421,8 @@ fun EditTransactionDialog(
         "DRAW" -> "سحبية / سلفة"
         "ABSENCE" -> "تسجيل غياب"
         "DEPOSIT" -> "إيداع / دفعة للحساب"
+        "BONUS" -> "مكافأة للعامل"
+        "DEDUCTION" -> "خصم من المستحقات"
         "PIECE_WORK" -> "إنتاج بالقطعة (${transaction.pieceName ?: ""})"
         "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي سابق (له)" else "رصيد افتتاحي سابق (عليه سلف)"
         "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية وإقفال حساب (تدوير له)" else "تصفية وإقفال حساب (تدوير عليه)"
@@ -6357,6 +6434,8 @@ fun EditTransactionDialog(
         "DRAW" -> AmberOrange
         "ABSENCE" -> Color.Gray
         "DEPOSIT" -> DepositBlue
+        "BONUS" -> EmeraldGreen
+        "DEDUCTION" -> CrimsonRed
         "PIECE_WORK" -> EmeraldGreen
         "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
         "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
@@ -6377,7 +6456,7 @@ fun EditTransactionDialog(
             },
             text = {
                 Text(
-                    text = "هل أنت متأكد من رغبتك في حذف هذه العملية نهائياً؟ لا يمكن استرجاع البيانات بعد الحذف.",
+                    text = "هل تريد إخفاء هذه العملية من الحساب؟ سيبقى سجلها محفوظًا للمزامنة والمراجعة.",
                     color = LocalAppColors.current.textSub,
                     textAlign = TextAlign.Right,
                     modifier = Modifier.fillMaxWidth()
@@ -6601,6 +6680,8 @@ fun EditTransactionDialog(
                         // Input label
                         val inputLabel = when (transaction.type) {
                             "DEPOSIT" -> "مبلغ الإيداع / الدفعة للحساب ($currency):"
+                            "BONUS" -> "مبلغ المكافأة ($currency):"
+                            "DEDUCTION" -> "مبلغ الخصم ($currency):"
                             else -> "المبلغ ($currency):"
                         }
 
@@ -6657,53 +6738,83 @@ fun EditTransactionDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Save Button
-                Button(
-                    onClick = {
-                        val updatedTx = if (isStructuredPieceTx) {
-                            val newQty = pieceQtyInput.toDoubleOrNull() ?: transaction.pieceQuantity
-                            val newPrice = piecePriceInput.toDoubleOrNull() ?: transaction.pieceUnitPrice
-                            transaction.copy(
-                                amount = newQty * newPrice,
-                                pieceQuantity = newQty,
-                                pieceUnitPrice = newPrice,
-                                voiceText = voiceTextInput.ifBlank { null }
-                            )
-                        } else {
-                            val parsedVal = if (transaction.type == "ABSENCE") {
-                                if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
-                            } else {
-                                amountInput.toDoubleOrNull() ?: transaction.amount
-                            }
-                            transaction.copy(
-                                amount = if (transaction.type == "ABSENCE" && parsedVal <= 0.0) transaction.amount else parsedVal,
-                                voiceText = voiceTextInput.ifBlank { null },
-                                withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
-                            )
-                        }
-                        onSave(updatedTx)
-                        onDismiss()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("حفظ", color = Color.White)
-                }
-
-                // Delete Button
-                Button(
-                    onClick = { showDeleteConfirm = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "حذف",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                if (isSystemManagedFinancialTransaction) {
+                    Text(
+                        text = "هذه حركة نظامية تحفظ تسلسل الرصيد والإقفالات، لذلك لا يمكن تعديلها أو حذفها.",
+                        color = LocalAppColors.current.textSub,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("حذف", color = Color.White)
+                } else {
+                    // Save Button
+                    Button(
+                        onClick = {
+                            val updatedTx = if (isStructuredPieceTx) {
+                                val newQty = pieceQtyInput.toDoubleOrNull()
+                                val newPrice = piecePriceInput.toDoubleOrNull()
+                                if (newQty == null || newPrice == null ||
+                                    !newQty.isFinite() || newQty <= 0.0 ||
+                                    !newPrice.isFinite() || newPrice <= 0.0 ||
+                                    !(newQty * newPrice).isFinite()
+                                ) {
+                                    Toast.makeText(context, "أدخل كمية وسعرًا صالحين أكبر من الصفر", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                val total = com.example.sync.MoneyUtils.roundMoney2(newQty * newPrice)
+                                if (total <= 0.0) {
+                                    Toast.makeText(context, "إجمالي الإنتاج غير صالح", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                transaction.copy(
+                                    amount = total,
+                                    pieceQuantity = newQty,
+                                    pieceUnitPrice = newPrice,
+                                    voiceText = voiceTextInput.ifBlank { null }
+                                )
+                            } else {
+                                val parsedVal = if (transaction.type == "ABSENCE") {
+                                    if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
+                                } else {
+                                    com.example.sync.SupabaseClient.normalizeDigitsAndStripBidi(amountInput)
+                                        .replace(',', '.').toDoubleOrNull()
+                                }
+                                if (parsedVal == null || !parsedVal.isFinite() ||
+                                    (transaction.type == "ABSENCE" && parsedVal !in 0.000001..12.0) ||
+                                    (transaction.type != "ABSENCE" && parsedVal <= 0.0)
+                                ) {
+                                    Toast.makeText(context, "أدخل مبلغًا صالحًا أكبر من الصفر، والغياب من 0 إلى 12 ساعة", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                transaction.copy(
+                                    amount = if (transaction.type == "ABSENCE") parsedVal else com.example.sync.MoneyUtils.roundMoney2(parsedVal),
+                                    voiceText = voiceTextInput.ifBlank { null },
+                                    withSpending = if (transaction.type == "ABSENCE") editAbsenceWithSpending else transaction.withSpending
+                                )
+                            }
+                            onSave(updatedTx)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("حفظ", color = Color.White)
+                    }
+
+                    // Delete Button
+                    Button(
+                        onClick = { showDeleteConfirm = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "حذف",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("حذف", color = Color.White)
+                    }
                 }
             }
         },

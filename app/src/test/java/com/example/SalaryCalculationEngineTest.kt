@@ -184,6 +184,104 @@ class SalaryCalculationEngineTest {
     }
 
     @Test
+    fun localVoiceParserRecognizesBonusAndDeductionOperations() {
+        val bonus = com.example.util.LocalArabicParser.parse("أعط العامل مكافأة 500 ريال لإنجاز الطلبية")
+        assertEquals("BONUS", bonus.type)
+        assertEquals(500.0, bonus.amount, 0.001)
+
+        val deduction = com.example.util.LocalArabicParser.parse("خصم 200 ريال بسبب تلف الخامة")
+        assertEquals("DEDUCTION", deduction.type)
+        assertEquals(200.0, deduction.amount, 0.001)
+    }
+
+    @Test
+    fun bonusesAndManualDeductionsFlowThroughMetricsBreakdownAndSettlement() {
+        val day1 = dayAt(2026, Calendar.NOVEMBER, 1)
+        val day2 = dayAt(2026, Calendar.NOVEMBER, 2)
+        val settings = SalarySettings(
+            id = 1,
+            workMode = "PIECE",
+            monthlySalary = 0.0,
+            startWorkDate = day1,
+            openingBalance = 40.0,
+            isSpendingDeductedFromSalary = true
+        )
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "bonus-piece", type = "PIECE_WORK", amount = 100.0, pieceQuantity = 2.0, pieceUnitPrice = 50.0, timestamp = day1),
+            Transaction(id = 2, clientUuid = "bonus-credit", type = "BONUS", amount = 30.0, timestamp = day1),
+            Transaction(id = 3, clientUuid = "bonus-deduction", type = "DEDUCTION", amount = 10.0, timestamp = day1),
+            Transaction(id = 4, clientUuid = "bonus-deposit", type = "DEPOSIT", amount = 20.0, timestamp = day1),
+            Transaction(id = 5, clientUuid = "bonus-spending", type = "SPENDING", amount = 5.0, timestamp = day1),
+            Transaction(id = 6, clientUuid = "bonus-draw", type = "DRAW", amount = 15.0, timestamp = day1)
+        )
+
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, txs, nowMs = day2)
+        assertEquals(30.0, metrics.totalBonuses, 0.001)
+        assertEquals(10.0, metrics.totalManualDeductions, 0.001)
+        assertEquals(160.0, metrics.netBalance, 0.001)
+
+        val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            cutoffDateMs = day2,
+            nowMs = day2
+        )
+        assertEquals(160.0, breakdown.netBalance, 0.001)
+        assertEquals(190.0, breakdown.totalEarned, 0.001)
+        assertEquals(30.0, breakdown.totalDeductions, 0.001)
+
+        val settlement = SalaryCalculationEngine.computeSettlementPlan(
+            settings = settings,
+            txList = txs,
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            cutOffDateMs = day1
+        )
+        assertEquals(160.0, settlement.settlementAmount, 0.001)
+    }
+
+    @Test
+    fun financialTransactionValidationRejectsInvalidAndSystemManagedOperations() {
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("DRAW", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("DEPOSIT", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("BONUS", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("DEDUCTION", 1.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 0.0))
+        assertTrue(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", 0.001))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("DRAW", -1.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("DEPOSIT", Double.NaN))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("BONUS", 0.0))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("DEDUCTION", Double.NEGATIVE_INFINITY))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SPENDING", Double.POSITIVE_INFINITY))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", -0.1))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("ABSENCE", 12.1))
+        assertFalse(SalaryCalculationEngine.isValidManualTransaction("SETTLEMENT", 100.0))
+
+        val settlement = Transaction(type = "SETTLEMENT", amount = 500.0)
+        val opening = Transaction(type = "OPENING_BALANCE", amount = -500.0)
+        assertTrue(SalaryCalculationEngine.isSystemManagedFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(settlement))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(opening))
+
+        assertTrue(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SPENDING", amount = 25.75)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "SPENDING", amount = Double.NaN)
+        ))
+        assertTrue(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 300.0, pieceQuantity = 2.0, pieceUnitPrice = 150.0)
+        ))
+        assertFalse(SalaryCalculationEngine.isValidEditableFinancialTransaction(
+            Transaction(type = "PIECE_WORK", amount = 300.0, pieceQuantity = Double.POSITIVE_INFINITY, pieceUnitPrice = 150.0)
+        ))
+    }
+
+    @Test
     fun hasFinancialTransactionsAffectingCurrencyDetectsRealTransactionsOnly() {
         assertFalse(SalaryCalculationEngine.hasFinancialTransactionsAffectingCurrency(emptyList(), emptyList()))
         assertFalse(

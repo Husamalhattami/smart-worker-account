@@ -78,7 +78,7 @@ data class GeminiResponse(
 
 @JsonClass(generateAdapter = true)
 data class VoiceParseResult(
-    val type: String, // SPENDING, DRAW, ABSENCE
+    val type: String, // SPENDING, DRAW, ABSENCE, DEPOSIT, BONUS, DEDUCTION
     val amount: Double,
     val note: String? = null
 )
@@ -125,9 +125,9 @@ object GeminiClient {
         val systemPrompt = """
             You are a transaction parsing engine for an Arabic salary tracking app.
             Your job is to read an Arabic voice transcription and return a JSON object with:
-            - "type": "SPENDING" (صرفة/مصروف يومي), "DRAW" (سحبية/سلفة من الراتب), "ABSENCE" (غياب/لم يشتغل/غائب), or "DEPOSIT" (إيداع/دفعة للحساب/سلمت العم/أعطيت العم فلوس للحساب)
+            - "type": "SPENDING" (صرفة/مصروف يومي), "DRAW" (سحبية/سلفة من الراتب), "ABSENCE" (غياب/لم يشتغل/غائب), "DEPOSIT" (إيداع/دفعة للحساب), "BONUS" (مكافأة/حافز للعامل), or "DEDUCTION" (خصم/استقطاع من مستحقات العامل).
             - "amount": The numeric amount parsed (default to 0.0 if not mentioned, e.g. for ABSENCE).
-            - "note": The extracted reason, description, or purpose explaining why money was taken/spent or why absent.
+            - "note": The extracted reason, description, or purpose explaining why money was taken/spent, granted as a bonus, deducted, or why absent.
 
             Examples:
             "صرفت خمسين ريال لشراء علاج" -> {"type": "SPENDING", "amount": 50.0, "note": "شراء علاج"}
@@ -135,6 +135,8 @@ object GeminiClient {
             "سحبت مية حق الغداء" -> {"type": "DRAW", "amount": 100.0, "note": "حق الغداء"}
             "سلمت العم خمسة آلاف على الحساب" -> {"type": "DEPOSIT", "amount": 5000.0, "note": "دفعة للعم على الحساب"}
             "إيداع للحساب عشرة آلاف" -> {"type": "DEPOSIT", "amount": 10000.0, "note": "إيداع للحساب"}
+            "أعط العامل مكافأة 500 ريال لإنجاز الطلبية" -> {"type": "BONUS", "amount": 500.0, "note": "إنجاز الطلبية"}
+            "خصم 200 ريال بسبب تلف خامة" -> {"type": "DEDUCTION", "amount": 200.0, "note": "تلف خامة"}
             "اليوم غايب بسبب المرض" -> {"type": "ABSENCE", "amount": 0.0, "note": "بسبب المرض"}
             "سجل غياب" -> {"type": "ABSENCE", "amount": 0.0, "note": null}
         """.trimIndent()
@@ -142,7 +144,7 @@ object GeminiClient {
         val schema = ResponseSchema(
             type = "OBJECT",
             properties = mapOf(
-                "type" to PropertySchema(type = "STRING", enum = listOf("SPENDING", "DRAW", "ABSENCE", "DEPOSIT")),
+                "type" to PropertySchema(type = "STRING", enum = listOf("SPENDING", "DRAW", "ABSENCE", "DEPOSIT", "BONUS", "DEDUCTION")),
                 "amount" to PropertySchema(type = "NUMBER"),
                 "note" to PropertySchema(type = "STRING", description = "Reason or note for transaction")
             ),
@@ -180,7 +182,9 @@ object LocalArabicParser {
         // Check transaction type
         val type = when {
             normalizedText.contains("غياب") || normalizedText.contains("غبت") || normalizedText.contains("غايب") || normalizedText.contains("غائب") || normalizedText.contains("ما اشتغلت") -> "ABSENCE"
-            normalizedText.contains("ايداع") || normalizedText.contains("إيداع") || normalizedText.contains("دفعه") || normalizedText.contains("دفعة") || normalizedText.contains("سلمت") || normalizedText.contains("اعطيت") || normalizedText.contains("أعطيت") || normalizedText.contains("فوق الحساب") || normalizedText.contains("على الحساب") -> "DEPOSIT"
+            normalizedText.contains("مكافاه") || normalizedText.contains("حافز") || normalizedText.contains("مكاف") -> "BONUS"
+            normalizedText.contains("خصم") || normalizedText.contains("استقطاع") -> "DEDUCTION"
+            normalizedText.contains("ايداع") || normalizedText.contains("دفعه") || normalizedText.contains("سلمت") || normalizedText.contains("اعطيت") || normalizedText.contains("فوق الحساب") || normalizedText.contains("على الحساب") -> "DEPOSIT"
             normalizedText.contains("سحب") || normalizedText.contains("سلفة") || normalizedText.contains("سلفه") || normalizedText.contains("سحبية") || normalizedText.contains("سحبيه") || normalizedText.contains("اخذت") || normalizedText.contains("دين") -> "DRAW"
             else -> "SPENDING" // Default is spending
         }
@@ -210,7 +214,7 @@ object LocalArabicParser {
 
         // Try extracting note
         var cleanNote = text
-            .replace(Regex("""(?i)\b(\d+|(الف|الاف|آلاف|مية|مائة|خمسمية|ريال|دولار|مبلغ|سحبت|صرفت|اخذت|سلفة|سحبية|غياب|سجل))\b"""), "")
+            .replace(Regex("""(?i)\b(\d+|(الف|الاف|آلاف|مية|مائة|خمسمية|ريال|دولار|مبلغ|سحبت|صرفت|اخذت|سلفة|سحبية|غياب|سجل|مكافاه|مكافأة|حافز|خصم|استقطاع))\b"""), "")
             .trim()
         if (cleanNote.length < 3) cleanNote = text
         
