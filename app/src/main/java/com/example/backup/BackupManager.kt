@@ -1980,6 +1980,7 @@ object BackupManager {
                             }
 
                             val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
+                            val localGlobalPrefs = com.example.util.AppPreferencesStore.load(context)
                             val restoredSettings = SalarySettings(
                                 id = 1,
                                 monthlySalary = sObj.optDouble("monthlySalary", 150000.0),
@@ -1994,13 +1995,13 @@ object BackupManager {
                                 dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
                                 dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
                                 employeeName = targetWorkerName,
-                                voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+                                voiceEnabled = localGlobalPrefs.voiceEnabled,
                                 openingBalance = sObj.optDouble("openingBalance", 0.0),
                                 autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                                 isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
                                 isWorkPaused = sObj.optBoolean("isWorkPaused", false),
-                                themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
-                                appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
+                                themeMode = localGlobalPrefs.themeMode,
+                                appLanguage = localGlobalPrefs.appLanguage,
                                 workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" }
                             )
                             roomDb.salaryDao().insertOrUpdateSalarySettings(restoredSettings)
@@ -2229,7 +2230,7 @@ object BackupManager {
                             dailyReminderHour = c.intOr("dailyReminderHour", 5),
                             dailyReminderMinute = c.intOr("dailyReminderMinute", 0),
                             employeeName = empName,
-                            voiceEnabled = c.boolOr("voiceEnabled", true),
+                            voiceEnabled = c.boolOr("voiceEnabled", false),
                             openingBalance = c.dblOr("openingBalance", 0.0),
                             securityEnabled = false,
                             securityPin = "",
@@ -2436,7 +2437,7 @@ object BackupManager {
             dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
             dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
             employeeName = empName.orEmpty(),
-            voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+            voiceEnabled = sObj.optBoolean("voiceEnabled", false),
             openingBalance = sObj.optDouble("openingBalance", 0.0),
             securityEnabled = false,
             securityPin = "",
@@ -2748,12 +2749,16 @@ object BackupManager {
                 val existingSettings = settingsDao.getSalarySettingsDirect()
                 var createdSettingsToEnqueue: SalarySettings? = null
                 if (existingSettings == null) {
+                    val localGlobalPrefs = com.example.util.AppPreferencesStore.load(context)
                     val baseSettings = (legacyData.settings ?: SalarySettings(id = 1)).copy(
                         id = 1,
                         employeeName = resolvedTargetWorker,
                         securityEnabled = false,
                         securityPin = "",
                         biometricEnabled = false,
+                        voiceEnabled = localGlobalPrefs.voiceEnabled,
+                        themeMode = localGlobalPrefs.themeMode,
+                        appLanguage = localGlobalPrefs.appLanguage,
                         syncState = "PENDING",
                         updatedAt = System.currentTimeMillis()
                     )

@@ -20,8 +20,8 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val settingsState by viewModel.settings.collectAsState()
-            val themeMode = settingsState?.themeMode ?: "SYSTEM"
+            val appPrefs by viewModel.appPreferences.collectAsState()
+            val themeMode = appPrefs.themeMode
             val systemInDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
                 "LIGHT" -> false

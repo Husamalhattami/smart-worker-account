@@ -165,6 +165,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val coroutineScope = rememberCoroutineScope()
     val settingsState by viewModel.settings.collectAsState()
     val appSecurityState by viewModel.appSecurityState.collectAsStateWithLifecycle()
+    val appPreferencesState by viewModel.appPreferences.collectAsStateWithLifecycle()
     val transactionsState by viewModel.transactions.collectAsState()
     val metricsState by viewModel.metrics.collectAsState()
     val activeUser by viewModel.activeUser.collectAsState()
@@ -437,7 +438,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     }
 
     val systemInDark = isSystemInDarkTheme()
-    val isDark = when (settingsState?.themeMode) {
+    val isDark = when (appPreferencesState.themeMode) {
         "LIGHT" -> false
         "DARK" -> true
         "SYSTEM" -> systemInDark
@@ -453,7 +454,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         border = if (isDark) Color(0xFF475569).copy(alpha = 0.55f) else Color(0xFFCBD5E1)
     )
 
-    val langCode = settingsState?.appLanguage ?: "ar"
+    val langCode = appPreferencesState.appLanguage
     val appLang = AppLanguage.fromCode(langCode)
     val layoutDirection = if (appLang.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
@@ -1251,7 +1252,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- MAIN MENU DIALOG ---
     if (showMainMenuDialog) {
         MainMenuDialog(
-            appLanguage = settingsState?.appLanguage ?: "ar",
+            appLanguage = appPreferencesState.appLanguage,
             isAdmin = localAccountState?.isAdmin == true && localAccountState?.isAuthenticatedUser == true,
             adminPendingPaymentsCount = adminPendingPaymentsCount,
             workMode = settingsState?.workMode ?: "MONTHLY",
@@ -1685,7 +1686,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- BACKUP DIALOG ---
     if (showBackupDialog) {
         BackupDialog(
-            appLanguage = settingsState?.appLanguage ?: "ar",
+            appLanguage = appPreferencesState.appLanguage,
             isBusy = isBackupRestoreBusy,
             canCreateBackup = registeredUsers.isNotEmpty() || !activeUser.isNullOrBlank(),
             lastBackupInfo = lastBackupFileInfo,
@@ -1845,7 +1846,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- DEVELOPER INFO DIALOG ---
     if (showDeveloperInfoDialog) {
         DeveloperInfoDialog(
-            appLanguage = settingsState?.appLanguage ?: "ar",
+            appLanguage = appPreferencesState.appLanguage,
             onDismiss = { showDeveloperInfoDialog = false }
         )
     }
@@ -1892,7 +1893,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         dailyReminderHour = curr.dailyReminderHour,
                         dailyReminderMinute = curr.dailyReminderMinute,
                         employeeName = employeeName,
-                        voiceEnabled = curr.voiceEnabled,
+                        voiceEnabled = appPreferencesState.voiceEnabled,
                         openingBalance = openingBalance,
                         securityEnabled = appSecurityState.isEnabled,
                         securityPin = "",
@@ -1900,8 +1901,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         autoAddDailySpending = autoAddDailySpending,
                         isSpendingDeductedFromSalary = isSpendingDeductedFromSalary,
                         isWorkPaused = isWorkPaused,
-                        themeMode = curr.themeMode,
-                        appLanguage = curr.appLanguage,
+                        themeMode = appPreferencesState.themeMode,
+                        appLanguage = appPreferencesState.appLanguage,
                         workMode = workMode,
                         confirmCurrencyChangeWithSettlement = confirmCurrencyChange
                     )
@@ -1956,6 +1957,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         SettingsDialog(
             currentSettings = settingsState ?: SalarySettings(),
             currentAppSecurity = appSecurityState,
+            currentAppPreferences = appPreferencesState,
             showIndividualWorkSchedules = !isEnterpriseMode,
             individualWorkSchedules = individualWorkSchedulesState,
             onSaveIndividualWorkSchedules = { updated ->
@@ -4424,6 +4426,7 @@ fun AddTransactionDialog(
 fun SettingsDialog(
     currentSettings: SalarySettings,
     currentAppSecurity: AppSecurityState,
+    currentAppPreferences: com.example.util.AppGlobalPreferences = com.example.util.AppGlobalPreferences(),
     showIndividualWorkSchedules: Boolean = false,
     individualWorkSchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
     onSaveIndividualWorkSchedules: (List<com.example.util.WeeklyWorkSchedule>) -> Unit = {},
@@ -4443,8 +4446,8 @@ fun SettingsDialog(
     val context = LocalContext.current
     var showIndividualScheduleEditor by remember { mutableStateOf(false) }
 
-    // Voice State
-    var voiceEnabled by remember(currentSettings) { mutableStateOf(currentSettings.voiceEnabled) }
+    // Voice State (Global App-Level Preference)
+    var voiceEnabled by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.voiceEnabled) }
 
     // Reminder States
     var dailyReminderEnabled by remember(currentSettings) { mutableStateOf(currentSettings.dailyReminderEnabled) }
@@ -4457,9 +4460,9 @@ fun SettingsDialog(
     var securityPinError by remember(currentAppSecurity) { mutableStateOf<String?>(null) }
     var biometricEnabled by remember(currentAppSecurity) { mutableStateOf(currentAppSecurity.isBiometricEnabled) }
 
-    // Theme & Language Modes State
-    var themeMode by remember(currentSettings) { mutableStateOf(currentSettings.themeMode) }
-    var selectedAppLanguage by remember(currentSettings) { mutableStateOf(currentSettings.appLanguage) }
+    // Theme & Language Modes State (Global App-Level Preferences)
+    var themeMode by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.themeMode) }
+    var selectedAppLanguage by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.appLanguage) }
 
     val timePickerDialog = remember {
         android.app.TimePickerDialog(

@@ -44,7 +44,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                         settings.dailyReminderMinute
                     )
 
-                    speakReminder(context, settings)
+                    if (AppPreferencesStore.isVoiceEnabled(context)) {
+                        speakReminder(context, settings)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("ReminderAlarmReceiver", "Error processing alarm", e)

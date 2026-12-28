@@ -3592,23 +3592,24 @@ object SyncManager {
                     )
                 }
                 if (shouldApplyWorker) {
+                    val baseSettings = existingSettings ?: SalarySettings(id = 1)
                     workerDb.salaryDao().insertOrUpdateSalarySettings(
-                        SalarySettings(
+                        baseSettings.copy(
                             id = 1,
                             employeeName = rawEmpName.ifBlank { key },
-                            workMode = w.optString("work_mode", existingSettings?.workMode ?: "MONTHLY"),
-                            monthlySalary = w.optDouble("monthly_salary", existingSettings?.monthlySalary ?: 0.0),
+                            workMode = w.optString("work_mode", baseSettings.workMode),
+                            monthlySalary = w.optDouble("monthly_salary", baseSettings.monthlySalary),
                             currency = workerCurrency,
-                            standardSpendingAmount = w.optDouble("standard_spending_amount", existingSettings?.standardSpendingAmount ?: 0.0),
-                            openingBalance = w.optDouble("opening_balance", existingSettings?.openingBalance ?: 0.0),
-                            startWorkDate = w.optLong("start_work_date", existingSettings?.startWorkDate ?: System.currentTimeMillis()),
+                            standardSpendingAmount = w.optDouble("standard_spending_amount", baseSettings.standardSpendingAmount),
+                            openingBalance = w.optDouble("opening_balance", baseSettings.openingBalance),
+                            startWorkDate = w.optLong("start_work_date", baseSettings.startWorkDate),
                             stopWorkDate = if (w.isNull("stop_work_date")) null else w.optLong("stop_work_date"),
-                            isWorkPaused = w.optBoolean("is_work_paused", existingSettings?.isWorkPaused ?: false),
-                            isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", existingSettings?.isSpendingDeductedFromSalary ?: true),
+                            isWorkPaused = w.optBoolean("is_work_paused", baseSettings.isWorkPaused),
+                            isSpendingDeductedFromSalary = w.optBoolean("is_spending_deducted_from_salary", baseSettings.isSpendingDeductedFromSalary),
                             employeeNumber = lockedEmpNumber,
-                            contactPhone = w.optString("contact_phone", existingSettings?.contactPhone ?: ""),
-                            contactEmail = w.optString("contact_email", existingSettings?.contactEmail ?: ""),
-                            employeeNotes = w.optString("employee_notes", existingSettings?.employeeNotes ?: ""),
+                            contactPhone = w.optString("contact_phone", baseSettings.contactPhone),
+                            contactEmail = w.optString("contact_email", baseSettings.contactEmail),
+                            employeeNotes = w.optString("employee_notes", baseSettings.employeeNotes),
                             updatedAt = serverUpdatedMs,
                             syncState = "SYNCED"
                         )

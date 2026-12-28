@@ -20,7 +20,7 @@ data class SalarySettings(
     val dailyReminderHour: Int = 5,
     val dailyReminderMinute: Int = 0,
     val employeeName: String = "",
-    val voiceEnabled: Boolean = true,
+    val voiceEnabled: Boolean = false,
     val openingBalance: Double = 0.0,
     val securityEnabled: Boolean = false,
     val securityPin: String = "",

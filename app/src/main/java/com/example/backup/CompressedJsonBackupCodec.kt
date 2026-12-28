@@ -325,7 +325,7 @@ object CompressedJsonBackupCodec {
                 dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
                 dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
                 employeeName = workerName,
-                voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+                voiceEnabled = sObj.optBoolean("voiceEnabled", false),
                 openingBalance = sObj.optDouble("openingBalance", 0.0),
                 securityEnabled = false,
                 securityPin = "",
@@ -612,6 +612,9 @@ object CompressedJsonBackupCodec {
                         id = 1,
                         employeeName = workerName,
                         securityPin = "",
+                        voiceEnabled = existingSettings?.voiceEnabled ?: false,
+                        themeMode = existingSettings?.themeMode ?: com.example.util.AppPreferencesStore.DEFAULT_THEME_MODE,
+                        appLanguage = existingSettings?.appLanguage ?: com.example.util.AppPreferencesStore.DEFAULT_LANGUAGE,
                         syncState = syncStateForRestored
                     )
                 )

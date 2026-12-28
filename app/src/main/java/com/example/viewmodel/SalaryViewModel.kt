@@ -187,6 +187,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     )
     val appSecurityState: StateFlow<AppSecurityState> = _appSecurityState.asStateFlow()
 
+    // --- Device-local app-wide preferences (language, themeMode, voiceEnabled) ---
+    private val _appPreferences = MutableStateFlow(com.example.util.AppPreferencesStore.load(application))
+    val appPreferences: StateFlow<com.example.util.AppGlobalPreferences> = _appPreferences.asStateFlow()
+
     // --- Phase 3: Employee registry (monotonic 101+ numbering & locked assignment) ---
     private val _employeeNumbers = MutableStateFlow(
         com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs).toMap()
@@ -3018,8 +3022,38 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 SalaryRepository.withSystemWriteAccess {
                     repository.seedDefaultCurrenciesIfEmpty()
                     val current = repository.getSalarySettingsDirect()
+                    // One-time migration to app-global SharedPreferences BEFORE any default row is inserted.
+                    // Existing users keep their saved theme/language/voice; brand-new installs get (ar, SYSTEM, false).
+                    if (!com.example.util.AppPreferencesStore.isInitialized(getApplication<Application>())) {
+                        val legacyCandidate = current ?: usersSet.firstNotNullOfOrNull { uName ->
+                            try {
+                                AppDatabase.getDatabaseForUser(getApplication(), uName).salaryDao().getSalarySettingsDirect()
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        _appPreferences.value = if (legacyCandidate != null) {
+                            com.example.util.AppPreferencesStore.migrateOnceFromLegacy(
+                                context = getApplication<Application>(),
+                                legacyAppLanguage = legacyCandidate.appLanguage,
+                                legacyThemeMode = legacyCandidate.themeMode,
+                                legacyVoiceEnabled = legacyCandidate.voiceEnabled
+                            )
+                        } else {
+                            com.example.util.AppPreferencesStore.initializeDefaultsIfNeeded(getApplication<Application>())
+                        }
+                    }
+                    val globalPrefsNow = _appPreferences.value
                     if (current == null) {
-                        repository.insertOrUpdateSalarySettings(SalarySettings(id = 1, employeeName = targetStartupUser ?: initialActive ?: ""))
+                        repository.insertOrUpdateSalarySettings(
+                            SalarySettings(
+                                id = 1,
+                                employeeName = targetStartupUser ?: initialActive ?: "",
+                                themeMode = globalPrefsNow.themeMode,
+                                appLanguage = globalPrefsNow.appLanguage,
+                                voiceEnabled = globalPrefsNow.voiceEnabled
+                            )
+                        )
                         Log.d("SalaryViewModel", "Initialized default empty salary settings row in database.")
                     } else {
                         if (!targetStartupUser.isNullOrBlank() && current.employeeName != targetStartupUser) {
@@ -3275,6 +3309,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     assignedEmployeeNumber
                 }
                 val effectiveSalary = if (workMode == "PIECE") 0.0 else salary
+                val globalPrefsForNewWorker = com.example.util.AppPreferencesStore.load(getApplication<Application>())
                 val newSettings = current.copy(
                     id = 1,
                     monthlySalary = effectiveSalary,
@@ -3288,7 +3323,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     dailyReminderHour = dailyReminderHour,
                     dailyReminderMinute = dailyReminderMinute,
                     employeeName = trimmedName,
-                    voiceEnabled = true,
+                    voiceEnabled = globalPrefsForNewWorker.voiceEnabled,
+                    themeMode = globalPrefsForNewWorker.themeMode,
+                    appLanguage = globalPrefsForNewWorker.appLanguage,
                     openingBalance = openingBalance,
                     workMode = workMode,
                     employeeNumber = lockedNumber,
@@ -3903,15 +3940,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         appLanguage: String
     ) {
         viewModelScope.launch {
+            val savedPrefs = com.example.util.AppPreferencesStore.save(
+                context = getApplication(),
+                appLanguage = appLanguage,
+                themeMode = themeMode,
+                voiceEnabled = voiceEnabled
+            )
+            _appPreferences.value = savedPrefs
+
             SalaryRepository.withSystemWriteAccess {
                 val current = repository.getSalarySettingsDirect() ?: SalarySettings()
                 val updated = current.copy(
-                    voiceEnabled = voiceEnabled,
+                    voiceEnabled = savedPrefs.voiceEnabled,
                     dailyReminderEnabled = dailyReminderEnabled,
                     dailyReminderHour = dailyReminderHour,
                     dailyReminderMinute = dailyReminderMinute,
-                    themeMode = themeMode,
-                    appLanguage = appLanguage
+                    themeMode = savedPrefs.themeMode,
+                    appLanguage = savedPrefs.appLanguage
                 )
                 repository.insertOrUpdateSalarySettings(updated)
             }
@@ -3926,7 +3971,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 ReminderHelper.cancelDailyReminder(getApplication())
             }
 
-            if (voiceEnabled) {
+            if (savedPrefs.voiceEnabled) {
                 ttsHelper.speak("تم حفظ إعدادات التطبيق بنجاح")
             }
             _userNotice.tryEmit("✅ تم حفظ إعدادات التطبيق بنجاح")
@@ -3946,7 +3991,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         dailyReminderHour: Int,
         dailyReminderMinute: Int,
         employeeName: String,
-        voiceEnabled: Boolean = true,
+        voiceEnabled: Boolean = false,
         openingBalance: Double = 0.0,
         securityEnabled: Boolean = false,
         securityPin: String = "",
@@ -4043,6 +4088,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 finalPriorDraws = 0.0
             }
 
+            val globalPrefsNow = com.example.util.AppPreferencesStore.load(getApplication<Application>())
             val updated = current.copy(
                 monthlySalary = resolvedSalary,
                 startWorkDate = finalStartDate,
@@ -4055,7 +4101,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 dailyReminderHour = dailyReminderHour,
                 dailyReminderMinute = dailyReminderMinute,
                 employeeName = employeeName,
-                voiceEnabled = voiceEnabled,
+                voiceEnabled = globalPrefsNow.voiceEnabled,
                 openingBalance = finalOpeningBalance,
                 securityEnabled = securityEnabled,
                 securityPin = "",
@@ -4063,8 +4109,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 autoAddDailySpending = autoAddDailySpending,
                 isSpendingDeductedFromSalary = isSpendingDeductedFromSalary,
                 isWorkPaused = isWorkPaused,
-                themeMode = themeMode,
-                appLanguage = appLanguage,
+                themeMode = globalPrefsNow.themeMode,
+                appLanguage = globalPrefsNow.appLanguage,
                 workMode = resolvedWorkMode,
                 // Employee number is strictly immutable once saved (>= 101)
                 employeeNumber = current.employeeNumber,
@@ -4466,7 +4512,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun speakOutText(text: String) {
-        if (settings.value?.voiceEnabled != false) {
+        if (com.example.util.AppPreferencesStore.isVoiceEnabled(getApplication<Application>())) {
             val cleanForTts = AppErrorFormatter.stripCode(text)
             if (cleanForTts.isNotBlank()) {
                 ttsHelper.speak(cleanForTts)
@@ -4609,13 +4655,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             repository.deleteAllSpendingHistories()
             repository.deleteAllLeaves()
 
+            val globalPrefsNow = com.example.util.AppPreferencesStore.load(getApplication<Application>())
             val resetSettings = SalarySettings(
                 id = 1,
                 employeeName = currentSettings?.employeeName?.takeIf { it.isNotBlank() } ?: user.orEmpty(),
                 currency = currentSettings?.currency?.takeIf { it.isNotBlank() } ?: "ريال يمني",
                 workMode = currentSettings?.workMode ?: "MONTHLY",
-                themeMode = currentSettings?.themeMode ?: "SYSTEM",
-                appLanguage = currentSettings?.appLanguage ?: "ar",
+                themeMode = globalPrefsNow.themeMode,
+                appLanguage = globalPrefsNow.appLanguage,
+                voiceEnabled = globalPrefsNow.voiceEnabled,
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
@@ -4813,7 +4861,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         uDb.transactionDao().insertTransaction(tx)
                         SyncManager.enqueueTransaction(getApplication(), workerName, tx)
                     }
-                    if (workerName == activeUser.value && settings.voiceEnabled) {
+                    if (workerName == activeUser.value && com.example.util.AppPreferencesStore.isVoiceEnabled(getApplication<Application>())) {
                         speakOutText("تمت إضافة الصرفيات التلقائية المتأخرة")
                     }
                 }
@@ -5089,6 +5137,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val importedLegacyPin = sObj.optString("securityPin", "").trim()
                 val importedSecEnabled = sObj.optBoolean("securityEnabled", false)
                 val importedBioEnabled = sObj.optBoolean("biometricEnabled", false)
+                val localGlobalPrefs = com.example.util.AppPreferencesStore.load(getApplication<Application>())
                 val restoredSettings = SalarySettings(
                     id = 1,
                     monthlySalary = sObj.optDouble("monthlySalary", 150000.0),
@@ -5103,15 +5152,15 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     dailyReminderHour = sObj.optInt("dailyReminderHour", 5),
                     dailyReminderMinute = sObj.optInt("dailyReminderMinute", 0),
                     employeeName = targetName,
-                    voiceEnabled = sObj.optBoolean("voiceEnabled", true),
+                    voiceEnabled = localGlobalPrefs.voiceEnabled,
                     openingBalance = sObj.optDouble("openingBalance", 0.0),
                     securityEnabled = importedSecEnabled,
                     securityPin = "",
                     biometricEnabled = importedBioEnabled,
                     autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                     isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
-                    themeMode = sObj.optString("themeMode", "SYSTEM"),
-                    appLanguage = sObj.optString("appLanguage", "ar"),
+                    themeMode = localGlobalPrefs.themeMode,
+                    appLanguage = localGlobalPrefs.appLanguage,
                     workMode = sObj.optString("workMode", "MONTHLY")
                 )
                 targetRepo.insertOrUpdateSalarySettings(restoredSettings)
