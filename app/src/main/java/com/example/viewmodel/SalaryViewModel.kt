@@ -3422,81 +3422,100 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         if (oldTrim.isBlank() || newTrim.isBlank() || oldTrim == newTrim) return
         viewModelScope.launch(Dispatchers.IO) {
             if (!enforceWriteAccess()) return@launch
-            try {
-                val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
-                if (usersSet.any { it.equals(newTrim, ignoreCase = true) && !it.equals(oldTrim, ignoreCase = true) }) {
-                    withContext(Dispatchers.Main) {
-                        _userNotice.tryEmit("⚠️ يوجد موظف آخر بنفس الاسم ($newTrim).")
-                    }
-                    return@launch
-                }
+            renameWorkerInternal(oldTrim, newTrim)
+        }
+    }
 
-                val oldDb = AppDatabase.getDatabaseForUser(getApplication(), oldTrim)
-                val oldSettings = oldDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(id = 1, employeeName = oldTrim)
-                val lockedNumber = oldSettings.employeeNumber
-                val updatedSettings = oldSettings.copy(
-                    employeeName = newTrim,
-                    employeeNumber = lockedNumber,
-                    updatedAt = System.currentTimeMillis(),
-                    syncState = "PENDING"
-                )
-                oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
-                SyncManager.enqueueWorkerSettings(getApplication(), oldTrim, updatedSettings)
-
-                com.example.util.EmployeeRegistryManager.transferNumberOnRename(
-                    prefs = sharedPrefs,
-                    oldName = oldTrim,
-                    newName = newTrim,
-                    fallbackNumber = lockedNumber
-                )
-
-                // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves stay intact
-                val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
-                val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
-                if (oldDbName != newDbName) {
-                    AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
-                    AppDatabase.closeDatabaseForUser(newTrim)
-                    val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
-                    val newFile = getApplication<Application>().getDatabasePath(newDbName)
-                    if (oldFile.exists()) {
-                        AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = false)
-                        oldFile.delete()
-                        File(oldFile.path + "-wal").delete()
-                        File(oldFile.path + "-shm").delete()
-                        File(oldFile.path + "-journal").delete()
-                    }
-                }
-
-                usersSet.removeAll { it.equals(oldTrim, ignoreCase = true) }
-                usersSet.add(newTrim)
-                val archived = _archivedWorkers.value.map {
-                    if (it.equals(oldTrim, ignoreCase = true)) newTrim else it
-                }.toSet()
-                val editor = sharedPrefs.edit()
-                    .putStringSet("registered_users", usersSet)
-                    .putStringSet("archived_workers", archived)
-                if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
-                    editor.putString("active_user", newTrim)
-                }
-                if (sharedPrefs.getString("default_account_name", null).equals(oldTrim, ignoreCase = true)) {
-                    editor.putString("default_account_name", newTrim)
-                }
-                editor.apply()
-
-                val newRepo = getRepoForUser(newTrim)
+    /**
+     * Performs an atomic employee rename preserving:
+     * - canonical cloud sync worker key alias (prevents duplicate Supabase worker records),
+     * - locked employeeNumber,
+     * - all local transactions/histories/leaves/closures in the Room DB,
+     * - registered_users, active_user, default_account_name, archived_workers so old name never returns on restart.
+     */
+    private suspend fun renameWorkerInternal(oldTrim: String, newTrim: String): Boolean {
+        return try {
+            val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (usersSet.any { it.equals(newTrim, ignoreCase = true) && !it.equals(oldTrim, ignoreCase = true) }) {
                 withContext(Dispatchers.Main) {
-                    _archivedWorkers.value = archived
-                    refreshEmployeeNumbersMap()
-                    registeredUsers.value = usersSet.toList().sorted()
-                    if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
-                        activeUser.value = newTrim
-                        currentRepoFlow.value = newRepo
-                    }
-                    _userNotice.tryEmit("✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ الكامل على الرقم الوظيفي وكافة السجلات")
+                    _userNotice.tryEmit("⚠️ يوجد موظف آخر بنفس الاسم ($newTrim).")
                 }
-            } catch (e: Exception) {
-                Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
+                return false
             }
+
+            val canonicalSyncKey = com.example.util.EmployeeRegistryManager.recordSyncKeyAlias(
+                prefs = sharedPrefs,
+                oldName = oldTrim,
+                newName = newTrim
+            )
+
+            val oldDb = AppDatabase.getDatabaseForUser(getApplication(), oldTrim)
+            val oldSettings = oldDb.salaryDao().getSalarySettingsDirect() ?: SalarySettings(id = 1, employeeName = oldTrim)
+            val lockedNumber = oldSettings.employeeNumber
+            val updatedSettings = oldSettings.copy(
+                employeeName = newTrim,
+                employeeNumber = lockedNumber,
+                updatedAt = System.currentTimeMillis(),
+                syncState = "PENDING"
+            )
+            oldDb.salaryDao().insertOrUpdateSalarySettings(updatedSettings)
+            SyncManager.enqueueWorkerSettings(getApplication(), canonicalSyncKey, updatedSettings)
+
+            com.example.util.EmployeeRegistryManager.transferNumberOnRename(
+                prefs = sharedPrefs,
+                oldName = oldTrim,
+                newName = newTrim,
+                fallbackNumber = lockedNumber
+            )
+
+            // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves/closures stay intact
+            val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
+            val newDbName = AppDatabase.getDatabaseNameForUser(newTrim)
+            if (oldDbName != newDbName) {
+                AppDatabase.checkpointAndCloseForUser(getApplication(), oldTrim)
+                AppDatabase.closeDatabaseForUser(newTrim)
+                val oldFile = getApplication<Application>().getDatabasePath(oldDbName)
+                val newFile = getApplication<Application>().getDatabasePath(newDbName)
+                if (oldFile.exists()) {
+                    AppDatabase.copyFileAtomic(oldFile, newFile, verifySqliteHeader = false)
+                    oldFile.delete()
+                    File(oldFile.path + "-wal").delete()
+                    File(oldFile.path + "-shm").delete()
+                    File(oldFile.path + "-journal").delete()
+                }
+            }
+
+            usersSet.removeAll { it.equals(oldTrim, ignoreCase = true) }
+            usersSet.add(newTrim)
+            val archived = _archivedWorkers.value.map {
+                if (it.equals(oldTrim, ignoreCase = true)) newTrim else it
+            }.toSet()
+            val editor = sharedPrefs.edit()
+                .putStringSet("registered_users", usersSet)
+                .putStringSet("archived_workers", archived)
+            if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
+                editor.putString("active_user", newTrim)
+            }
+            if (sharedPrefs.getString("default_account_name", null).equals(oldTrim, ignoreCase = true)) {
+                editor.putString("default_account_name", newTrim)
+            }
+            editor.commit()
+
+            val newRepo = getRepoForUser(newTrim)
+            withContext(Dispatchers.Main) {
+                _archivedWorkers.value = archived
+                refreshEmployeeNumbersMap()
+                registeredUsers.value = usersSet.toList().sorted()
+                if (activeUser.value.equals(oldTrim, ignoreCase = true)) {
+                    activeUser.value = newTrim
+                    currentRepoFlow.value = newRepo
+                }
+                _userNotice.tryEmit("✅ تم تعديل اسم الموظف إلى ($newTrim) مع الحفاظ الكامل على الرقم الوظيفي وكافة السجلات")
+            }
+            true
+        } catch (e: Exception) {
+            Log.e("SalaryViewModel", "Error renaming worker $oldTrim -> $newTrim", e)
+            false
         }
     }
 
@@ -4025,7 +4044,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 requestedCurrency
             }
 
-            val targetWorkerForSync = employeeName.ifBlank { activeUser.value }
+            val oldActiveKey = activeUser.value?.trim()?.takeIf { it.isNotBlank() } ?: current.employeeName.trim()
+            val targetWorkerForSync = com.example.util.EmployeeRegistryManager.resolveSyncKey(sharedPrefs, oldActiveKey)
 
             // Check if monthly salary rate changed mid-period after active elapsed work
             var finalOpeningBalance = MoneyUtils.roundMoney2(openingBalance)
@@ -4122,17 +4142,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             )
             repository.insertOrUpdateSalarySettings(updated)
             SyncManager.enqueueWorkerSettings(getApplication(), targetWorkerForSync, updated)
-            // Keep registry number synced if worker name was edited
-            val oldName = current.employeeName.trim()
+            // Keep registered_users, active_user, DB filename, registry number & cloud sync alias in sync when name changes
+            val oldName = oldActiveKey.trim()
             val newName = employeeName.trim()
-            if (oldName.isNotBlank() && newName.isNotBlank() && oldName != newName) {
-                com.example.util.EmployeeRegistryManager.transferNumberOnRename(
-                    prefs = sharedPrefs,
-                    oldName = oldName,
-                    newName = newName,
-                    fallbackNumber = current.employeeNumber
-                )
-                refreshEmployeeNumbersMap()
+            if (oldName.isNotBlank() && newName.isNotBlank() && !oldName.equals(newName, ignoreCase = true)) {
+                renameWorkerInternal(oldName, newName)
             }
 
             if (resolvedWorkMode != "PIECE" && resolvedSalary > 0.0) {
@@ -4387,7 +4401,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
                 "DEPOSIT" -> "تم تسجيل إيداع للحساب بقيمة $amountInWords $cur"
                 "ABSENCE" -> {
-                    val spendingNote = if (withSpending) " (مع صرفية)" else " (بدون صرفية - لا يؤثر على الحساب)"
+                    val spendingNote = if (withSpending) " (مع الصرفة)" else " (بدون صرفة - لا يؤثر على الحساب)"
                     if (amount >= 12.0 || amount <= 0.0) {
                         "تم تسجيل غياب يوم كامل$spendingNote"
                     } else {
@@ -5419,11 +5433,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "") {
+    fun addSpendingHistory(dailyAmount: Double, effectiveStartDate: Long, note: String = "", editingId: Int? = null) {
         viewModelScope.launch {
             if (!enforceWriteAccess()) return@launch
-            if (dailyAmount <= 0.0) {
-                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح أكبر من الصفر")
+            if (dailyAmount < 0.0) {
+                _userNotice.tryEmit("⚠️ يرجى إدخال مبلغ صرفية صحيح (صفر أو أكثر)")
                 return@launch
             }
             val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
@@ -5433,7 +5447,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             val existingList = repository.getAllSpendingHistoriesDirect()
 
             // Preserve baseline old spending so previous periods are NEVER recalculated with the new amount
-            if (currentSettings.standardSpendingAmount > 0.0 &&
+            if (editingId == null &&
+                currentSettings.standardSpendingAmount > 0.0 &&
                 effectiveMidnight > startMidnight &&
                 existingList.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }
             ) {
@@ -5446,16 +5461,20 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 SyncManager.enqueueSpendingHistory(getApplication(), activeUser.value, baseline)
             }
 
-            val existingSameDay = existingList.firstOrNull {
-                !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
+            val existingTarget = if (editingId != null) {
+                existingList.firstOrNull { !it.isDeleted && it.id == editingId }
+            } else {
+                existingList.firstOrNull {
+                    !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) == effectiveMidnight
+                }
             }
             val roundedAmount = MoneyUtils.roundMoney2(dailyAmount)
             val history = SpendingHistory(
-                id = existingSameDay?.id ?: 0,
+                id = existingTarget?.id ?: 0,
                 dailyAmount = roundedAmount,
                 effectiveStartDate = effectiveMidnight,
                 note = note.trim(),
-                clientUuid = existingSameDay?.clientUuid ?: UUID.randomUUID().toString(),
+                clientUuid = existingTarget?.clientUuid ?: UUID.randomUUID().toString(),
                 updatedAt = System.currentTimeMillis(),
                 syncState = "PENDING"
             )
@@ -5465,7 +5484,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             // Sync settings.standardSpendingAmount ONLY to the rate effective TODAY (keep future changes scheduled)
             val histories = repository.getAllSpendingHistoriesDirect()
             val effectiveTodayAmount = SalaryCalculationEngine.resolveSpendingAmountForDay(todayMidnight, currentSettings, histories)
-            if (effectiveTodayAmount > 0.0 && kotlin.math.abs(effectiveTodayAmount - currentSettings.standardSpendingAmount) > 0.01) {
+            if (effectiveTodayAmount >= 0.0 && kotlin.math.abs(effectiveTodayAmount - currentSettings.standardSpendingAmount) > 0.01) {
                 val updatedSettings = currentSettings.copy(
                     standardSpendingAmount = MoneyUtils.roundMoney2(effectiveTodayAmount),
                     updatedAt = System.currentTimeMillis(),
@@ -5474,7 +5493,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 repository.insertOrUpdateSalarySettings(updatedSettings)
                 SyncManager.enqueueWorkerSettings(getApplication(), activeUser.value, updatedSettings)
             }
-            _userNotice.tryEmit("✅ تم حفظ تحديث الصرفية للفترة المحددة دون التأثير على الفترات السابقة")
+            val msg = if (editingId != null) {
+                "✅ تم تعديل سجل الصرفية مع الحفاظ على دقة الفترات الأخرى"
+            } else {
+                "✅ تم حفظ تحديث الصرفية للفترة المحددة دون التأثير على الفترات السابقة"
+            }
+            _userNotice.tryEmit(msg)
         }
     }
 

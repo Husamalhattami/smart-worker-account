@@ -218,6 +218,64 @@ object WorkScheduleResolver {
     }
 
     /**
+     * Compact Arabic summary for a set of days (e.g., "السبت - الخميس" or "الجمعة").
+     */
+    fun daysSummaryAr(daysOfWeek: Set<Int>): String {
+        val ordered = ARABIC_WEEK_DAYS.map { it.first }
+        val indices = daysOfWeek.mapNotNull { dow -> ordered.indexOf(dow).takeIf { it >= 0 } }.sorted()
+        if (indices.isEmpty()) return ""
+        if (indices.size == 7) return "جميع أيام الأسبوع (السبت - الجمعة)"
+        val isContiguous = indices.zipWithNext().all { (a, b) -> b == a + 1 }
+        return if (isContiguous && indices.size >= 3) {
+            "${ARABIC_WEEK_DAYS[indices.first()].second} - ${ARABIC_WEEK_DAYS[indices.last()].second}"
+        } else {
+            indices.joinToString("، ") { ARABIC_WEEK_DAYS[it].second }
+        }
+    }
+
+    /**
+     * Groups saved per-day or multi-day schedules into clean schedule cards sharing
+     * the same (isActive, hoursPerDay) so the multi-group Add UI stays concise and
+     * backward-compatible with earlier 7-day entries.
+     */
+    fun groupSchedulesByHoursAndState(schedules: List<WeeklyWorkSchedule>): List<WeeklyWorkSchedule> {
+        val nonDeleted = schedules.filter { !it.isDeleted && it.daysOfWeek.isNotEmpty() }
+        if (nonDeleted.isEmpty()) return emptyList()
+        // If entries are already multi-day groups (any entry covers >1 day), preserve them cleanly
+        if (nonDeleted.any { it.daysOfWeek.size > 1 }) {
+            return nonDeleted.sortedBy { s ->
+                val ordered = ARABIC_WEEK_DAYS.map { it.first }
+                s.daysOfWeek.minOfOrNull { ordered.indexOf(it).let { idx -> if (idx >= 0) idx else 99 } } ?: 99
+            }
+        }
+        val ordered = ARABIC_WEEK_DAYS.map { it.first }
+        val byKey = linkedMapOf<Pair<Boolean, Double>, MutableSet<Int>>()
+        nonDeleted
+            .sortedBy { s -> s.daysOfWeek.minOfOrNull { ordered.indexOf(it).let { idx -> if (idx >= 0) idx else 99 } } ?: 99 }
+            .forEach { s ->
+                val active = s.isActive && s.hoursPerDay > 0.0
+                val hrs = if (active) s.hoursPerDay else 0.0
+                val key = active to hrs
+                byKey.getOrPut(key) { linkedSetOf() }.addAll(s.daysOfWeek)
+            }
+        return byKey.entries.mapIndexed { idx, (key, days) ->
+            val (active, hrs) = key
+            val hrLabel = if (hrs % 1.0 == 0.0) "${hrs.toInt()}" else String.format(java.util.Locale.US, "%.1f", hrs)
+            val name = if (active) "دوام $hrLabel ساعة" else "عطلة أسبوعية"
+            WeeklyWorkSchedule(
+                clientUuid = "grp-${idx + 1}-${if (active) hrLabel else "off"}",
+                name = name,
+                hoursPerDay = hrs,
+                daysOfWeek = days,
+                isActive = active,
+                updatedAt = System.currentTimeMillis(),
+                syncState = "LOCAL",
+                isDeleted = false
+            )
+        }
+    }
+
+    /**
      * Validates an entire schedule list (e.g., 7-day editor save) preventing duplicate days
      * across active/holiday entries and ensuring working days have hours in 0.5..24.0.
      */

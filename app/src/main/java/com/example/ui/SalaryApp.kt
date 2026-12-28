@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import com.example.BuildConfig
 import com.example.util.AbsenceUtils
 import com.example.util.LeaveUtils
@@ -302,6 +303,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var isAppUnlocked by remember { mutableStateOf(false) }
     var userRequestedAccountSwitch by remember { mutableStateOf(false) }
+    var showEmployeesFromHub by remember { mutableStateOf(false) }
     var hasRecordPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -478,34 +480,43 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         ) {
             CircularProgressIndicator(color = EmeraldGreen)
         }
-    } else if (!guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
+    } else if (!guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true && !showEmployeesFromHub) {
         AccountTypeOnboardingScreen(
             selectedTier = guestTrialState.selectedAccountTier,
             trialPolicy = trialPolicyState,
             isTierLocked = guestTrialState.isTrialTierLocked,
             onSelectTier = { tier -> viewModel.selectOnboardingAccountType(tier) },
             onStartFreeTrial = { tier ->
+                showEmployeesFromHub = false
                 viewModel.startFreeGuestTrial(tier)
             },
             onOpenAuth = { tier ->
+                showEmployeesFromHub = false
                 viewModel.confirmOnboardingForAuth(tier)
                 viewModel.clearCloudAuthError()
                 showCloudAuthDialog = true
+            },
+            onOpenEmployees = {
+                showEmployeesFromHub = true
             },
             onOpenBackupRestore = {
                 viewModel.refreshSavedBackupFiles()
                 showBackupDialog = true
             }
         )
-    } else if (userRequestedAccountSwitch || activeUser.isNullOrBlank() || settingsState?.employeeName.isNullOrBlank() || registeredUsers.isEmpty()) {
+    } else if (showEmployeesFromHub || userRequestedAccountSwitch || activeUser.isNullOrBlank() || settingsState?.employeeName.isNullOrBlank() || registeredUsers.isEmpty()) {
         WelcomeLoginScreen(
             registeredUsers = registeredUsers,
             alwaysOpenDefaultAccount = alwaysOpenDefaultAccount,
             cloudAccount = localAccountState,
+            onBackToHub = if (showEmployeesFromHub && !guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
+                { showEmployeesFromHub = false }
+            } else null,
             onToggleAlwaysOpen = { enabled, targetUser ->
                 viewModel.setAlwaysOpenDefaultAccount(enabled, targetUser)
             },
             onLogin = { userName, rememberAlways ->
+                showEmployeesFromHub = false
                 userRequestedAccountSwitch = false
                 hasGreeted = false
                 if (rememberAlways) {
@@ -516,6 +527,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 viewModel.loginUser(userName)
             },
             onRegister = { name, salary, startDate, currency, standardSpending, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, openingBalance, rememberAlways, workMode, initialPieces ->
+                showEmployeesFromHub = false
                 userRequestedAccountSwitch = false
                 hasGreeted = false
                 if (rememberAlways) {
@@ -1400,6 +1412,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             },
             onArchiveWorker = { name -> viewModel.archiveWorker(name) },
             onUnarchiveWorker = { name -> viewModel.unarchiveWorker(name) },
+            onRenameWorker = { oldName, newName -> viewModel.renameWorker(oldName, newName) },
             onUpgradeEnterprise = {
                 showWorkerAccountsDialog = false
                 viewModel.openSubscriptionPaywall()
@@ -1942,8 +1955,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showSpendingHistoryDialog = false
                 viewModel.openSubscriptionPaywall()
             },
-            onAddHistory = { dailyAmount, effectiveStartDate, note ->
-                viewModel.addSpendingHistory(dailyAmount, effectiveStartDate, note)
+            onAddHistory = { dailyAmount, effectiveStartDate, note, editingId ->
+                viewModel.addSpendingHistory(dailyAmount, effectiveStartDate, note, editingId)
             },
             onDeleteHistory = { id ->
                 viewModel.deleteSpendingHistory(id)
@@ -2043,6 +2056,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         EditTransactionDialog(
             transaction = tx,
             currency = settingsState?.currency ?: "ريال يمني",
+            weeklySchedules = activeWeeklySchedules,
             onDismiss = { editingTransaction = null },
             onSave = { updatedTx ->
                 AdMobManager.showInterstitial(activity) {
@@ -3333,7 +3347,7 @@ fun TransactionItem(
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
         "DRAW" -> "سحبية"
-        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع صرفية)" else "تسجيل غياب (بدون صرفية)"
+        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع الصرفة)" else "تسجيل غياب (بدون صرفة)"
         "DEPOSIT" -> "إيداع للحساب"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
@@ -4202,8 +4216,8 @@ fun AddTransactionDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val spendingOptions = listOf(
-                            Triple(true, "مع صرفية", "absence_with_spending_option"),
-                            Triple(false, "بدون صرفية", "absence_without_spending_option")
+                            Triple(true, "مع الصرفة", "absence_with_spending_option"),
+                            Triple(false, "بدون صرفة", "absence_without_spending_option")
                         )
                         spendingOptions.forEach { (isWith, label, tag) ->
                             val isSel = absenceWithSpending == isWith
@@ -6483,22 +6497,33 @@ fun DatePickerDialogHelper(
 fun EditTransactionDialog(
     transaction: Transaction,
     currency: String,
+    weeklySchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (Transaction) -> Unit,
     onDelete: (Transaction) -> Unit
 ) {
-    var amountInput by remember {
+    val fullDayHours = remember(transaction.timestamp, weeklySchedules) {
+        val scheduled = com.example.util.WorkScheduleResolver
+            .resolveForDay(transaction.timestamp, weeklySchedules)
+            .effectiveHours
+        if (scheduled > 0.0) scheduled else 12.0
+    }
+    val fullDayHoursLabel = remember(fullDayHours) {
+        if (fullDayHours % 1.0 == 0.0) fullDayHours.toInt().toString()
+        else String.format(Locale.US, "%.1f", fullDayHours)
+    }
+    var amountInput by remember(transaction.id, fullDayHours) {
         mutableStateOf(
             if (transaction.type == "ABSENCE") {
-                if (transaction.amount >= 12.0 || transaction.amount <= 0.0) "12"
+                if (transaction.amount >= fullDayHours || transaction.amount <= 0.0) fullDayHoursLabel
                 else AbsenceUtils.formatAbsenceHoursForInput(transaction.amount)
             } else {
                 transaction.amount.toInt().toString()
             }
         )
     }
-    var editAbsenceIsFullDay by remember(transaction.id) {
-        mutableStateOf(transaction.type == "ABSENCE" && (transaction.amount >= 12.0 || transaction.amount <= 0.0))
+    var editAbsenceIsFullDay by remember(transaction.id, fullDayHours) {
+        mutableStateOf(transaction.type == "ABSENCE" && (transaction.amount >= fullDayHours || transaction.amount <= 0.0))
     }
     var editAbsenceWithSpending by remember(transaction.id) {
         mutableStateOf(transaction.withSpending)
@@ -6668,7 +6693,7 @@ fun EditTransactionDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(Pair(true, "يوم كامل (١٢ ساعة)"), Pair(false, "ساعات محددة")).forEach { (isFull, label) ->
+                            listOf(Pair(true, "يوم كامل ($fullDayHoursLabel ساعة)"), Pair(false, "ساعات محددة")).forEach { (isFull, label) ->
                                 val isSel = editAbsenceIsFullDay == isFull
                                 Box(
                                     modifier = Modifier
@@ -6685,7 +6710,7 @@ fun EditTransactionDialog(
                                         )
                                         .clickable {
                                             editAbsenceIsFullDay = isFull
-                                            if (isFull) amountInput = "12"
+                                            if (isFull) amountInput = fullDayHoursLabel
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -6739,7 +6764,7 @@ fun EditTransactionDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(Pair(true, "مع صرفية"), Pair(false, "بدون صرفية")).forEach { (isWith, label) ->
+                            listOf(Pair(true, "مع الصرفة"), Pair(false, "بدون صرفة")).forEach { (isWith, label) ->
                                 val isSel = editAbsenceWithSpending == isWith
                                 val activeColor = if (isWith) AmberOrange else EarnedBlue
                                 Box(
@@ -6852,7 +6877,7 @@ fun EditTransactionDialog(
                             )
                         } else {
                             val parsedVal = if (transaction.type == "ABSENCE") {
-                                if (editAbsenceIsFullDay) 12.0 else AbsenceUtils.parseAbsenceHours(amountInput)
+                                if (editAbsenceIsFullDay) fullDayHours else AbsenceUtils.parseAbsenceHours(amountInput)
                             } else {
                                 amountInput.toDoubleOrNull() ?: transaction.amount
                             }
@@ -7154,6 +7179,7 @@ fun WorkerAccountsDialog(
     onRequireSubscription: () -> Unit = {},
     onArchiveWorker: (String) -> Unit = {},
     onUnarchiveWorker: (String) -> Unit = {},
+    onRenameWorker: (String, String) -> Unit = { _, _ -> },
     onUpgradeEnterprise: () -> Unit = {},
     nextEmployeeNumber: Int = com.example.util.EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER,
     employeeNumbers: Map<String, Int> = emptyMap(),
@@ -7165,6 +7191,9 @@ fun WorkerAccountsDialog(
     val canAddMoreWorkers = canWriteOperations && activeWorkersList.size < maxAllowedWorkers
     var showCreateForm by remember { mutableStateOf(canWriteOperations && registeredUsers.isEmpty()) }
     var userToDelete by remember { mutableStateOf<String?>(null) }
+    var workerToRename by remember { mutableStateOf<String?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var renameError by remember { mutableStateOf<String?>(null) }
 
     var nameInput by remember { mutableStateOf("") }
     var employeeNumberInput by remember(nextEmployeeNumber) { mutableStateOf(nextEmployeeNumber.toString()) }
@@ -7260,6 +7289,93 @@ fun WorkerAccountsDialog(
             },
             dismissButton = {
                 TextButton(onClick = { userToDelete = null }) {
+                    Text("إلغاء", color = LocalAppColors.current.textSub)
+                }
+            }
+        )
+    }
+
+    if (workerToRename != null) {
+        val currentOldName = workerToRename!!
+        val empNo = employeeNumbers[currentOldName]
+        AlertDialog(
+            onDismissRequest = {
+                workerToRename = null
+                renameError = null
+            },
+            containerColor = LocalAppColors.current.surface,
+            title = {
+                Text(
+                    text = "تعديل اسم الموظف",
+                    color = LocalAppColors.current.text,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (empNo != null) {
+                            "سيتم تحديث اسم الموظف (رقم وظيفي #$empNo) مع الحفاظ على جميع السجلات والعمليات المالية."
+                        } else {
+                            "سيتم تحديث اسم الموظف مع الحفاظ على الرقم الوظيفي وجميع السجلات والعمليات المالية."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.textSub
+                    )
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = {
+                            renameInput = it
+                            renameError = null
+                        },
+                        label = { Text("الاسم الجديد") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("rename_worker_input")
+                    )
+                    renameError?.let { err ->
+                        Text(
+                            text = "⚠️ $err",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CrimsonRed
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = renameInput.trim()
+                        when {
+                            trimmed.isEmpty() -> renameError = "يرجى إدخال اسم صحيح."
+                            trimmed.equals(currentOldName, ignoreCase = false) -> {
+                                workerToRename = null
+                                renameError = null
+                            }
+                            registeredUsers.any { !it.equals(currentOldName, ignoreCase = false) && it.equals(trimmed, ignoreCase = true) } -> {
+                                renameError = "يوجد موظف آخر مسجل بهذا الاسم بالفعل."
+                            }
+                            else -> {
+                                onRenameWorker(currentOldName, trimmed)
+                                workerToRename = null
+                                renameError = null
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                    modifier = Modifier.testTag("confirm_rename_worker_button")
+                ) {
+                    Text("حفظ الاسم", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        workerToRename = null
+                        renameError = null
+                    }
+                ) {
                     Text("إلغاء", color = LocalAppColors.current.textSub)
                 }
             }
@@ -7544,17 +7660,16 @@ fun WorkerAccountsDialog(
                                     }
                                 )
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(
                                             imageVector = if (isLockedForSwitch) Icons.Default.Lock else Icons.Default.Person,
@@ -7565,7 +7680,7 @@ fun WorkerAccountsDialog(
                                                 else -> EarnedBlue
                                             }
                                         )
-                                        Column {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = user,
                                                 style = MaterialTheme.typography.bodyMedium,
@@ -7591,7 +7706,11 @@ fun WorkerAccountsDialog(
                                         }
                                     }
 
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         if (!isActive) {
                                             Button(
                                                 onClick = { onLogin(user) },
@@ -7601,8 +7720,10 @@ fun WorkerAccountsDialog(
                                                     disabledContainerColor = LocalAppColors.current.border
                                                 ),
                                                 shape = RoundedCornerShape(10.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                modifier = Modifier.testTag("switch_worker_button_$user")
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("switch_worker_button_$user")
                                             ) {
                                                 Text(
                                                     text = if (isLockedForSwitch) "مقفل" else "تبديل",
@@ -7611,6 +7732,21 @@ fun WorkerAccountsDialog(
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                if (!canWriteOperations) {
+                                                    onRequireSubscription()
+                                                } else {
+                                                    workerToRename = user
+                                                    renameInput = user
+                                                    renameError = null
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("rename_worker_button_$user")
+                                        ) {
+                                            Icon(imageVector = Icons.Default.Edit, contentDescription = "تعديل اسم الموظف", tint = EarnedBlue)
                                         }
 
                                         if (activeWorkersList.size > 1 && !isLockedForSwitch) {
@@ -8742,8 +8878,12 @@ fun WelcomeLoginScreen(
     onOpenLocalBackupRestore: (() -> Unit)? = null,
     cloudAccount: com.example.sync.LocalAccountEntity? = null,
     onOpenAccountSync: (() -> Unit)? = null,
-    onOpenAdminDashboard: (() -> Unit)? = null
+    onOpenAdminDashboard: (() -> Unit)? = null,
+    onBackToHub: (() -> Unit)? = null
 ) {
+    if (onBackToHub != null) {
+        BackHandler { onBackToHub() }
+    }
     val context = LocalContext.current
     var rememberChoice by remember(alwaysOpenDefaultAccount) { mutableStateOf(alwaysOpenDefaultAccount) }
     var nameInput by remember { mutableStateOf("") }
@@ -8795,7 +8935,33 @@ fun WelcomeLoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(modifier = Modifier.height(20.dp))
+            if (onBackToHub != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    TextButton(
+                        onClick = onBackToHub,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("employees_back_to_hub_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "العودة لأنواع الحسابات",
+                            tint = EarnedBlue
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "أنواع الحسابات",
+                            color = EarnedBlue,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(20.dp))
+            }
             
             // App Logo or Icon
             Box(
@@ -10794,7 +10960,7 @@ fun SpendingHistoryDialog(
     currency: String,
     canWriteOperations: Boolean = true,
     onRequireSubscription: () -> Unit = {},
-    onAddHistory: (dailyAmount: Double, effectiveStartDate: Long, note: String) -> Unit,
+    onAddHistory: (dailyAmount: Double, effectiveStartDate: Long, note: String, editingId: Int?) -> Unit,
     onDeleteHistory: (id: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -10802,6 +10968,7 @@ fun SpendingHistoryDialog(
     var noteInput by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
+    var editingHistoryId by remember { mutableStateOf<Int?>(null) }
 
     val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
     val todayStartMs = remember { startOfTodayMs() }
@@ -10887,12 +11054,38 @@ fun SpendingHistoryDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.End
                 ) {
-                    Text(
-                        text = "إضافة تحديث صرفية جديد:",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = CrimsonRed
-                    )
+                    if (editingHistoryId != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    editingHistoryId = null
+                                    amountInput = ""
+                                    noteInput = ""
+                                    selectedDateMs = startOfTodayMs()
+                                },
+                                modifier = Modifier.testTag("spending_history_cancel_edit_button")
+                            ) {
+                                Text("إلغاء التعديل", color = LocalAppColors.current.textSub)
+                            }
+                            Text(
+                                text = "✏️ تعديل سجل بتاريخ ${sdf.format(Date(selectedDateMs))}:",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EarnedBlue
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "إضافة تحديث صرفية جديد:",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CrimsonRed
+                        )
+                    }
 
                     OutlinedTextField(
                         value = amountInput,
@@ -10994,9 +11187,11 @@ fun SpendingHistoryDialog(
                             }
                             val amt = amountInput.toDoubleOrNull()
                             if (amt != null && amt >= 0) {
-                                onAddHistory(amt, selectedDateMs, noteInput)
+                                onAddHistory(amt, selectedDateMs, noteInput, editingHistoryId)
+                                editingHistoryId = null
                                 amountInput = ""
                                 noteInput = ""
+                                selectedDateMs = startOfTodayMs()
                             }
                         },
                         modifier = Modifier
@@ -11004,12 +11199,20 @@ fun SpendingHistoryDialog(
                             .heightIn(min = 48.dp)
                             .testTag("spending_history_save_button"),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (canWriteOperations) CrimsonRed else CrimsonRed.copy(alpha = 0.7f)
+                            containerColor = when {
+                                !canWriteOperations -> CrimsonRed.copy(alpha = 0.7f)
+                                editingHistoryId != null -> EarnedBlue
+                                else -> CrimsonRed
+                            }
                         ),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            text = if (canWriteOperations) "➕ حفظ تحديث الصرفية" else "اشترك للإضافة 🔒",
+                            text = when {
+                                !canWriteOperations -> "اشترك للإضافة 🔒"
+                                editingHistoryId != null -> "💾 حفظ التعديل"
+                                else -> "➕ حفظ تحديث الصرفية"
+                            },
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
@@ -11067,17 +11270,51 @@ fun SpendingHistoryDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (activeHistories.size > 1) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
                                             onClick = {
-                                                if (!canWriteOperations) onRequireSubscription() else onDeleteHistory(hist.id)
-                                            }
+                                                if (!canWriteOperations) {
+                                                    onRequireSubscription()
+                                                } else {
+                                                    editingHistoryId = hist.id
+                                                    amountInput = if (hist.dailyAmount % 1.0 == 0.0) {
+                                                        hist.dailyAmount.toInt().toString()
+                                                    } else {
+                                                        hist.dailyAmount.toString()
+                                                    }
+                                                    selectedDateMs = hist.effectiveStartDate
+                                                    noteInput = hist.note
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("edit_spending_history_${hist.id}")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = "حذف تحديث الصرفية",
-                                                tint = CrimsonRed
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "تعديل سجل الصرفية",
+                                                tint = EarnedBlue
                                             )
+                                        }
+                                        if (activeHistories.size > 1) {
+                                            IconButton(
+                                                onClick = {
+                                                    if (!canWriteOperations) {
+                                                        onRequireSubscription()
+                                                    } else {
+                                                        if (editingHistoryId == hist.id) {
+                                                            editingHistoryId = null
+                                                            amountInput = ""
+                                                            noteInput = ""
+                                                        }
+                                                        onDeleteHistory(hist.id)
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = "حذف تحديث الصرفية",
+                                                    tint = CrimsonRed
+                                                )
+                                            }
                                         }
                                     }
                                     Column(

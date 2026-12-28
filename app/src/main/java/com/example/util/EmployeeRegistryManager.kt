@@ -274,4 +274,56 @@ object EmployeeRegistryManager {
             )
         }
     }
+
+    // --- Canonical cloud sync worker-key aliases across renames (local-only, no DB/SQL change) ---
+    private const val KEY_SYNC_KEY_ALIASES = "employee_sync_key_aliases_json"
+
+    fun readSyncKeyAliases(prefs: SharedPreferences): MutableMap<String, String> {
+        val raw = prefs.getString(KEY_SYNC_KEY_ALIASES, null).orEmpty()
+        if (raw.isBlank()) return mutableMapOf()
+        val result = mutableMapOf<String, String>()
+        return try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next().trim()
+                val v = obj.optString(k, "").trim()
+                if (k.isNotBlank() && v.isNotBlank()) result[k.lowercase()] = v
+            }
+            result
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+    }
+
+    /**
+     * Resolves the original canonical Supabase local_worker_key for a renamed worker.
+     */
+    fun resolveSyncKey(prefs: SharedPreferences, workerName: String): String {
+        val trimmed = workerName.trim()
+        if (trimmed.isBlank()) return ""
+        val aliases = readSyncKeyAliases(prefs)
+        return aliases[trimmed.lowercase()]?.takeIf { it.isNotBlank() } ?: trimmed
+    }
+
+    /**
+     * Records oldName -> newName alias while keeping the very first original sync key intact
+     * across chained renames ("عامل فلان" -> "أحمد" -> "أحمد علي" all keep "عامل فلان").
+     */
+    fun recordSyncKeyAlias(prefs: SharedPreferences, oldName: String, newName: String): String {
+        val oldTrim = oldName.trim()
+        val newTrim = newName.trim()
+        if (oldTrim.isBlank() || newTrim.isBlank()) return newTrim.ifBlank { oldTrim }
+        val aliases = readSyncKeyAliases(prefs)
+        val canonical = aliases[oldTrim.lowercase()]?.takeIf { it.isNotBlank() } ?: oldTrim
+        if (!newTrim.equals(canonical, ignoreCase = true)) {
+            aliases[newTrim.lowercase()] = canonical
+        } else {
+            aliases.remove(newTrim.lowercase())
+        }
+        val json = JSONObject()
+        aliases.forEach { (k, v) -> json.put(k, v) }
+        prefs.edit().putString(KEY_SYNC_KEY_ALIASES, json.toString()).apply()
+        return canonical
+    }
 }

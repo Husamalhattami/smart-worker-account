@@ -45,6 +45,7 @@ fun AccountTypeOnboardingScreen(
     onSelectTier: (String) -> Unit,
     onStartFreeTrial: (String) -> Unit,
     onOpenAuth: (String) -> Unit,
+    onOpenEmployees: (() -> Unit)? = null,
     onOpenBackupRestore: (() -> Unit)? = null
 ) {
     val colors = LocalAppColors.current
@@ -200,6 +201,31 @@ fun AccountTypeOnboardingScreen(
                     color = colors.text,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+
+            if (onOpenEmployees != null) {
+                OutlinedButton(
+                    onClick = onOpenEmployees,
+                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("onboarding_employees_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Groups,
+                        contentDescription = "الموظفين",
+                        tint = EarnedBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "الموظفين",
+                        color = EarnedBlue,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             if (onOpenBackupRestore != null) {
@@ -859,6 +885,7 @@ fun WeeklyWorkSchedulesEntryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WeeklyWorkScheduleEditorDialog(
     title: String,
@@ -868,32 +895,63 @@ fun WeeklyWorkScheduleEditorDialog(
     onSave: (List<WeeklyWorkSchedule>) -> Unit
 ) {
     val colors = LocalAppColors.current
-    val initialExpanded = remember(initialSchedules) {
-        WorkScheduleResolver.expandToSevenDayEntries(initialSchedules)
-    }
-    var enabledMap by remember(initialSchedules) {
-        mutableStateOf(initialExpanded.associate { it.daysOfWeek.first() to it.isActive })
-    }
-    var hoursTextMap by remember(initialSchedules) {
+    var groups by remember(initialSchedules) {
         mutableStateOf(
-            initialExpanded.associate { entry ->
-                val formatted = if (entry.hoursPerDay % 1.0 == 0.0) {
-                    entry.hoursPerDay.toInt().toString()
+            WorkScheduleResolver.groupSchedulesByHoursAndState(initialSchedules)
+        )
+    }
+    var showGroupForm by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<WeeklyWorkSchedule?>(null) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val assignedDays = remember(groups) {
+        groups.filter { !it.isDeleted }.flatMap { it.daysOfWeek }.toSet()
+    }
+    val unassignedDays = remember(assignedDays) {
+        WorkScheduleResolver.ARABIC_WEEK_DAYS.map { it.first }.filter { it !in assignedDays }
+    }
+    val workingDaysCount = remember(groups) {
+        groups.filter { !it.isDeleted && it.isActive && it.hoursPerDay > 0.0 }
+            .flatMap { it.daysOfWeek }.toSet().size
+    }
+    val holidayDaysCount = remember(groups) {
+        groups.filter { !it.isDeleted && (!it.isActive || it.hoursPerDay <= 0.0) }
+            .flatMap { it.daysOfWeek }.toSet().size
+    }
+    val totalWeeklyHours = remember(groups) {
+        groups.filter { !it.isDeleted && it.isActive && it.hoursPerDay > 0.0 }
+            .sumOf { it.hoursPerDay * it.daysOfWeek.size }
+    }
+    val totalLabel = if (totalWeeklyHours % 1.0 == 0.0) {
+        "${totalWeeklyHours.toInt()}"
+    } else {
+        String.format(java.util.Locale.US, "%.1f", totalWeeklyHours)
+    }
+
+    if (showGroupForm) {
+        val takenByOthers = groups
+            .filter { !it.isDeleted && it.clientUuid != editingGroup?.clientUuid }
+            .flatMap { it.daysOfWeek }
+            .toSet()
+        WorkScheduleGroupFormDialog(
+            existingGroup = editingGroup,
+            takenDaysByOtherGroups = takenByOthers,
+            onDismiss = {
+                showGroupForm = false
+                editingGroup = null
+            },
+            onConfirm = { savedGroup ->
+                groups = if (editingGroup == null) {
+                    groups + savedGroup
                 } else {
-                    entry.hoursPerDay.toString()
+                    groups.map { if (it.clientUuid == editingGroup!!.clientUuid) savedGroup else it }
                 }
-                entry.daysOfWeek.first() to formatted
+                showGroupForm = false
+                editingGroup = null
+                localError = null
             }
         )
     }
-    var localError by remember { mutableStateOf<String?>(null) }
-
-    val workingCount = enabledMap.values.count { it }
-    val holidayCount = 7 - workingCount
-    val totalWeeklyHours = WorkScheduleResolver.ARABIC_WEEK_DAYS.sumOf { (dow, _) ->
-        if (enabledMap[dow] == true) hoursTextMap[dow]?.toDoubleOrNull()?.coerceIn(0.0, 24.0) ?: 0.0 else 0.0
-    }
-    val totalLabel = if (totalWeeklyHours % 1.0 == 0.0) "${totalWeeklyHours.toInt()}" else String.format(java.util.Locale.US, "%.1f", totalWeeklyHours)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -912,7 +970,7 @@ fun WeeklyWorkScheduleEditorDialog(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -940,7 +998,7 @@ fun WeeklyWorkScheduleEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "$workingCount أيام دوام • $holidayCount عطلة أسبوعية • $totalLabel ساعة/أسبوع",
+                        text = "$workingDaysCount أيام دوام • $holidayDaysCount عطلة • $totalLabel ساعة/أسبوع",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         color = EmeraldGreen,
@@ -949,113 +1007,225 @@ fun WeeklyWorkScheduleEditorDialog(
                 }
 
                 // Quick Preset Chips
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     AssistChip(
                         onClick = {
-                            enabledMap = WorkScheduleResolver.ARABIC_WEEK_DAYS.associate { it.first to true }
-                            hoursTextMap = WorkScheduleResolver.ARABIC_WEEK_DAYS.associate { (dow, _) ->
-                                dow to if (dow == java.util.Calendar.FRIDAY) "6" else "12"
-                            }
+                            val now = System.currentTimeMillis()
+                            groups = listOf(
+                                WeeklyWorkSchedule(
+                                    clientUuid = "grp-sat-thu-12",
+                                    name = "دوام 12 ساعة",
+                                    hoursPerDay = 12.0,
+                                    daysOfWeek = setOf(
+                                        java.util.Calendar.SATURDAY,
+                                        java.util.Calendar.SUNDAY,
+                                        java.util.Calendar.MONDAY,
+                                        java.util.Calendar.TUESDAY,
+                                        java.util.Calendar.WEDNESDAY,
+                                        java.util.Calendar.THURSDAY
+                                    ),
+                                    isActive = true,
+                                    updatedAt = now,
+                                    syncState = "LOCAL",
+                                    isDeleted = false
+                                ),
+                                WeeklyWorkSchedule(
+                                    clientUuid = "grp-fri-6",
+                                    name = "دوام الجمعة 6 ساعات",
+                                    hoursPerDay = 6.0,
+                                    daysOfWeek = setOf(java.util.Calendar.FRIDAY),
+                                    isActive = true,
+                                    updatedAt = now,
+                                    syncState = "LOCAL",
+                                    isDeleted = false
+                                )
+                            )
                             localError = null
                         },
-                        label = { Text("12س / الجمعة 6س", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("12س السبت-الخميس + 6س الجمعة", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
                     AssistChip(
                         onClick = {
-                            enabledMap = WorkScheduleResolver.ARABIC_WEEK_DAYS.associate { (dow, _) ->
-                                dow to (dow != java.util.Calendar.FRIDAY)
-                            }
-                            hoursTextMap = WorkScheduleResolver.ARABIC_WEEK_DAYS.associate { it.first to "8" }
+                            val now = System.currentTimeMillis()
+                            groups = listOf(
+                                WeeklyWorkSchedule(
+                                    clientUuid = "grp-sat-thu-8",
+                                    name = "دوام 8 ساعات",
+                                    hoursPerDay = 8.0,
+                                    daysOfWeek = setOf(
+                                        java.util.Calendar.SATURDAY,
+                                        java.util.Calendar.SUNDAY,
+                                        java.util.Calendar.MONDAY,
+                                        java.util.Calendar.TUESDAY,
+                                        java.util.Calendar.WEDNESDAY,
+                                        java.util.Calendar.THURSDAY
+                                    ),
+                                    isActive = true,
+                                    updatedAt = now,
+                                    syncState = "LOCAL",
+                                    isDeleted = false
+                                ),
+                                WeeklyWorkSchedule(
+                                    clientUuid = "grp-fri-off",
+                                    name = "عطلة الجمعة",
+                                    hoursPerDay = 0.0,
+                                    daysOfWeek = setOf(java.util.Calendar.FRIDAY),
+                                    isActive = false,
+                                    updatedAt = now,
+                                    syncState = "LOCAL",
+                                    isDeleted = false
+                                )
+                            )
                             localError = null
                         },
-                        label = { Text("8س (الجمعة عطلة)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("8س السبت-الخميس (الجمعة عطلة)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+
+                // Add Schedule Group Button
+                Button(
+                    onClick = {
+                        editingGroup = null
+                        showGroupForm = true
+                        localError = null
+                    },
+                    enabled = unassignedDays.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("add_work_schedule_group_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "إضافة جدول دوام", tint = Color.White)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (unassignedDays.isNotEmpty()) "إضافة جدول دوام" else "تم تعيين جميع أيام الأسبوع",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
                     )
                 }
 
                 HorizontalDivider(color = colors.border)
 
-                // 7 Independent Day Rows
-                WorkScheduleResolver.ARABIC_WEEK_DAYS.forEach { (dow, label) ->
-                    val isEnabled = enabledMap[dow] == true
-                    val hrsText = hoursTextMap[dow].orEmpty()
+                if (groups.isEmpty()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isEnabled) colors.bg else AmberOrange.copy(alpha = 0.08f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isEnabled) colors.border else AmberOrange.copy(alpha = 0.35f)
-                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.bg,
+                        border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Text(
+                            text = "لا توجد جداول مضافة بعد. اضغط «إضافة جدول دوام» لتحديد ساعات وأيام العمل (أو استخدم نموذجاً سريعاً أعلاه).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSub,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                } else {
+                    groups.forEach { group ->
+                        val isWorking = group.isActive && group.hoursPerDay > 0.0
+                        val hrLabel = if (group.hoursPerDay % 1.0 == 0.0) {
+                            "${group.hoursPerDay.toInt()}"
+                        } else {
+                            String.format(java.util.Locale.US, "%.1f", group.hoursPerDay)
+                        }
+                        val accent = if (isWorking) EmeraldGreen else AmberOrange
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isWorking) colors.bg else AmberOrange.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .testTag("schedule_group_card_${group.clientUuid}")
                         ) {
-                            Switch(
-                                checked = isEnabled,
-                                onCheckedChange = { checked ->
-                                    enabledMap = enabledMap + (dow to checked)
-                                    if (checked && (hoursTextMap[dow]?.toDoubleOrNull() ?: 0.0) <= 0.0) {
-                                        hoursTextMap = hoursTextMap + (dow to if (dow == java.util.Calendar.FRIDAY) "6" else "12")
-                                    }
-                                    localError = null
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = EmeraldGreen
-                                ),
-                                modifier = Modifier.testTag("day_switch_$dow")
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.text
-                                )
-                                Text(
-                                    text = if (isEnabled) "يوم دوام" else "عطلة أسبوعية",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isEnabled) EmeraldGreen else AmberOrange
-                                )
-                            }
-                            if (isEnabled) {
-                                OutlinedTextField(
-                                    value = hrsText,
-                                    onValueChange = { raw ->
-                                        val cleaned = raw
-                                            .replace('٠', '0').replace('١', '1').replace('٢', '2')
-                                            .replace('٣', '3').replace('٤', '4').replace('٥', '5')
-                                            .replace('٦', '6').replace('٧', '7').replace('٨', '8').replace('٩', '9')
-                                            .replace(',', '.')
-                                            .filter { ch -> ch.isDigit() || ch == '.' }
-                                        hoursTextMap = hoursTextMap + (dow to cleaned)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(accent.copy(alpha = 0.14f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isWorking) Icons.Default.Schedule else Icons.Default.BeachAccess,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (group.name.isNotBlank()) group.name else if (isWorking) "دوام $hrLabel ساعة" else "عطلة أسبوعية",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.text
+                                    )
+                                    Text(
+                                        text = WorkScheduleResolver.daysSummaryAr(group.daysOfWeek),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSub
+                                    )
+                                    Text(
+                                        text = if (isWorking) "$hrLabel ساعة / يوم" else "عطلة أسبوعية (بدون خصم)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accent
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingGroup = group
+                                        showGroupForm = true
                                         localError = null
                                     },
-                                    label = { Text("ساعات") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.width(104.dp).testTag("day_hours_input_$dow")
-                                )
-                            } else {
-                                Text(
-                                    text = "بدون خصم",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AmberOrange,
-                                    modifier = Modifier.padding(end = 8.dp)
-                                )
+                                    modifier = Modifier.testTag("edit_schedule_group_${group.clientUuid}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "تعديل الجدول",
+                                        tint = EarnedBlue
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        groups = groups.filterNot { it.clientUuid == group.clientUuid }
+                                        localError = null
+                                    },
+                                    modifier = Modifier.testTag("delete_schedule_group_${group.clientUuid}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "حذف الجدول",
+                                        tint = CrimsonRed
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                if (unassignedDays.isNotEmpty()) {
+                    val unassignedLabel = WorkScheduleResolver.daysSummaryAr(unassignedDays.toSet())
+                    Text(
+                        text = "أيام غير مخصصة بعد: $unassignedLabel (تُعامل كأيام بدون دوام مجدول حتى إضافتها).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberOrange
+                    )
                 }
 
                 localError?.let { err ->
@@ -1069,59 +1239,259 @@ fun WeeklyWorkScheduleEditorDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
                     ) {
                         Text("إلغاء", color = colors.text)
                     }
                     Button(
                         onClick = {
-                            val now = System.currentTimeMillis()
-                            val built = mutableListOf<WeeklyWorkSchedule>()
-                            for ((dow, label) in WorkScheduleResolver.ARABIC_WEEK_DAYS) {
-                                val isEnabled = enabledMap[dow] == true
-                                if (isEnabled) {
-                                    val parsed = hoursTextMap[dow]?.toDoubleOrNull() ?: 0.0
-                                    if (parsed < 0.5 || parsed > 24.0) {
-                                        localError = "ساعات يوم $label يجب أن تكون بين 0.5 و 24 ساعة."
-                                        return@Button
-                                    }
-                                    built.add(
-                                        WeeklyWorkSchedule(
-                                            clientUuid = "day-$dow",
-                                            name = label,
-                                            hoursPerDay = parsed,
-                                            daysOfWeek = setOf(dow),
-                                            isActive = true,
-                                            updatedAt = now,
-                                            syncState = "LOCAL",
-                                            isDeleted = false
-                                        )
-                                    )
-                                } else {
-                                    built.add(
-                                        WeeklyWorkSchedule(
-                                            clientUuid = "day-$dow",
-                                            name = label,
-                                            hoursPerDay = 0.0,
-                                            daysOfWeek = setOf(dow),
-                                            isActive = false,
-                                            updatedAt = now,
-                                            syncState = "LOCAL",
-                                            isDeleted = false
-                                        )
-                                    )
-                                }
+                            if (groups.isEmpty()) {
+                                localError = "يرجى إضافة جدول دوام واحد على الأقل قبل الحفظ."
+                                return@Button
                             }
-                            val check = WorkScheduleResolver.validateScheduleList(built)
+                            val check = WorkScheduleResolver.validateScheduleList(groups)
                             check.onSuccess { onSave(it) }
                                 .onFailure { localError = it.message }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                        modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("save_work_schedule_button")
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_work_schedule_button")
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("حفظ الدوام", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkScheduleGroupFormDialog(
+    existingGroup: WeeklyWorkSchedule?,
+    takenDaysByOtherGroups: Set<Int>,
+    onDismiss: () -> Unit,
+    onConfirm: (WeeklyWorkSchedule) -> Unit
+) {
+    val colors = LocalAppColors.current
+    var isWorkingDay by remember(existingGroup) {
+        mutableStateOf(existingGroup?.let { it.isActive && it.hoursPerDay > 0.0 } ?: true)
+    }
+    var hoursText by remember(existingGroup) {
+        val h = existingGroup?.hoursPerDay?.takeIf { it > 0.0 } ?: 12.0
+        mutableStateOf(if (h % 1.0 == 0.0) h.toInt().toString() else h.toString())
+    }
+    var nameInput by remember(existingGroup) {
+        mutableStateOf(existingGroup?.name.orEmpty())
+    }
+    var selectedDays by remember(existingGroup, takenDaysByOtherGroups) {
+        val initial = existingGroup?.daysOfWeek ?: WorkScheduleResolver.ARABIC_WEEK_DAYS
+            .map { it.first }
+            .filter { it !in takenDaysByOtherGroups }
+            .toSet()
+        mutableStateOf(initial)
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (existingGroup == null) "إضافة جدول دوام جديد" else "تعديل جدول الدوام",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(true to "يوم دوام", false to "عطلة أسبوعية").forEach { (working, label) ->
+                        val isSel = isWorkingDay == working
+                        val accent = if (working) EmeraldGreen else AmberOrange
+                        Surface(
+                            onClick = {
+                                isWorkingDay = working
+                                errorMsg = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSel) accent else colors.bg,
+                            border = BorderStroke(1.dp, if (isSel) accent else colors.border),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag(if (working) "group_type_working" else "group_type_holiday")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text(
+                                    text = label,
+                                    color = if (isSel) Color.White else colors.text,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isWorkingDay) {
+                    OutlinedTextField(
+                        value = hoursText,
+                        onValueChange = { raw ->
+                            val cleaned = raw
+                                .replace('٠', '0').replace('١', '1').replace('٢', '2')
+                                .replace('٣', '3').replace('٤', '4').replace('٥', '5')
+                                .replace('٦', '6').replace('٧', '7').replace('٨', '8').replace('٩', '9')
+                                .replace(',', '.')
+                                .filter { ch -> ch.isDigit() || ch == '.' }
+                            hoursText = cleaned
+                            errorMsg = null
+                        },
+                        label = { Text("عدد ساعات العمل اليومية (0.5 - 24)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("schedule_group_hours_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("اسم المجموعة (اختياري)") },
+                    placeholder = { Text(if (isWorkingDay) "مثلاً: دوام السبت - الخميس" else "مثلاً: عطلة الجمعة") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("schedule_group_name_input")
+                )
+
+                Text(
+                    text = "اختر أيام الأسبوع لهذا الجدول:",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textSub
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WorkScheduleResolver.ARABIC_WEEK_DAYS.forEach { (dow, label) ->
+                        val isTaken = dow in takenDaysByOtherGroups
+                        val isSelected = dow in selectedDays
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isTaken) {
+                                    selectedDays = if (isSelected) selectedDays - dow else selectedDays + dow
+                                    errorMsg = null
+                                }
+                            },
+                            enabled = !isTaken,
+                            label = {
+                                Text(
+                                    text = if (isTaken) "$label (مُستخدم)" else label,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("schedule_group_day_chip_$dow")
+                        )
+                    }
+                }
+
+                errorMsg?.let { err ->
+                    Text(
+                        text = "⚠️ $err",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CrimsonRed
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("إلغاء", color = colors.text)
+                    }
+                    Button(
+                        onClick = {
+                            if (selectedDays.isEmpty()) {
+                                errorMsg = "يرجى اختيار يوم واحد على الأقل."
+                                return@Button
+                            }
+                            val parsedHours = if (isWorkingDay) {
+                                val h = hoursText.toDoubleOrNull() ?: 0.0
+                                if (h < 0.5 || h > 24.0) {
+                                    errorMsg = "ساعات العمل يجب أن تكون بين 0.5 و 24 ساعة."
+                                    return@Button
+                                }
+                                h
+                            } else {
+                                0.0
+                            }
+                            val hrLabel = if (parsedHours % 1.0 == 0.0) {
+                                "${parsedHours.toInt()}"
+                            } else {
+                                String.format(java.util.Locale.US, "%.1f", parsedHours)
+                            }
+                            val finalName = nameInput.trim().ifBlank {
+                                if (isWorkingDay) "دوام $hrLabel ساعة" else "عطلة أسبوعية"
+                            }
+                            onConfirm(
+                                WeeklyWorkSchedule(
+                                    clientUuid = existingGroup?.clientUuid ?: "grp-${java.util.UUID.randomUUID().toString().take(8)}",
+                                    name = finalName,
+                                    hoursPerDay = parsedHours,
+                                    daysOfWeek = selectedDays,
+                                    isActive = isWorkingDay,
+                                    updatedAt = System.currentTimeMillis(),
+                                    syncState = "LOCAL",
+                                    isDeleted = false
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = if (isWorkingDay) EmeraldGreen else AmberOrange),
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_schedule_group_button")
+                    ) {
+                        Text(
+                            text = if (existingGroup == null) "إضافة" else "حفظ التعديل",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
