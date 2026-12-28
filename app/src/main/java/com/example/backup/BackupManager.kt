@@ -536,7 +536,11 @@ object BackupManager {
                     shiftAbsenceSnapshotsJson = com.example.util.LocalShiftSnapshotStore.exportJsonString(
                         prefs,
                         resolvedWorkerName
-                    ).takeIf { it.isNotBlank() }
+                    ).takeIf { it.isNotBlank() },
+                    approvedReportDays = com.example.util.DailyReportApprovalStore.exportApprovedDaysForWorker(
+                        prefs,
+                        resolvedWorkerName
+                    )
                 )
                 totalOperations += wp.activeOperationsCount
                 workerPayloads.add(wp)
@@ -584,7 +588,15 @@ object BackupManager {
                 enterpriseShiftDistributionMode = com.example.util.LocalShiftStore.loadDistributionMode(
                     prefs,
                     com.example.util.WorkScheduleScope.ENTERPRISE
-                ).name
+                ).name,
+                individualShiftDistributionModeUpdatedAt = com.example.util.LocalShiftStore.loadDistributionModeUpdatedAt(
+                    prefs,
+                    com.example.util.WorkScheduleScope.INDIVIDUAL
+                ),
+                enterpriseShiftDistributionModeUpdatedAt = com.example.util.LocalShiftStore.loadDistributionModeUpdatedAt(
+                    prefs,
+                    com.example.util.WorkScheduleScope.ENTERPRISE
+                )
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->
@@ -1914,6 +1926,13 @@ object BackupManager {
                                         rawJson = w.shiftAbsenceSnapshotsJson
                                     )
                                 }
+                                if (w.approvedReportDays.isNotEmpty()) {
+                                    com.example.util.DailyReportApprovalStore.restoreApprovedDaysForWorker(
+                                        prefs = prefs,
+                                        workerKey = w.workerName,
+                                        approvedDaysMs = w.approvedReportDays
+                                    )
+                                }
                             }
 
                             val mergedByLower = linkedMapOf<String, String>()
@@ -1975,7 +1994,9 @@ object BackupManager {
                                 individualShiftsJson = payload.individualWorkShiftsJson,
                                 enterpriseShiftsJson = payload.enterpriseWorkShiftsJson,
                                 individualMode = payload.individualShiftDistributionMode,
-                                enterpriseMode = payload.enterpriseShiftDistributionMode
+                                enterpriseMode = payload.enterpriseShiftDistributionMode,
+                                individualModeUpdatedAt = payload.individualShiftDistributionModeUpdatedAt,
+                                enterpriseModeUpdatedAt = payload.enterpriseShiftDistributionModeUpdatedAt
                             )
 
                             Log.d(
@@ -2036,7 +2057,11 @@ object BackupManager {
                                 isWorkPaused = sObj.optBoolean("isWorkPaused", false),
                                 themeMode = localGlobalPrefs.themeMode,
                                 appLanguage = localGlobalPrefs.appLanguage,
-                                workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" }
+                                workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" },
+                                employeeNumber = sObj.optInt("employeeNumber", 0),
+                                contactPhone = sObj.optString("contactPhone", ""),
+                                contactEmail = sObj.optString("contactEmail", ""),
+                                employeeNotes = sObj.optString("employeeNotes", "")
                             )
                             roomDb.salaryDao().insertOrUpdateSalarySettings(restoredSettings)
                             roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
@@ -2079,7 +2104,8 @@ object BackupManager {
                                             pieceQuantity = tObj.optDouble("pieceQuantity", 0.0),
                                             pieceUnitPrice = tObj.optDouble("pieceUnitPrice", 0.0),
                                             clientUuid = txUuid,
-                                            withSpending = tObj.optBoolean("withSpending", true)
+                                            withSpending = tObj.optBoolean("withSpending", true),
+                                            lockedClosureUuid = tObj.optString("lockedClosureUuid", "").trim().takeIf { it.isNotBlank() }
                                         )
                                     )
                                     totalOps++
@@ -2177,7 +2203,8 @@ object BackupManager {
         val salaryHistories: List<SalaryHistory>,
         val leaves: List<LeaveRecord>,
         val pieceTypes: List<PieceType>,
-        val spendingHistories: List<SpendingHistory> = emptyList()
+        val spendingHistories: List<SpendingHistory> = emptyList(),
+        val accountClosures: List<com.example.util.AccountClosure> = emptyList()
     )
 
     private fun readLegacyWorkerDataFromSqliteCopy(copyFile: File): LegacyWorkerData {
@@ -2188,6 +2215,7 @@ object BackupManager {
         val spendingHistories = mutableListOf<SpendingHistory>()
         val leaves = mutableListOf<LeaveRecord>()
         val pieceTypes = mutableListOf<PieceType>()
+        val accountClosures = mutableListOf<com.example.util.AccountClosure>()
         var detectedName: String? = null
 
         var sqlite: android.database.sqlite.SQLiteDatabase? = null
@@ -2275,6 +2303,10 @@ object BackupManager {
                             themeMode = c.strOrNull("themeMode")?.ifBlank { "SYSTEM" } ?: "SYSTEM",
                             appLanguage = c.strOrNull("appLanguage")?.ifBlank { "ar" } ?: "ar",
                             workMode = c.strOrNull("workMode")?.ifBlank { "MONTHLY" } ?: "MONTHLY",
+                            employeeNumber = c.intOr("employeeNumber", 0),
+                            contactPhone = c.strOrNull("contactPhone").orEmpty(),
+                            contactEmail = c.strOrNull("contactEmail").orEmpty(),
+                            employeeNotes = c.strOrNull("employeeNotes").orEmpty(),
                             updatedAt = c.longOr("updatedAt", now),
                             syncState = "PENDING"
                         )
@@ -2323,7 +2355,8 @@ object BackupManager {
                             updatedAt = c.longOr("updatedAt", now),
                             syncState = "PENDING",
                             isDeleted = false,
-                            withSpending = c.boolOr("withSpending", true)
+                            withSpending = c.boolOr("withSpending", true),
+                            lockedClosureUuid = c.strOrNull("lockedClosureUuid")?.trim()?.takeIf { it.isNotBlank() }
                         )
                         val resolvedUuid = draft.clientUuid.ifBlank {
                             deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))
@@ -2429,6 +2462,40 @@ object BackupManager {
                     }
                 }
             }
+            val acCols = tableCols("account_closures")
+            if (acCols.isNotEmpty()) {
+                sqlite.rawQuery("SELECT * FROM `account_closures`", null).use { c ->
+                    while (c.moveToNext()) {
+                        val periodEnd = c.longOr("periodEndMs", 0L)
+                        if (periodEnd <= 0L) continue
+                        val rawUuid = c.strOrNull("clientUuid")?.trim().orEmpty()
+                        val resolvedUuid = rawUuid.ifBlank {
+                            deterministicLegacyUuid("ac", "${c.strOrNull("workerKey").orEmpty()}|${c.longOr("periodStartMs", 0L)}|$periodEnd")
+                        }
+                        accountClosures.add(
+                            com.example.util.AccountClosure(
+                                clientUuid = resolvedUuid,
+                                workerKey = c.strOrNull("workerKey")?.ifBlank { "default" } ?: "default",
+                                periodStartMs = c.longOr("periodStartMs", 0L),
+                                periodEndMs = periodEnd,
+                                netBalanceCarriedForward = c.dblOr("netBalanceCarriedForward", 0.0),
+                                earnedTotal = c.dblOr("earnedTotal", 0.0),
+                                spendingTotal = c.dblOr("spendingTotal", 0.0),
+                                drawTotal = c.dblOr("drawTotal", 0.0),
+                                depositTotal = c.dblOr("depositTotal", 0.0),
+                                absenceDeductionTotal = c.dblOr("absenceDeductionTotal", 0.0),
+                                settlementTxUuid = c.strOrNull("settlementTxUuid")?.ifBlank { resolvedUuid } ?: resolvedUuid,
+                                note = c.strOrNull("note").orEmpty(),
+                                closedByUserId = c.strOrNull("closedByUserId").orEmpty(),
+                                closedAtMs = c.longOr("closedAtMs", now),
+                                updatedAt = c.longOr("updatedAt", now),
+                                syncState = "PENDING",
+                                isLocked = c.boolOr("isLocked", true)
+                            )
+                        )
+                    }
+                }
+            }
         } finally {
             try {
                 sqlite?.close()
@@ -2444,7 +2511,8 @@ object BackupManager {
             salaryHistories = salaryHistories,
             leaves = leaves,
             pieceTypes = pieceTypes,
-            spendingHistories = spendingHistories
+            spendingHistories = spendingHistories,
+            accountClosures = accountClosures
         )
     }
 
@@ -2482,6 +2550,10 @@ object BackupManager {
             themeMode = sObj.optString("themeMode", "SYSTEM").ifBlank { "SYSTEM" },
             appLanguage = sObj.optString("appLanguage", "ar").ifBlank { "ar" },
             workMode = sObj.optString("workMode", "MONTHLY").ifBlank { "MONTHLY" },
+            employeeNumber = sObj.optInt("employeeNumber", 0),
+            contactPhone = sObj.optString("contactPhone", ""),
+            contactEmail = sObj.optString("contactEmail", ""),
+            employeeNotes = sObj.optString("employeeNotes", ""),
             updatedAt = sObj.optLong("updatedAt", now),
             syncState = "PENDING"
         )
@@ -2526,7 +2598,8 @@ object BackupManager {
                     updatedAt = t.optLong("updatedAt", now),
                     syncState = "PENDING",
                     isDeleted = false,
-                    withSpending = t.optBoolean("withSpending", true)
+                    withSpending = t.optBoolean("withSpending", true),
+                    lockedClosureUuid = t.optString("lockedClosureUuid", "").trim().takeIf { it.isNotBlank() }
                 )
                 val resolvedUuid = draft.clientUuid.ifBlank {
                     deterministicLegacyUuid("tx", CompressedJsonBackupCodec.transactionNaturalKey(draft))
@@ -2629,6 +2702,15 @@ object BackupManager {
             }
         }
 
+        val accountClosures = mutableListOf<com.example.util.AccountClosure>()
+        root.optJSONArray("accountClosures")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                com.example.util.AccountClosure.fromJson(arr.optJSONObject(i))?.let {
+                    accountClosures.add(it.copy(syncState = "PENDING"))
+                }
+            }
+        }
+
         return LegacyWorkerData(
             detectedWorkerName = empName,
             settings = settings,
@@ -2637,7 +2719,8 @@ object BackupManager {
             salaryHistories = salaryHistories,
             leaves = leaves,
             pieceTypes = pieceTypes,
-            spendingHistories = spendingHistories
+            spendingHistories = spendingHistories,
+            accountClosures = accountClosures
         )
     }
 
@@ -2817,6 +2900,14 @@ object BackupManager {
                     }
                 }
 
+                val closureDao = roomDb.accountClosureDao()
+                val preExistingClosures = closureDao.getAllClosuresDirect()
+                    .map { com.example.util.AccountClosure.fromEntity(it) }
+                val preExistingLockedCutoffMs = com.example.util.AccountClosureGuard.latestClosedCutoffMs(preExistingClosures)
+                legacyData.accountClosures.forEach { cl ->
+                    closureDao.insertIfAbsent(cl.copy(syncState = "PENDING").toEntity())
+                }
+
                 val txDao = roomDb.transactionDao()
                 val existingTxAll = txDao.getAllTransactionsIncludingDeletedDirect()
                 val existingTxUuids = existingTxAll.map { it.clientUuid.trim().lowercase(Locale.US) }.toMutableSet()
@@ -2825,7 +2916,10 @@ object BackupManager {
                 legacyData.transactions.forEach { tx ->
                     val uuidKey = tx.clientUuid.trim().lowercase(Locale.US)
                     val natKey = CompressedJsonBackupCodec.transactionNaturalKey(tx)
-                    if (existingTxUuids.contains(uuidKey) || existingTxNaturalKeys.contains(natKey)) {
+                    val isPreLocked = preExistingLockedCutoffMs != null && tx.timestamp <= preExistingLockedCutoffMs
+                    if (existingTxUuids.contains(uuidKey) || existingTxNaturalKeys.contains(natKey) ||
+                        (isPreLocked && tx.lockedClosureUuid.isNullOrBlank())
+                    ) {
                         skippedDuplicates++
                     } else {
                         val toInsert = tx.copy(

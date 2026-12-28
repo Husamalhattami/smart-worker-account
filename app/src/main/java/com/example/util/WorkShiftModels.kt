@@ -96,7 +96,7 @@ data class WorkShift(
                 daysOfWeek = days,
                 isActive = obj.optBoolean("is_active", obj.optBoolean("isActive", true)),
                 isDeleted = obj.optBoolean("is_deleted", obj.optBoolean("isDeleted", false)),
-                updatedAt = obj.optLong("updated_at_ms", obj.optLong("updatedAt", System.currentTimeMillis()))
+                updatedAt = obj.optLong("updated_at_ms", obj.optLong("updatedAt", 0L))
             )
         }
     }
@@ -473,6 +473,8 @@ object LocalShiftStore {
     const val KEY_ENTERPRISE_SHIFTS = "work_shifts_enterprise_json"
     const val KEY_INDIVIDUAL_DIST_MODE = "work_shift_dist_mode_individual"
     const val KEY_ENTERPRISE_DIST_MODE = "work_shift_dist_mode_enterprise"
+    const val KEY_INDIVIDUAL_DIST_MODE_UPDATED_AT = "work_shift_dist_mode_individual_updated_at"
+    const val KEY_ENTERPRISE_DIST_MODE_UPDATED_AT = "work_shift_dist_mode_enterprise_updated_at"
 
     private fun shiftsKey(scope: WorkScheduleScope): String = when (scope) {
         WorkScheduleScope.INDIVIDUAL -> KEY_INDIVIDUAL_SHIFTS
@@ -482,6 +484,11 @@ object LocalShiftStore {
     private fun modeKey(scope: WorkScheduleScope): String = when (scope) {
         WorkScheduleScope.INDIVIDUAL -> KEY_INDIVIDUAL_DIST_MODE
         WorkScheduleScope.ENTERPRISE -> KEY_ENTERPRISE_DIST_MODE
+    }
+
+    private fun modeUpdatedAtKey(scope: WorkScheduleScope): String = when (scope) {
+        WorkScheduleScope.INDIVIDUAL -> KEY_INDIVIDUAL_DIST_MODE_UPDATED_AT
+        WorkScheduleScope.ENTERPRISE -> KEY_ENTERPRISE_DIST_MODE_UPDATED_AT
     }
 
     fun loadShifts(prefs: SharedPreferences, scope: WorkScheduleScope, includeDeleted: Boolean = false): List<WorkShift> {
@@ -496,12 +503,49 @@ object LocalShiftStore {
         return shifts.filter { !it.isDeleted }
     }
 
+    fun mergeShifts(existing: List<WorkShift>, incoming: List<WorkShift>): List<WorkShift> {
+        val merged = linkedMapOf<String, WorkShift>()
+        existing.forEach { shift ->
+            val prev = merged[shift.shiftUuid]
+            if (prev == null || shouldReplaceShift(prev, shift)) {
+                merged[shift.shiftUuid] = shift
+            }
+        }
+        incoming.forEach { shift ->
+            val prev = merged[shift.shiftUuid]
+            if (prev == null || shouldReplaceShift(prev, shift)) {
+                merged[shift.shiftUuid] = shift
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private fun shouldReplaceShift(existing: WorkShift, incoming: WorkShift): Boolean {
+        return when {
+            incoming.updatedAt > existing.updatedAt -> true
+            incoming.updatedAt == existing.updatedAt && incoming.isDeleted && !existing.isDeleted -> true
+            else -> false
+        }
+    }
+
     fun loadDistributionMode(prefs: SharedPreferences, scope: WorkScheduleScope): ShiftDistributionMode {
         return ShiftDistributionMode.fromString(prefs.getString(modeKey(scope), ShiftDistributionMode.BY_HOURS.name))
     }
 
-    fun saveDistributionMode(prefs: SharedPreferences, scope: WorkScheduleScope, mode: ShiftDistributionMode) {
-        prefs.edit().putString(modeKey(scope), mode.name).commit()
+    fun loadDistributionModeUpdatedAt(prefs: SharedPreferences, scope: WorkScheduleScope): Long {
+        return prefs.getLong(modeUpdatedAtKey(scope), 0L).coerceAtLeast(0L)
+    }
+
+    fun saveDistributionMode(
+        prefs: SharedPreferences,
+        scope: WorkScheduleScope,
+        mode: ShiftDistributionMode,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
+        prefs.edit()
+            .putString(modeKey(scope), mode.name)
+            .putLong(modeUpdatedAtKey(scope), updatedAt.coerceAtLeast(0L))
+            .commit()
     }
 
     fun exportShiftsJson(prefs: SharedPreferences, scope: WorkScheduleScope): String {
@@ -514,22 +558,48 @@ object LocalShiftStore {
         individualShiftsJson: String?,
         enterpriseShiftsJson: String?,
         individualMode: String?,
-        enterpriseMode: String?
+        enterpriseMode: String?,
+        individualModeUpdatedAt: Long = 0L,
+        enterpriseModeUpdatedAt: Long = 0L
     ) {
         val editor = prefs.edit()
         individualShiftsJson?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
             val parsed = ShiftCalculator.fromJsonArrayString(raw)
-            if (parsed.isNotEmpty()) editor.putString(KEY_INDIVIDUAL_SHIFTS, ShiftCalculator.toJsonArrayString(parsed))
+            if (parsed.isNotEmpty()) {
+                val existing = loadShifts(prefs, WorkScheduleScope.INDIVIDUAL, includeDeleted = true)
+                val merged = mergeShifts(existing, parsed)
+                editor.putString(KEY_INDIVIDUAL_SHIFTS, ShiftCalculator.toJsonArrayString(merged))
+            }
         }
         enterpriseShiftsJson?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
             val parsed = ShiftCalculator.fromJsonArrayString(raw)
-            if (parsed.isNotEmpty()) editor.putString(KEY_ENTERPRISE_SHIFTS, ShiftCalculator.toJsonArrayString(parsed))
+            if (parsed.isNotEmpty()) {
+                val existing = loadShifts(prefs, WorkScheduleScope.ENTERPRISE, includeDeleted = true)
+                val merged = mergeShifts(existing, parsed)
+                editor.putString(KEY_ENTERPRISE_SHIFTS, ShiftCalculator.toJsonArrayString(merged))
+            }
         }
-        individualMode?.trim()?.takeIf { it.isNotBlank() }?.let {
-            editor.putString(KEY_INDIVIDUAL_DIST_MODE, ShiftDistributionMode.fromString(it).name)
+        individualMode?.trim()?.takeIf { it.isNotBlank() }?.let { modeStr ->
+            val localAt = loadDistributionModeUpdatedAt(prefs, WorkScheduleScope.INDIVIDUAL)
+            val shouldApply = individualModeUpdatedAt > localAt ||
+                (localAt == 0L && !prefs.contains(KEY_INDIVIDUAL_DIST_MODE))
+            if (shouldApply) {
+                editor.putString(KEY_INDIVIDUAL_DIST_MODE, ShiftDistributionMode.fromString(modeStr).name)
+                if (individualModeUpdatedAt > 0L) {
+                    editor.putLong(KEY_INDIVIDUAL_DIST_MODE_UPDATED_AT, individualModeUpdatedAt)
+                }
+            }
         }
-        enterpriseMode?.trim()?.takeIf { it.isNotBlank() }?.let {
-            editor.putString(KEY_ENTERPRISE_DIST_MODE, ShiftDistributionMode.fromString(it).name)
+        enterpriseMode?.trim()?.takeIf { it.isNotBlank() }?.let { modeStr ->
+            val localAt = loadDistributionModeUpdatedAt(prefs, WorkScheduleScope.ENTERPRISE)
+            val shouldApply = enterpriseModeUpdatedAt > localAt ||
+                (localAt == 0L && !prefs.contains(KEY_ENTERPRISE_DIST_MODE))
+            if (shouldApply) {
+                editor.putString(KEY_ENTERPRISE_DIST_MODE, ShiftDistributionMode.fromString(modeStr).name)
+                if (enterpriseModeUpdatedAt > 0L) {
+                    editor.putLong(KEY_ENTERPRISE_DIST_MODE_UPDATED_AT, enterpriseModeUpdatedAt)
+                }
+            }
         }
         editor.commit()
     }
@@ -596,7 +666,7 @@ object LocalShiftSnapshotStore {
         val incoming = parseJsonMap(rawJson)
         if (incoming.isEmpty()) return
         val merged = loadAll(prefs, workerKey).toMutableMap()
-        incoming.forEach { (uuid, snap) -> merged[uuid] = snap }
+        incoming.forEach { (uuid, snap) -> merged.putIfAbsent(uuid, snap) }
         saveAll(prefs, workerKey, merged)
     }
 

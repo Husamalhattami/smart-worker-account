@@ -667,15 +667,18 @@ class BackupAndRestoreTest {
         assertEquals(1, single.transactionsCount)
 
         val restoreOutcome = BackupManager.executeRestore(context, single)
-        assertTrue("Legacy v13 DB should migrate to v16 cleanly: $restoreOutcome", restoreOutcome is RestoreOutcome.Success)
+        assertTrue("Legacy v13 DB should migrate to v21 cleanly: $restoreOutcome", restoreOutcome is RestoreOutcome.Success)
 
         val migratedDb = AppDatabase.getDatabaseForUser(context, "عامل_قديم_13")
+        assertEquals(21, migratedDb.openHelper.readableDatabase.version)
         val settings = migratedDb.salaryDao().getSalarySettingsDirect()!!
         assertEquals(125_000.0, settings.monthlySalary, 0.01)
         assertEquals("MONTHLY", settings.workMode)
         val txs = migratedDb.transactionDao().getAllTransactionsDirect()
         assertEquals(1, txs.size)
         assertEquals(5000.0, txs.first().amount, 0.01)
+        assertNull(txs.first().lockedClosureUuid)
+        assertTrue(migratedDb.accountClosureDao().getAllClosuresDirect().isEmpty())
         legacyFile.delete()
     }
 

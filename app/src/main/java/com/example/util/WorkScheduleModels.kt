@@ -68,7 +68,7 @@ data class WeeklyWorkSchedule(
                 hoursPerDay = if (isActive) rawHours.coerceIn(0.5, 24.0) else rawHours.coerceIn(0.0, 24.0),
                 daysOfWeek = days,
                 isActive = isActive,
-                updatedAt = obj.optLong("updated_at_ms", obj.optLong("updatedAt", System.currentTimeMillis())),
+                updatedAt = obj.optLong("updated_at_ms", obj.optLong("updatedAt", 0L)),
                 syncState = obj.optString("sync_state", obj.optString("syncState", "LOCAL")).ifBlank { "LOCAL" },
                 isDeleted = obj.optBoolean("is_deleted", obj.optBoolean("isDeleted", false))
             )
@@ -407,42 +407,106 @@ object LocalWorkScheduleStore {
         WorkScheduleScope.ENTERPRISE -> KEY_ENTERPRISE_SCHEDULES
     }
 
-    fun load(prefs: SharedPreferences, scope: WorkScheduleScope): List<WeeklyWorkSchedule> {
+    fun load(
+        prefs: SharedPreferences,
+        scope: WorkScheduleScope,
+        includeDeleted: Boolean = false
+    ): List<WeeklyWorkSchedule> {
         val raw = prefs.getString(keyFor(scope), null)
         if (!raw.isNullOrBlank()) {
-            return WorkScheduleResolver.fromJsonArrayString(raw).filter { !it.isDeleted }
+            val all = WorkScheduleResolver.fromJsonArrayString(raw)
+            return if (includeDeleted) all else all.filter { !it.isDeleted }
         }
         // Safe one-time read fallback for existing Enterprise users who stored schedules inside company_settings_json
         if (scope == WorkScheduleScope.ENTERPRISE) {
-            val legacy = CompanySettingsStore.load(prefs).workSchedules.filter { !it.isDeleted }
-            if (legacy.isNotEmpty()) {
-                return legacy
-            }
+            val legacy = CompanySettingsStore.load(prefs).workSchedules
+            return if (includeDeleted) legacy else legacy.filter { !it.isDeleted }
         }
         return emptyList()
     }
 
     fun exportJsonString(prefs: SharedPreferences, scope: WorkScheduleScope): String {
-        val list = load(prefs, scope)
+        val list = load(prefs, scope, includeDeleted = true)
         return if (list.isEmpty()) "" else WorkScheduleResolver.toJsonArrayString(list)
     }
 
-    fun save(prefs: SharedPreferences, scope: WorkScheduleScope, schedules: List<WeeklyWorkSchedule>): List<WeeklyWorkSchedule> {
-        val clean = schedules.filter { !it.isDeleted }
-        val json = WorkScheduleResolver.toJsonArrayString(clean)
-        prefs.edit().putString(keyFor(scope), json).commit()
+    fun mergeSchedules(
+        existing: List<WeeklyWorkSchedule>,
+        incoming: List<WeeklyWorkSchedule>
+    ): List<WeeklyWorkSchedule> {
+        val merged = linkedMapOf<String, WeeklyWorkSchedule>()
+        existing.forEach { item ->
+            val prev = merged[item.clientUuid]
+            if (prev == null || shouldReplaceSchedule(prev, item)) {
+                merged[item.clientUuid] = item
+            }
+        }
+        incoming.forEach { item ->
+            val prev = merged[item.clientUuid]
+            if (prev == null || shouldReplaceSchedule(prev, item)) {
+                merged[item.clientUuid] = item
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private fun shouldReplaceSchedule(existing: WeeklyWorkSchedule, incoming: WeeklyWorkSchedule): Boolean {
+        return when {
+            incoming.updatedAt > existing.updatedAt -> true
+            incoming.updatedAt == existing.updatedAt && incoming.isDeleted && !existing.isDeleted -> true
+            else -> false
+        }
+    }
+
+    fun save(
+        prefs: SharedPreferences,
+        scope: WorkScheduleScope,
+        schedules: List<WeeklyWorkSchedule>
+    ): List<WeeklyWorkSchedule> {
+        val now = System.currentTimeMillis()
+        val previousAll = load(prefs, scope, includeDeleted = true)
+        val previousByUuid = previousAll.associateBy { it.clientUuid }
+        val normalizedIncoming = schedules.map { item ->
+            val prev = previousByUuid[item.clientUuid]
+            val contentChanged = prev != null && (
+                prev.name != item.name ||
+                    prev.hoursPerDay != item.hoursPerDay ||
+                    prev.daysOfWeek != item.daysOfWeek ||
+                    prev.isActive != item.isActive ||
+                    prev.isDeleted != item.isDeleted
+                )
+            val resolvedUpdatedAt = when {
+                contentChanged && item.updatedAt <= (prev?.updatedAt ?: 0L) -> maxOf(now, (prev?.updatedAt ?: 0L) + 1L)
+                item.updatedAt <= 0L -> now
+                else -> item.updatedAt
+            }
+            item.copy(updatedAt = resolvedUpdatedAt)
+        }
+        val incomingUuids = normalizedIncoming.map { it.clientUuid }.toSet()
+        val tombstones = previousAll.mapNotNull { prev ->
+            if (prev.clientUuid in incomingUuids) null
+            else if (prev.isDeleted) prev
+            else prev.copy(
+                isActive = false,
+                isDeleted = true,
+                updatedAt = maxOf(now, prev.updatedAt + 1L)
+            )
+        }
+        val persistedAll = normalizedIncoming + tombstones
+        val activeOnly = normalizedIncoming.filter { !it.isDeleted }
+        prefs.edit().putString(keyFor(scope), WorkScheduleResolver.toJsonArrayString(persistedAll)).commit()
         // Keep Enterprise legacy company_settings_json mirrored locally ONLY (never pushed to Supabase)
         if (scope == WorkScheduleScope.ENTERPRISE) {
             val currentCompany = CompanySettingsStore.load(prefs)
             CompanySettingsStore.save(
                 prefs,
                 currentCompany.copy(
-                    workSchedulesJson = json,
+                    workSchedulesJson = WorkScheduleResolver.toJsonArrayString(activeOnly),
                     updatedAt = currentCompany.updatedAt
                 )
             )
         }
-        return clean
+        return activeOnly
     }
 
     fun clear(prefs: SharedPreferences, scope: WorkScheduleScope) {
@@ -457,9 +521,11 @@ object LocalWorkScheduleStore {
     ) {
         val editor = prefs.edit()
         individualJson?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
-            val parsed = WorkScheduleResolver.fromJsonArrayString(raw).filter { !it.isDeleted }
+            val parsed = WorkScheduleResolver.fromJsonArrayString(raw)
             if (parsed.isNotEmpty()) {
-                editor.putString(KEY_INDIVIDUAL_SCHEDULES, WorkScheduleResolver.toJsonArrayString(parsed))
+                val existing = load(prefs, WorkScheduleScope.INDIVIDUAL, includeDeleted = true)
+                val merged = mergeSchedules(existing, parsed)
+                editor.putString(KEY_INDIVIDUAL_SCHEDULES, WorkScheduleResolver.toJsonArrayString(merged))
             }
         }
         val entSource = enterpriseJson?.trim()?.takeIf { it.isNotBlank() }
@@ -471,9 +537,11 @@ object LocalWorkScheduleStore {
                 }
             }
         entSource?.let { raw ->
-            val parsed = WorkScheduleResolver.fromJsonArrayString(raw).filter { !it.isDeleted }
+            val parsed = WorkScheduleResolver.fromJsonArrayString(raw)
             if (parsed.isNotEmpty()) {
-                editor.putString(KEY_ENTERPRISE_SCHEDULES, WorkScheduleResolver.toJsonArrayString(parsed))
+                val existing = load(prefs, WorkScheduleScope.ENTERPRISE, includeDeleted = true)
+                val merged = mergeSchedules(existing, parsed)
+                editor.putString(KEY_ENTERPRISE_SCHEDULES, WorkScheduleResolver.toJsonArrayString(merged))
             }
         }
         editor.commit()
@@ -487,8 +555,11 @@ object LocalWorkScheduleStore {
 object DailyReportApprovalStore {
     private const val KEY_APPROVED_DAYS = "daily_report_approved_days"
 
+    private fun normalizeWorkerKey(workerKey: String): String =
+        workerKey.trim().lowercase().ifBlank { "default" }
+
     private fun keyFor(workerKey: String, dayMs: Long): String {
-        val normWorker = workerKey.trim().lowercase().ifBlank { "default" }
+        val normWorker = normalizeWorkerKey(workerKey)
         val dayMidnight = SalaryCalculationEngine.startOfDayMs(dayMs)
         return "$normWorker::$dayMidnight"
     }
@@ -509,5 +580,43 @@ object DailyReportApprovalStore {
         set.add(key)
         prefs.edit().putStringSet(KEY_APPROVED_DAYS, set).apply()
         return true
+    }
+
+    /**
+     * Exports sorted, deduplicated approved day-midnight timestamps for [workerKey]
+     * so they travel cleanly inside GZIP JSON V2 backups without altering balance logic.
+     */
+    fun exportApprovedDaysForWorker(prefs: SharedPreferences, workerKey: String): List<Long> {
+        val prefix = "${normalizeWorkerKey(workerKey)}::"
+        return prefs.getStringSet(KEY_APPROVED_DAYS, emptySet()).orEmpty()
+            .filter { it.startsWith(prefix) }
+            .mapNotNull { it.removePrefix(prefix).toLongOrNull() }
+            .filter { it > 0L }
+            .map { SalaryCalculationEngine.startOfDayMs(it) }
+            .distinct()
+            .sorted()
+    }
+
+    /**
+     * Idempotently merges (unions) approved days from backup into local storage.
+     * Never removes existing local approvals and never creates duplicates.
+     */
+    fun restoreApprovedDaysForWorker(
+        prefs: SharedPreferences,
+        workerKey: String,
+        approvedDaysMs: List<Long>
+    ) {
+        if (approvedDaysMs.isEmpty()) return
+        val existing = prefs.getStringSet(KEY_APPROVED_DAYS, emptySet()).orEmpty().toMutableSet()
+        var changed = false
+        approvedDaysMs.forEach { rawDay ->
+            if (rawDay > 0L) {
+                val key = keyFor(workerKey, rawDay)
+                if (existing.add(key)) changed = true
+            }
+        }
+        if (changed) {
+            prefs.edit().putStringSet(KEY_APPROVED_DAYS, existing).commit()
+        }
     }
 }

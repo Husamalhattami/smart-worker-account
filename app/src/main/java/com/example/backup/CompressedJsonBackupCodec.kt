@@ -36,7 +36,8 @@ data class GzipJsonWorkerPayload(
     val currencies: List<CurrencyItem>,
     val spendingHistories: List<SpendingHistory> = emptyList(),
     val accountClosures: List<com.example.util.AccountClosure> = emptyList(),
-    val shiftAbsenceSnapshotsJson: String? = null
+    val shiftAbsenceSnapshotsJson: String? = null,
+    val approvedReportDays: List<Long> = emptyList()
 ) {
     val activeOperationsCount: Int
         get() = transactions.count { !it.isDeleted } +
@@ -67,7 +68,9 @@ data class GzipJsonBackupPayload(
     val individualWorkShiftsJson: String? = null,
     val enterpriseWorkShiftsJson: String? = null,
     val individualShiftDistributionMode: String? = null,
-    val enterpriseShiftDistributionMode: String? = null
+    val enterpriseShiftDistributionMode: String? = null,
+    val individualShiftDistributionModeUpdatedAt: Long = 0L,
+    val enterpriseShiftDistributionModeUpdatedAt: Long = 0L
 )
 
 object CompressedJsonBackupCodec {
@@ -129,6 +132,12 @@ object CompressedJsonBackupCodec {
             payload.enterpriseWorkShiftsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseWorkShiftsJson", it) }
             payload.individualShiftDistributionMode?.trim()?.takeIf { it.isNotBlank() }?.let { put("individualShiftDistributionMode", it) }
             payload.enterpriseShiftDistributionMode?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseShiftDistributionMode", it) }
+            if (payload.individualShiftDistributionModeUpdatedAt > 0L) {
+                put("individualShiftDistributionModeUpdatedAt", payload.individualShiftDistributionModeUpdatedAt)
+            }
+            if (payload.enterpriseShiftDistributionModeUpdatedAt > 0L) {
+                put("enterpriseShiftDistributionModeUpdatedAt", payload.enterpriseShiftDistributionModeUpdatedAt)
+            }
 
             val workersArr = JSONArray()
             payload.workers.forEach { w ->
@@ -275,6 +284,9 @@ object CompressedJsonBackupCodec {
                         }
                         w.shiftAbsenceSnapshotsJson?.trim()?.takeIf { it.isNotBlank() }?.let {
                             put("shiftAbsenceSnapshotsJson", it)
+                        }
+                        if (w.approvedReportDays.isNotEmpty()) {
+                            put("approvedReportDays", JSONArray(w.approvedReportDays.filter { it > 0L }.distinct().sorted()))
                         }
                     }
                 )
@@ -511,7 +523,15 @@ object CompressedJsonBackupCodec {
                     currencies = currencies,
                     spendingHistories = spendingHistories,
                     accountClosures = accountClosures,
-                    shiftAbsenceSnapshotsJson = wObj.optString("shiftAbsenceSnapshotsJson", "").trim().takeIf { it.isNotBlank() }
+                    shiftAbsenceSnapshotsJson = wObj.optString("shiftAbsenceSnapshotsJson", "").trim().takeIf { it.isNotBlank() },
+                    approvedReportDays = buildList {
+                        wObj.optJSONArray("approvedReportDays")?.let { arr ->
+                            for (j in 0 until arr.length()) {
+                                val dayMs = arr.optLong(j, 0L)
+                                if (dayMs > 0L) add(dayMs)
+                            }
+                        }
+                    }.distinct().sorted()
                 )
             )
         }
@@ -549,7 +569,9 @@ object CompressedJsonBackupCodec {
             individualWorkShiftsJson = root.optString("individualWorkShiftsJson", "").trim().takeIf { it.isNotBlank() },
             enterpriseWorkShiftsJson = root.optString("enterpriseWorkShiftsJson", "").trim().takeIf { it.isNotBlank() },
             individualShiftDistributionMode = root.optString("individualShiftDistributionMode", "").trim().takeIf { it.isNotBlank() },
-            enterpriseShiftDistributionMode = root.optString("enterpriseShiftDistributionMode", "").trim().takeIf { it.isNotBlank() }
+            enterpriseShiftDistributionMode = root.optString("enterpriseShiftDistributionMode", "").trim().takeIf { it.isNotBlank() },
+            individualShiftDistributionModeUpdatedAt = root.optLong("individualShiftDistributionModeUpdatedAt", 0L).coerceAtLeast(0L),
+            enterpriseShiftDistributionModeUpdatedAt = root.optLong("enterpriseShiftDistributionModeUpdatedAt", 0L).coerceAtLeast(0L)
         )
     }
 
