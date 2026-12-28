@@ -35,7 +35,8 @@ data class GzipJsonWorkerPayload(
     val pieceTypes: List<PieceType>,
     val currencies: List<CurrencyItem>,
     val spendingHistories: List<SpendingHistory> = emptyList(),
-    val accountClosures: List<com.example.util.AccountClosure> = emptyList()
+    val accountClosures: List<com.example.util.AccountClosure> = emptyList(),
+    val shiftAbsenceSnapshotsJson: String? = null
 ) {
     val activeOperationsCount: Int
         get() = transactions.count { !it.isDeleted } +
@@ -62,7 +63,11 @@ data class GzipJsonBackupPayload(
     val nextEmployeeNumber: Int = 101,
     val companySettingsJson: String? = null,
     val individualWorkSchedulesJson: String? = null,
-    val enterpriseWorkSchedulesJson: String? = null
+    val enterpriseWorkSchedulesJson: String? = null,
+    val individualWorkShiftsJson: String? = null,
+    val enterpriseWorkShiftsJson: String? = null,
+    val individualShiftDistributionMode: String? = null,
+    val enterpriseShiftDistributionMode: String? = null
 )
 
 object CompressedJsonBackupCodec {
@@ -120,6 +125,10 @@ object CompressedJsonBackupCodec {
             payload.companySettingsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("companySettingsJson", it) }
             payload.individualWorkSchedulesJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("individualWorkSchedulesJson", it) }
             payload.enterpriseWorkSchedulesJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseWorkSchedulesJson", it) }
+            payload.individualWorkShiftsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("individualWorkShiftsJson", it) }
+            payload.enterpriseWorkShiftsJson?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseWorkShiftsJson", it) }
+            payload.individualShiftDistributionMode?.trim()?.takeIf { it.isNotBlank() }?.let { put("individualShiftDistributionMode", it) }
+            payload.enterpriseShiftDistributionMode?.trim()?.takeIf { it.isNotBlank() }?.let { put("enterpriseShiftDistributionMode", it) }
 
             val workersArr = JSONArray()
             payload.workers.forEach { w ->
@@ -263,6 +272,9 @@ object CompressedJsonBackupCodec {
                             put("accountClosures", JSONArray().apply {
                                 w.accountClosures.forEach { put(it.toJson()) }
                             })
+                        }
+                        w.shiftAbsenceSnapshotsJson?.trim()?.takeIf { it.isNotBlank() }?.let {
+                            put("shiftAbsenceSnapshotsJson", it)
                         }
                     }
                 )
@@ -498,7 +510,8 @@ object CompressedJsonBackupCodec {
                     pieceTypes = pieceTypes,
                     currencies = currencies,
                     spendingHistories = spendingHistories,
-                    accountClosures = accountClosures
+                    accountClosures = accountClosures,
+                    shiftAbsenceSnapshotsJson = wObj.optString("shiftAbsenceSnapshotsJson", "").trim().takeIf { it.isNotBlank() }
                 )
             )
         }
@@ -532,7 +545,11 @@ object CompressedJsonBackupCodec {
             nextEmployeeNumber = root.optInt("nextEmployeeNumber", 101).coerceAtLeast(101),
             companySettingsJson = root.optString("companySettingsJson", "").trim().takeIf { it.isNotBlank() },
             individualWorkSchedulesJson = root.optString("individualWorkSchedulesJson", "").trim().takeIf { it.isNotBlank() },
-            enterpriseWorkSchedulesJson = root.optString("enterpriseWorkSchedulesJson", "").trim().takeIf { it.isNotBlank() }
+            enterpriseWorkSchedulesJson = root.optString("enterpriseWorkSchedulesJson", "").trim().takeIf { it.isNotBlank() },
+            individualWorkShiftsJson = root.optString("individualWorkShiftsJson", "").trim().takeIf { it.isNotBlank() },
+            enterpriseWorkShiftsJson = root.optString("enterpriseWorkShiftsJson", "").trim().takeIf { it.isNotBlank() },
+            individualShiftDistributionMode = root.optString("individualShiftDistributionMode", "").trim().takeIf { it.isNotBlank() },
+            enterpriseShiftDistributionMode = root.optString("enterpriseShiftDistributionMode", "").trim().takeIf { it.isNotBlank() }
         )
     }
 

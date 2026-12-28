@@ -34,8 +34,10 @@ import com.example.ui.theme.EmeraldGreen
 import com.example.util.CompanySettings
 import com.example.util.ConfigurableTrialPolicy
 import com.example.util.GuestTrialState
+import com.example.util.ShiftDistributionMode
 import com.example.util.WeeklyWorkSchedule
 import com.example.util.WorkScheduleResolver
+import com.example.util.WorkShift
 
 @Composable
 fun AccountTypeOnboardingScreen(
@@ -566,6 +568,9 @@ private fun EnterpriseHubTile(
 @Composable
 fun CompanySettingsDialog(
     currentSettings: CompanySettings,
+    workShifts: List<WorkShift> = emptyList(),
+    shiftDistributionMode: ShiftDistributionMode = ShiftDistributionMode.BY_HOURS,
+    onOpenWorkShifts: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (CompanySettings) -> Unit
 ) {
@@ -704,6 +709,16 @@ fun CompanySettingsDialog(
                 )
                 scheduleError?.let { err ->
                     Text(text = "⚠️ $err", style = MaterialTheme.typography.bodySmall, color = CrimsonRed)
+                }
+
+                if (onOpenWorkShifts != null) {
+                    WorkShiftsEntryCard(
+                        title = "نظام الورديات (المؤسسة)",
+                        shifts = workShifts,
+                        distributionMode = shiftDistributionMode,
+                        onOpenManage = onOpenWorkShifts,
+                        testTag = "open_enterprise_work_shifts_button"
+                    )
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

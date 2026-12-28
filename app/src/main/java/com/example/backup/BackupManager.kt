@@ -532,7 +532,11 @@ object BackupManager {
                     pieceTypes = pieceTypes,
                     currencies = currencies,
                     spendingHistories = spendingHistories,
-                    accountClosures = accountClosures
+                    accountClosures = accountClosures,
+                    shiftAbsenceSnapshotsJson = com.example.util.LocalShiftSnapshotStore.exportJsonString(
+                        prefs,
+                        resolvedWorkerName
+                    ).takeIf { it.isNotBlank() }
                 )
                 totalOperations += wp.activeOperationsCount
                 workerPayloads.add(wp)
@@ -564,7 +568,23 @@ object BackupManager {
                 enterpriseWorkSchedulesJson = com.example.util.LocalWorkScheduleStore.exportJsonString(
                     prefs,
                     com.example.util.WorkScheduleScope.ENTERPRISE
-                ).takeIf { it.isNotBlank() }
+                ).takeIf { it.isNotBlank() },
+                individualWorkShiftsJson = com.example.util.LocalShiftStore.exportShiftsJson(
+                    prefs,
+                    com.example.util.WorkScheduleScope.INDIVIDUAL
+                ).takeIf { it.isNotBlank() },
+                enterpriseWorkShiftsJson = com.example.util.LocalShiftStore.exportShiftsJson(
+                    prefs,
+                    com.example.util.WorkScheduleScope.ENTERPRISE
+                ).takeIf { it.isNotBlank() },
+                individualShiftDistributionMode = com.example.util.LocalShiftStore.loadDistributionMode(
+                    prefs,
+                    com.example.util.WorkScheduleScope.INDIVIDUAL
+                ).name,
+                enterpriseShiftDistributionMode = com.example.util.LocalShiftStore.loadDistributionMode(
+                    prefs,
+                    com.example.util.WorkScheduleScope.ENTERPRISE
+                ).name
             )
             val gzBytes = CompressedJsonBackupCodec.encodeToGzipBytes(payload)
             FileOutputStream(tempGzFile).use { fos ->
@@ -1887,6 +1907,13 @@ object BackupManager {
                                 if (w.isArchived) {
                                     restoredArchived.add(w.workerName)
                                 }
+                                if (!w.shiftAbsenceSnapshotsJson.isNullOrBlank()) {
+                                    com.example.util.LocalShiftSnapshotStore.restoreFromBackup(
+                                        prefs = prefs,
+                                        workerKey = w.workerName,
+                                        rawJson = w.shiftAbsenceSnapshotsJson
+                                    )
+                                }
                             }
 
                             val mergedByLower = linkedMapOf<String, String>()
@@ -1942,6 +1969,13 @@ object BackupManager {
                                 individualJson = payload.individualWorkSchedulesJson,
                                 enterpriseJson = payload.enterpriseWorkSchedulesJson,
                                 legacyCompanySettingsJson = payload.companySettingsJson
+                            )
+                            com.example.util.LocalShiftStore.restoreFromBackup(
+                                prefs = prefs,
+                                individualShiftsJson = payload.individualWorkShiftsJson,
+                                enterpriseShiftsJson = payload.enterpriseWorkShiftsJson,
+                                individualMode = payload.individualShiftDistributionMode,
+                                enterpriseMode = payload.enterpriseShiftDistributionMode
                             )
 
                             Log.d(

@@ -189,6 +189,11 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     val companySettingsState by viewModel.companySettings.collectAsStateWithLifecycle()
     val individualWorkSchedulesState by viewModel.individualWorkSchedules.collectAsStateWithLifecycle()
     val enterpriseWorkSchedulesState by viewModel.enterpriseWorkSchedules.collectAsStateWithLifecycle()
+    val individualWorkShiftsState by viewModel.individualWorkShifts.collectAsStateWithLifecycle()
+    val enterpriseWorkShiftsState by viewModel.enterpriseWorkShifts.collectAsStateWithLifecycle()
+    val individualShiftDistributionModeState by viewModel.individualShiftDistributionMode.collectAsStateWithLifecycle()
+    val enterpriseShiftDistributionModeState by viewModel.enterpriseShiftDistributionMode.collectAsStateWithLifecycle()
+    val activeShiftSnapshotsState by viewModel.activeShiftSnapshots.collectAsStateWithLifecycle()
     val guestTrialState by viewModel.guestTrialState.collectAsStateWithLifecycle()
     val trialPolicyState by viewModel.trialPolicy.collectAsStateWithLifecycle()
     val employeeNumbersState by viewModel.employeeNumbers.collectAsStateWithLifecycle()
@@ -197,6 +202,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         else guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
     } ?: guestTrialState.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
     val activeWeeklySchedules = if (isEnterpriseMode) enterpriseWorkSchedulesState else individualWorkSchedulesState
+    val activeWorkShifts = if (isEnterpriseMode) enterpriseWorkShiftsState else individualWorkShiftsState
+    val activeShiftDistributionMode = if (isEnterpriseMode) enterpriseShiftDistributionModeState else individualShiftDistributionModeState
+    val activeWorkScope = if (isEnterpriseMode) com.example.util.WorkScheduleScope.ENTERPRISE else com.example.util.WorkScheduleScope.INDIVIDUAL
     val effectiveMaxWorkers = viewModel.effectiveMaxAllowedWorkers()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsStateWithLifecycle()
     val isSyncingNow by viewModel.isSyncingNow.collectAsStateWithLifecycle()
@@ -297,6 +305,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showPdfOptionsDialog by remember { mutableStateOf(false) }
     var statementPreviewHtml by remember { mutableStateOf<String?>(null) }
     var showCompanySettingsDialog by remember { mutableStateOf(false) }
+    var showWorkShiftsDialog by remember { mutableStateOf(false) }
     var showSettleConfirmDialog by remember { mutableStateOf(false) }
     var showWorkerAccountsDialog by remember { mutableStateOf(false) }
     var showPrintWorkersOptionsDialog by remember { mutableStateOf(false) }
@@ -1135,6 +1144,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 transactions = transactionsState,
                 currency = currentCurrency,
                 isPlayingId = isPlayingAudioId,
+                shiftSnapshots = activeShiftSnapshotsState,
                 onPlayVoice = { tx -> viewModel.playTransactionVoiceNote(tx) },
                 onStopAudio = { viewModel.stopAudioPlayback() },
                 onCardClick = { tx ->
@@ -1188,7 +1198,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = pdfCompanyName,
                     companyContact = pdfCompanyContact,
-                    weeklySchedules = pdfWeeklySchedules
+                    weeklySchedules = pdfWeeklySchedules,
+                    shiftSnapshots = activeShiftSnapshotsState,
+                    workShifts = activeWorkShifts
                 )
             },
             onPrint = { startDate, endDate, showSummary, balanceMode, typeFilter ->
@@ -1211,6 +1223,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     companyName = pdfCompanyName,
                     companyContact = pdfCompanyContact,
                     weeklySchedules = pdfWeeklySchedules,
+                    shiftSnapshots = activeShiftSnapshotsState,
+                    workShifts = activeWorkShifts,
                     onSuccess = {
                         AdMobManager.showInterstitialAd(activity)
                     }
@@ -1243,6 +1257,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
                     companyContact = if (isEnterpriseMode) listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ") else "",
                     weeklySchedules = activeWeeklySchedules,
+                    shiftSnapshots = activeShiftSnapshotsState,
+                    workShifts = activeWorkShifts,
                     onSuccess = { AdMobManager.showInterstitialAd(activity) }
                 )
             }
@@ -1253,11 +1269,28 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     if (showCompanySettingsDialog) {
         CompanySettingsDialog(
             currentSettings = companySettingsState.withWorkSchedules(enterpriseWorkSchedulesState),
+            workShifts = enterpriseWorkShiftsState,
+            shiftDistributionMode = enterpriseShiftDistributionModeState,
+            onOpenWorkShifts = { showWorkShiftsDialog = true },
             onDismiss = { showCompanySettingsDialog = false },
             onSave = { updatedCompany ->
                 viewModel.saveCompanySettings(updatedCompany)
                 showCompanySettingsDialog = false
             }
+        )
+    }
+
+    // --- WORK SHIFTS MANAGEMENT DIALOG (Strictly local storage, included in backups) ---
+    if (showWorkShiftsDialog) {
+        WorkShiftManagementDialog(
+            title = if (isEnterpriseMode) "إدارة ورديات المؤسسة" else "إدارة الورديات",
+            shifts = activeWorkShifts,
+            distributionMode = activeShiftDistributionMode,
+            onSaveShift = { shift -> viewModel.saveWorkShift(activeWorkScope, shift) },
+            onToggleActive = { uuid, active -> viewModel.toggleWorkShiftActive(activeWorkScope, uuid, active) },
+            onDeleteShift = { uuid -> viewModel.deleteWorkShift(activeWorkScope, uuid) },
+            onChangeDistributionMode = { mode -> viewModel.saveShiftDistributionMode(activeWorkScope, mode) },
+            onDismiss = { showWorkShiftsDialog = false }
         )
     }
 
@@ -1976,6 +2009,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             onSaveIndividualWorkSchedules = { updated ->
                 viewModel.saveWorkSchedules(com.example.util.WorkScheduleScope.INDIVIDUAL, updated)
             },
+            individualWorkShifts = individualWorkShiftsState,
+            individualShiftDistributionMode = individualShiftDistributionModeState,
+            onOpenIndividualWorkShifts = { showWorkShiftsDialog = true },
             onDismiss = { showSettingsDialog = false },
             onSave = { voiceEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, securityEnabled, securityPin, biometricEnabled, themeMode, appLanguage ->
                 AdMobManager.showInterstitial(activity) {
@@ -2002,12 +2038,23 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             settings = settingsState ?: SalarySettings(),
             pieceTypes = pieceTypesState,
             spendingHistories = spendingHistoriesState,
+            salaryHistories = salaryHistoriesState,
             weeklySchedules = activeWeeklySchedules,
+            workShifts = activeWorkShifts,
+            shiftDistributionMode = activeShiftDistributionMode,
+            existingTransactions = transactionsState,
+            shiftSnapshots = activeShiftSnapshotsState,
             initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
             onSave = { type, amount, note, timestamp, withSpending ->
                 AdMobManager.showInterstitial(activity) {
                     viewModel.addTransaction(type, amount, null, note, timestamp, withSpending)
+                }
+                showAddTxDialog = false
+            },
+            onSaveShiftAbsence = { shiftUuids, dayMs, note, withSpending ->
+                AdMobManager.showInterstitial(activity) {
+                    viewModel.addShiftAbsenceTransactions(shiftUuids, dayMs, note, withSpending)
                 }
                 showAddTxDialog = false
             },
@@ -3251,6 +3298,7 @@ fun TransactionsFeedSection(
     transactions: List<Transaction>,
     currency: String,
     isPlayingId: Int?,
+    shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = emptyMap(),
     onPlayVoice: (Transaction) -> Unit,
     onStopAudio: () -> Unit,
     onCardClick: (Transaction) -> Unit
@@ -3294,6 +3342,7 @@ fun TransactionsFeedSection(
                         transaction = tx,
                         currency = currency,
                         isPlaying = isPlayingId == tx.id,
+                        shiftSnapshot = shiftSnapshots[tx.clientUuid],
                         onPlayVoice = { onPlayVoice(tx) },
                         onStopAudio = onStopAudio,
                         onCardClick = { onCardClick(tx) }
@@ -3309,6 +3358,7 @@ fun TransactionItem(
     transaction: Transaction,
     currency: String,
     isPlaying: Boolean,
+    shiftSnapshot: com.example.util.ShiftAbsenceSnapshot? = null,
     onPlayVoice: () -> Unit,
     onStopAudio: () -> Unit,
     onCardClick: () -> Unit
@@ -3347,7 +3397,12 @@ fun TransactionItem(
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
         "DRAW" -> "سحبية"
-        "ABSENCE" -> if (transaction.withSpending) "تسجيل غياب (مع الصرفة)" else "تسجيل غياب (بدون صرفة)"
+        "ABSENCE" -> if (shiftSnapshot != null) {
+            val spTag = if (shiftSnapshot.withSpending) "مع الصرفة" else "بدون صرفة"
+            "غياب وردية: ${shiftSnapshot.shiftName} ($spTag)"
+        } else {
+            if (transaction.withSpending) "تسجيل غياب (مع الصرفة)" else "تسجيل غياب (بدون صرفة)"
+        }
         "DEPOSIT" -> "إيداع للحساب"
         "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
             "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
@@ -3361,9 +3416,16 @@ fun TransactionItem(
 
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
-            val hrs = transaction.amount
-            val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
-            if (transaction.withSpending) base else "$base • لا يُخصم"
+            if (shiftSnapshot != null) {
+                val dedStr = com.example.sync.MoneyUtils.roundMoney2(shiftSnapshot.salaryDeductionAmount).let {
+                    if (it % 1.0 == 0.0) it.toLong().toString() else String.format(Locale.US, "%.2f", it)
+                }
+                "-$dedStr $currency"
+            } else {
+                val hrs = transaction.amount
+                val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
+                if (transaction.withSpending) base else "$base • لا يُخصم"
+            }
         }
         "SPENDING" -> "-${transaction.amount.toInt()} $currency"
         "DRAW" -> "-${transaction.amount.toInt()} $currency"
@@ -3539,10 +3601,16 @@ fun AddTransactionDialog(
     settings: SalarySettings,
     pieceTypes: List<PieceType> = emptyList(),
     spendingHistories: List<SpendingHistory> = emptyList(),
+    salaryHistories: List<SalaryHistory> = emptyList(),
     weeklySchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
+    workShifts: List<com.example.util.WorkShift> = emptyList(),
+    shiftDistributionMode: com.example.util.ShiftDistributionMode = com.example.util.ShiftDistributionMode.BY_HOURS,
+    existingTransactions: List<Transaction> = emptyList(),
+    shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = emptyMap(),
     initialType: String? = null,
     onDismiss: () -> Unit,
     onSave: (type: String, amount: Double, note: String, timestamp: Long, withSpending: Boolean) -> Unit,
+    onSaveShiftAbsence: (shiftUuids: List<String>, dayMs: Long, note: String, withSpending: Boolean) -> Unit = { _, _, _, _ -> },
     onSavePieceWork: (pieceType: PieceType, quantity: Double, note: String, timestamp: Long) -> Unit = { _, _, _, _ -> },
     onOpenManagePieces: () -> Unit = {},
     onOpenSpendingHistory: (() -> Unit)? = null
@@ -3602,7 +3670,20 @@ fun AddTransactionDialog(
     // Absence variables
     var absenceIsFullDay by remember { mutableStateOf(true) }
     var absenceHoursInput by remember { mutableStateOf("2") } // Default 2 hours
-    var absenceWithSpending by remember { mutableStateOf(true) } // Default: مع صرفية
+    var absenceWithSpending by remember { mutableStateOf(true) } // Default: مع الصرفة
+    var useShiftAbsenceMode by remember { mutableStateOf(false) }
+    var selectedShiftUuids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val dayActiveShifts = remember(transactionDate, workShifts) {
+        com.example.util.ShiftCalculator.activeShiftsForDay(transactionDate, workShifts)
+    }
+    LaunchedEffect(dayActiveShifts) {
+        if (dayActiveShifts.isEmpty()) {
+            useShiftAbsenceMode = false
+            selectedShiftUuids = emptySet()
+        } else {
+            selectedShiftUuids = selectedShiftUuids.filter { id -> dayActiveShifts.any { it.shiftUuid == id } }.toSet()
+        }
+    }
 
     // Speech recognition for Note input
     val context = LocalContext.current
@@ -4073,141 +4154,286 @@ fun AddTransactionDialog(
                         )
                     }
                 } else {
-                    // Absence Option
-                    Text(
-                        text = "مدة الغياب:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val absenceTypes = listOf(
-                            Pair(true, "يوم كامل (١٢ ساعة)"),
-                            Pair(false, "ساعات محددة")
+                    // Absence Option (Full day / hours OR Shift-specific when shifts are configured for the selected day)
+                    if (dayActiveShifts.isNotEmpty()) {
+                        Text(
+                            text = "نطاق الغياب:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = LocalAppColors.current.textSub
                         )
-                        absenceTypes.forEach { (isFull, label) ->
-                            val isSel = absenceIsFullDay == isFull
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(44.dp)
-                                    .background(
-                                        if (isSel) Color.Gray else LocalAppColors.current.text.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val scopeOptions = listOf(
+                                Triple(false, "غياب يوم كامل / ساعات", "absence_scope_full_day_button"),
+                                Triple(true, "غياب وردية محددة", "absence_scope_shift_button")
+                            )
+                            scopeOptions.forEach { (isShiftMode, label, tag) ->
+                                val isSel = useShiftAbsenceMode == isShiftMode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag(tag)
+                                        .background(
+                                            if (isSel) EarnedBlue else LocalAppColors.current.text.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSel) EarnedBlue else LocalAppColors.current.border,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { useShiftAbsenceMode = isShiftMode },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.textSub,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
                                     )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSel) LocalAppColors.current.text else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable { absenceIsFullDay = isFull },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSel) Color.White else LocalAppColors.current.textSub
-                                )
+                                }
                             }
                         }
                     }
 
-                    val absDayRes = remember(transactionDate, weeklySchedules) {
-                        com.example.util.WorkScheduleResolver.resolveForDay(transactionDate, weeklySchedules)
-                    }
-                    val absDayName = remember(transactionDate) {
-                        com.example.util.WorkScheduleResolver.dayLabelAr(
-                            com.example.util.WorkScheduleResolver.dayOfWeekForMs(transactionDate)
-                        )
-                    }
-                    if (absDayRes.isHoliday) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberOrange.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                        ) {
-                            Text(
-                                text = "🏖️ يوم $absDayName عطلة أسبوعية — لا يُحسب غياباً ولا تُخصم بسببه مستحقات.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AmberOrange,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    } else if (absDayRes is com.example.util.DayScheduleResolution.UnscheduledDay) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberOrange.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.40f)),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                        ) {
-                            Text(
-                                text = "⚠️ يوم $absDayName غير محدد في جدول الدوام — لن يُخصم غياب تلقائياً. يمكنك ضبط ساعاته من إعدادات الدوام.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AmberOrange,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    } else if (absDayRes.effectiveHours > 0.0) {
-                        val hLabel = if (absDayRes.effectiveHours % 1.0 == 0.0) "${absDayRes.effectiveHours.toInt()}" else "${absDayRes.effectiveHours}"
-                        Text(
-                            text = "🕒 ساعات دوام يوم $absDayName: $hLabel ساعة",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = EmeraldGreen,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
+                    val dailyWageForDate = remember(transactionDate, settings, salaryHistories) {
+                        SalaryCalculationEngine.resolveDailyRateForDay(transactionDate, settings, salaryHistories)
                     }
 
-                    if (!absenceIsFullDay) {
-                        Spacer(modifier = Modifier.height(4.dp))
+                    if (useShiftAbsenceMode && dayActiveShifts.isNotEmpty()) {
                         Text(
-                            text = "عدد ساعات الغياب (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):",
+                            text = "اختر الوردية أو الورديات المتغيب عنها (${shiftDistributionMode.labelAr()}):",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.textSub,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            dayActiveShifts.forEach { shift ->
+                                val isChecked = shift.shiftUuid in selectedShiftUuids
+                                val conflict = remember(transactionDate, shift.shiftUuid, existingTransactions, shiftSnapshots) {
+                                    com.example.util.ShiftCalculator.checkDuplicateShiftAbsence(
+                                        dayMs = transactionDate,
+                                        shiftUuid = shift.shiftUuid,
+                                        shiftName = shift.name,
+                                        existingTxs = existingTransactions,
+                                        snapshots = shiftSnapshots
+                                    )
+                                }
+                                val isBlocked = conflict !is com.example.util.ShiftAbsenceConflict.None
+                                val previewDed = remember(dailyWageForDate, shift, dayActiveShifts, shiftDistributionMode) {
+                                    com.example.util.ShiftCalculator.computeShiftValue(
+                                        dailyWageForDate, shift, dayActiveShifts, shiftDistributionMode
+                                    )
+                                }
+                                val previewSpending = remember(effectiveSpendingForDate, shift, dayActiveShifts, shiftDistributionMode) {
+                                    com.example.util.ShiftCalculator.computeShiftValue(
+                                        effectiveSpendingForDate, shift, dayActiveShifts, shiftDistributionMode
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = when {
+                                        isBlocked -> CrimsonRed.copy(alpha = 0.08f)
+                                        isChecked -> EarnedBlue.copy(alpha = 0.14f)
+                                        else -> LocalAppColors.current.bg
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            isBlocked -> CrimsonRed.copy(alpha = 0.45f)
+                                            isChecked -> EarnedBlue
+                                            else -> LocalAppColors.current.border
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable(enabled = !isBlocked) {
+                                            selectedShiftUuids = if (isChecked) {
+                                                selectedShiftUuids - shift.shiftUuid
+                                            } else {
+                                                selectedShiftUuids + shift.shiftUuid
+                                            }
+                                        }
+                                        .testTag("select_shift_absence_${shift.shiftUuid}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = isChecked,
+                                            enabled = !isBlocked,
+                                            onCheckedChange = { checked ->
+                                                if (!isBlocked) {
+                                                    selectedShiftUuids = if (checked) selectedShiftUuids + shift.shiftUuid else selectedShiftUuids - shift.shiftUuid
+                                                }
+                                            }
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "${shift.name} (${shift.timeRangeLabel} • ${com.example.util.ShiftCalculator.formatHours(shift.durationHours)} س)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isBlocked) CrimsonRed else LocalAppColors.current.text
+                                            )
+                                            Text(
+                                                text = when (conflict) {
+                                                    is com.example.util.ShiftAbsenceConflict.DuplicateShift -> "مسجل مسبقاً في هذا اليوم (لا يمكن التكرار)"
+                                                    is com.example.util.ShiftAbsenceConflict.FullDayAlreadyRecorded -> "يوجد غياب يوم كامل مسجل في هذا اليوم"
+                                                    else -> "خصم الراتب: ${formatSpendingAmount(previewDed)} ${settings.currency}" +
+                                                        if (previewSpending > 0.0) " • حصة الصرفة: ${formatSpendingAmount(previewSpending)} ${settings.currency}" else ""
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isBlocked) CrimsonRed else LocalAppColors.current.textSub
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "مدة الغياب:",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LocalAppColors.current.textSub
                         )
-                        OutlinedTextField(
-                            value = absenceHoursInput,
-                            onValueChange = { absenceHoursInput = it },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                            placeholder = {
-                                Text(
-                                    text = "مثال: 1.50 أو 1.25 أو 1.45 أو 1:30",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = LocalAppColors.current.textMuted
-                                )
-                            },
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color.Gray,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedTextColor = LocalAppColors.current.text,
-                                unfocusedTextColor = LocalAppColors.current.text
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val absenceTypes = listOf(
+                                Pair(true, "يوم كامل (١٢ ساعة)"),
+                                Pair(false, "ساعات محددة")
                             )
-                        )
-                        if (absenceHoursInput.isNotBlank()) {
-                            val dayCap = if (absDayRes.effectiveHours > 0.0) absDayRes.effectiveHours else 12.0
-                            val calcHrs = AbsenceUtils.parseAbsenceHours(absenceHoursInput, maxHours = dayCap)
-                            if (calcHrs > 0) {
+                            absenceTypes.forEach { (isFull, label) ->
+                                val isSel = absenceIsFullDay == isFull
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .background(
+                                            if (isSel) Color.Gray else LocalAppColors.current.text.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isSel) LocalAppColors.current.text else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { absenceIsFullDay = isFull },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSel) Color.White else LocalAppColors.current.textSub
+                                    )
+                                }
+                            }
+                        }
+
+                        val absDayRes = remember(transactionDate, weeklySchedules) {
+                            com.example.util.WorkScheduleResolver.resolveForDay(transactionDate, weeklySchedules)
+                        }
+                        val absDayName = remember(transactionDate) {
+                            com.example.util.WorkScheduleResolver.dayLabelAr(
+                                com.example.util.WorkScheduleResolver.dayOfWeekForMs(transactionDate)
+                            )
+                        }
+                        if (absDayRes.isHoliday) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AmberOrange.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            ) {
                                 Text(
-                                    text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs, dayCap)}",
+                                    text = "🏖️ يوم $absDayName عطلة أسبوعية — لا يُحسب غياباً ولا تُخصم بسببه مستحقات.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = EmeraldGreen,
+                                    color = AmberOrange,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = 2.dp)
+                                    modifier = Modifier.padding(10.dp)
                                 )
+                            }
+                        } else if (absDayRes is com.example.util.DayScheduleResolution.UnscheduledDay) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = AmberOrange.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.40f)),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = "⚠️ يوم $absDayName غير محدد في جدول الدوام — لن يُخصم غياب تلقائياً. يمكنك ضبط ساعاته من إعدادات الدوام.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmberOrange,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        } else if (absDayRes.effectiveHours > 0.0) {
+                            val hLabel = if (absDayRes.effectiveHours % 1.0 == 0.0) "${absDayRes.effectiveHours.toInt()}" else "${absDayRes.effectiveHours}"
+                            Text(
+                                text = "🕒 ساعات دوام يوم $absDayName: $hLabel ساعة",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldGreen,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+
+                        if (!absenceIsFullDay) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "عدد ساعات الغياب (مثال: 1.50 = ساعه ونص، 1.25 = ساعه وربع، 1.45 = ساعه و45 دقيقة):",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LocalAppColors.current.textSub
+                            )
+                            OutlinedTextField(
+                                value = absenceHoursInput,
+                                onValueChange = { absenceHoursInput = it },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                                placeholder = {
+                                    Text(
+                                        text = "مثال: 1.50 أو 1.25 أو 1.45 أو 1:30",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = LocalAppColors.current.textMuted
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Gray,
+                                    unfocusedBorderColor = LocalAppColors.current.border,
+                                    focusedTextColor = LocalAppColors.current.text,
+                                    unfocusedTextColor = LocalAppColors.current.text
+                                )
+                            )
+                            if (absenceHoursInput.isNotBlank()) {
+                                val dayCap = if (absDayRes.effectiveHours > 0.0) absDayRes.effectiveHours else 12.0
+                                val calcHrs = AbsenceUtils.parseAbsenceHours(absenceHoursInput, maxHours = dayCap)
+                                if (calcHrs > 0) {
+                                    Text(
+                                        text = "💡 المدة المحسوبة: ${AbsenceUtils.formatAbsenceHoursDescription(calcHrs, dayCap)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = EmeraldGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "احتساب الصرفية للغياب:",
+                        text = "احتساب الصرفة للغياب:",
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalAppColors.current.textSub
                     )
@@ -4249,7 +4475,13 @@ fun AddTransactionDialog(
                         }
                     }
                     Text(
-                        text = if (absenceWithSpending) {
+                        text = if (useShiftAbsenceMode && dayActiveShifts.isNotEmpty()) {
+                            when {
+                                !absenceWithSpending -> "يُخصم راتب الوردية من المستحقات في جميع الأحوال، ولا تُسجل أي صرفة عنها."
+                                !settings.isSpendingDeductedFromSalary -> "يُخصم راتب الوردية من المستحقات، وتُسجل حصة الصرفة في سجل الصرفة المستقل (خارج الراتب) دون المساس بصافي الراتب."
+                                else -> "يُخصم راتب الوردية من المستحقات، ولا تُسجل صرفة غير مستلمة كصرفة مستلمة (داخل الراتب — دون خصم مزدوج)."
+                            }
+                        } else if (absenceWithSpending) {
                             "يُحسب الغياب ضمن أيام الغياب ويؤثر على المستحقات والرصيد وكشف الحساب."
                         } else {
                             "يُحفظ في سجل الغياب فقط، ولا يؤثر على المستحقات أو الرصيد أو الخصومات أو كشف الحساب."
@@ -4373,6 +4605,23 @@ fun AddTransactionDialog(
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
                             } else if (selectedType == "ABSENCE") {
+                                if (useShiftAbsenceMode && dayActiveShifts.isNotEmpty()) {
+                                    if (selectedShiftUuids.isEmpty()) {
+                                        Toast.makeText(
+                                            context,
+                                            "يرجى اختيار وردية واحدة على الأقل لتسجيل الغياب.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        return@Button
+                                    }
+                                    onSaveShiftAbsence(
+                                        selectedShiftUuids.toList(),
+                                        transactionDate,
+                                        noteInput,
+                                        absenceWithSpending
+                                    )
+                                    return@Button
+                                }
                                 val dayRes = com.example.util.WorkScheduleResolver.resolveForDay(transactionDate, weeklySchedules)
                                 if (dayRes.isHoliday && absenceWithSpending) {
                                     Toast.makeText(
@@ -4444,6 +4693,9 @@ fun SettingsDialog(
     showIndividualWorkSchedules: Boolean = false,
     individualWorkSchedules: List<com.example.util.WeeklyWorkSchedule> = emptyList(),
     onSaveIndividualWorkSchedules: (List<com.example.util.WeeklyWorkSchedule>) -> Unit = {},
+    individualWorkShifts: List<com.example.util.WorkShift> = emptyList(),
+    individualShiftDistributionMode: com.example.util.ShiftDistributionMode = com.example.util.ShiftDistributionMode.BY_HOURS,
+    onOpenIndividualWorkShifts: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (
         voiceEnabled: Boolean,
@@ -4793,6 +5045,15 @@ fun SettingsDialog(
                         onEditClick = { showIndividualScheduleEditor = true },
                         testTag = "open_individual_work_schedules_button"
                     )
+                    if (onOpenIndividualWorkShifts != null) {
+                        WorkShiftsEntryCard(
+                            title = "نظام الورديات",
+                            shifts = individualWorkShifts,
+                            distributionMode = individualShiftDistributionMode,
+                            onOpenManage = onOpenIndividualWorkShifts,
+                            testTag = "open_individual_work_shifts_button"
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -5583,13 +5844,17 @@ fun UserSettingsDialog(
                                 .padding(start = 8.dp)
                         ) {
                             Text(
-                                text = "هل الصرفة من حال الراتب؟",
+                                text = "وضع احتساب الصرفة:",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = if (isSpendingDeductedFromSalary) "مفعل: الصرفة مخصومة وتحسب من الراتب" else "غير مفعل: الراتب صافي بدون خصم الصرفة",
+                                text = if (isSpendingDeductedFromSalary) {
+                                    "الصرفة من داخل الراتب (تُصرف مقدماً وتُخصم عند التسوية)"
+                                } else {
+                                    "الصرفة من خارج الراتب (حساب مستقل عن الراتب)"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isSpendingDeductedFromSalary) EmeraldGreen else LocalAppColors.current.textSub
                             )

@@ -55,7 +55,12 @@ data class SalaryMetrics(
     val accumulatedEarned: Double = 0.0,
     val todayPendingEarned: Double = 0.0,
     val todayPiecesProduced: Double = 0.0,
-    val todayAbsenceDeduction: Double = 0.0
+    val todayAbsenceDeduction: Double = 0.0,
+    val totalAbsenceDeduction: Double = 0.0,
+    val absentShiftCount: Int = 0,
+    val externalShiftSpendingTotal: Double = 0.0,
+    val isSpendingDeductedFromSalary: Boolean = true,
+    val grossEarnedBeforeAbsence: Double = 0.0
 )
 
 data class AppSecurityState(
@@ -229,6 +234,29 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     )
     val enterpriseWorkSchedules: StateFlow<List<com.example.util.WeeklyWorkSchedule>> = _enterpriseWorkSchedules.asStateFlow()
 
+    private val _individualWorkShifts = MutableStateFlow(
+        com.example.util.LocalShiftStore.loadShifts(sharedPrefs, com.example.util.WorkScheduleScope.INDIVIDUAL)
+    )
+    val individualWorkShifts: StateFlow<List<com.example.util.WorkShift>> = _individualWorkShifts.asStateFlow()
+
+    private val _enterpriseWorkShifts = MutableStateFlow(
+        com.example.util.LocalShiftStore.loadShifts(sharedPrefs, com.example.util.WorkScheduleScope.ENTERPRISE)
+    )
+    val enterpriseWorkShifts: StateFlow<List<com.example.util.WorkShift>> = _enterpriseWorkShifts.asStateFlow()
+
+    private val _individualShiftDistributionMode = MutableStateFlow(
+        com.example.util.LocalShiftStore.loadDistributionMode(sharedPrefs, com.example.util.WorkScheduleScope.INDIVIDUAL)
+    )
+    val individualShiftDistributionMode: StateFlow<com.example.util.ShiftDistributionMode> = _individualShiftDistributionMode.asStateFlow()
+
+    private val _enterpriseShiftDistributionMode = MutableStateFlow(
+        com.example.util.LocalShiftStore.loadDistributionMode(sharedPrefs, com.example.util.WorkScheduleScope.ENTERPRISE)
+    )
+    val enterpriseShiftDistributionMode: StateFlow<com.example.util.ShiftDistributionMode> = _enterpriseShiftDistributionMode.asStateFlow()
+
+    private val _activeShiftSnapshots = MutableStateFlow<Map<String, com.example.util.ShiftAbsenceSnapshot>>(emptyMap())
+    val activeShiftSnapshots: StateFlow<Map<String, com.example.util.ShiftAbsenceSnapshot>> = _activeShiftSnapshots.asStateFlow()
+
     fun isEnterpriseAccountActive(): Boolean {
         val acc = localAccountState.value
         val guestTier = _guestTrialState.value.selectedAccountTier
@@ -247,6 +275,22 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun currentWorkShifts(isEnterprise: Boolean = isEnterpriseAccountActive()): List<com.example.util.WorkShift> {
+        return if (isEnterprise) {
+            _enterpriseWorkShifts.value.filter { !it.isDeleted }
+        } else {
+            _individualWorkShifts.value.filter { !it.isDeleted }
+        }
+    }
+
+    fun currentShiftDistributionMode(isEnterprise: Boolean = isEnterpriseAccountActive()): com.example.util.ShiftDistributionMode {
+        return if (isEnterprise) _enterpriseShiftDistributionMode.value else _individualShiftDistributionMode.value
+    }
+
+    fun currentShiftSnapshots(workerKey: String? = activeUser.value): Map<String, com.example.util.ShiftAbsenceSnapshot> {
+        return com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, workerKey)
+    }
+
     fun reloadLocalWorkSchedules() {
         _companySettings.value = com.example.util.CompanySettingsStore.load(sharedPrefs)
         _individualWorkSchedules.value = com.example.util.LocalWorkScheduleStore.load(
@@ -257,6 +301,109 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             sharedPrefs,
             com.example.util.WorkScheduleScope.ENTERPRISE
         )
+        reloadLocalWorkShifts()
+    }
+
+    fun reloadLocalWorkShifts() {
+        _individualWorkShifts.value = com.example.util.LocalShiftStore.loadShifts(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.INDIVIDUAL
+        )
+        _enterpriseWorkShifts.value = com.example.util.LocalShiftStore.loadShifts(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.ENTERPRISE
+        )
+        _individualShiftDistributionMode.value = com.example.util.LocalShiftStore.loadDistributionMode(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.INDIVIDUAL
+        )
+        _enterpriseShiftDistributionMode.value = com.example.util.LocalShiftStore.loadDistributionMode(
+            sharedPrefs,
+            com.example.util.WorkScheduleScope.ENTERPRISE
+        )
+        _activeShiftSnapshots.value = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, activeUser.value)
+    }
+
+    fun saveWorkShift(
+        scope: com.example.util.WorkScheduleScope,
+        shift: com.example.util.WorkShift
+    ): Boolean {
+        val check = com.example.util.ShiftCalculator.validateShift(shift)
+        return check.fold(
+            onSuccess = { valid ->
+                val allExisting = com.example.util.LocalShiftStore.loadShifts(sharedPrefs, scope, includeDeleted = true).toMutableList()
+                val idx = allExisting.indexOfFirst { it.shiftUuid == valid.shiftUuid }
+                if (idx >= 0) allExisting[idx] = valid else allExisting.add(valid)
+                val visible = com.example.util.LocalShiftStore.saveShifts(sharedPrefs, scope, allExisting)
+                if (scope == com.example.util.WorkScheduleScope.ENTERPRISE) {
+                    _enterpriseWorkShifts.value = visible
+                } else {
+                    _individualWorkShifts.value = visible
+                }
+                _userNotice.tryEmit("✅ تم حفظ الوردية «${valid.name}» محلياً")
+                true
+            },
+            onFailure = { err ->
+                _userNotice.tryEmit("⚠️ ${err.message ?: "بيانات الوردية غير صحيحة"}")
+                false
+            }
+        )
+    }
+
+    fun toggleWorkShiftActive(
+        scope: com.example.util.WorkScheduleScope,
+        shiftUuid: String,
+        isActive: Boolean
+    ) {
+        val allExisting = com.example.util.LocalShiftStore.loadShifts(sharedPrefs, scope, includeDeleted = true).toMutableList()
+        val idx = allExisting.indexOfFirst { it.shiftUuid == shiftUuid }
+        if (idx < 0) return
+        allExisting[idx] = allExisting[idx].copy(isActive = isActive, updatedAt = System.currentTimeMillis())
+        val visible = com.example.util.LocalShiftStore.saveShifts(sharedPrefs, scope, allExisting)
+        if (scope == com.example.util.WorkScheduleScope.ENTERPRISE) {
+            _enterpriseWorkShifts.value = visible
+        } else {
+            _individualWorkShifts.value = visible
+        }
+        _userNotice.tryEmit(if (isActive) "✅ تم إعادة تفعيل الوردية" else "⏸️ تم تعطيل الوردية مؤقتاً (السجلات السابقة محفوظة)")
+    }
+
+    fun deleteWorkShift(
+        scope: com.example.util.WorkScheduleScope,
+        shiftUuid: String
+    ) {
+        val allExisting = com.example.util.LocalShiftStore.loadShifts(sharedPrefs, scope, includeDeleted = true).toMutableList()
+        val idx = allExisting.indexOfFirst { it.shiftUuid == shiftUuid }
+        if (idx < 0) return
+        val workerKeys = (registeredUsers.value + listOfNotNull(activeUser.value, "default")).distinct()
+        val isUsed = com.example.util.LocalShiftSnapshotStore.isShiftUsedAcrossWorkers(sharedPrefs, workerKeys, shiftUuid)
+        if (isUsed) {
+            // Soft delete preserves all historical absence & spending snapshots
+            allExisting[idx] = allExisting[idx].copy(isActive = false, isDeleted = true, updatedAt = System.currentTimeMillis())
+            _userNotice.tryEmit("🗂️ تم إيقاف وأرشفة الوردية دون حذف أي سجل تاريخي مرتبط بها")
+        } else {
+            allExisting.removeAt(idx)
+            _userNotice.tryEmit("🗑️ تم حذف الوردية غير المستخدمة")
+        }
+        val visible = com.example.util.LocalShiftStore.saveShifts(sharedPrefs, scope, allExisting)
+        if (scope == com.example.util.WorkScheduleScope.ENTERPRISE) {
+            _enterpriseWorkShifts.value = visible
+        } else {
+            _individualWorkShifts.value = visible
+        }
+    }
+
+    fun saveShiftDistributionMode(
+        scope: com.example.util.WorkScheduleScope,
+        mode: com.example.util.ShiftDistributionMode
+    ) {
+        com.example.util.LocalShiftStore.saveDistributionMode(sharedPrefs, scope, mode)
+        if (scope == com.example.util.WorkScheduleScope.ENTERPRISE) {
+            _enterpriseShiftDistributionMode.value = mode
+        } else {
+            _individualShiftDistributionMode.value = mode
+        }
+        _userNotice.tryEmit("✅ طريقة توزيع الورديات: ${mode.labelAr()}")
     }
 
     fun saveWorkSchedules(
@@ -330,6 +477,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 val histories = repository.getAllSalaryHistoriesDirect()
                 val leaves = repository.getAllLeavesDirect()
                 val schedules = currentWorkSchedules()
+                val shiftSnaps = currentShiftSnapshots(activeUser.value)
 
                 val plan = SalaryCalculationEngine.computeSettlementPlan(
                     settings = settingsNow,
@@ -337,7 +485,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     salaryHistories = histories,
                     leaves = leaves,
                     cutOffDateMs = cutoffDateMs,
-                    weeklySchedules = schedules
+                    weeklySchedules = schedules,
+                    shiftSnapshots = shiftSnaps
                 )
                 val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
                     settings = settingsNow,
@@ -346,7 +495,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     leaves = leaves,
                     cutoffDateMs = cutoffDateMs,
                     nowMs = plan.effectiveCutoffMs,
-                    weeklySchedules = schedules
+                    weeklySchedules = schedules,
+                    shiftSnapshots = shiftSnaps
                 )
                 val now = System.currentTimeMillis()
                 val isCloudBound = SyncManager.isCloudIdentityConfirmedForClosures(cloudAcc)
@@ -3148,11 +3298,23 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Combine settings, transactions, salaryHistories, leaves, and currentDayStartMs to compute metrics in real-time
-        metrics = combine(settings, transactions, salaryHistoriesState, leavesState, _currentDayStartMs) { settingsVal, txList, historiesList, leavesList, dayStartMs ->
+        viewModelScope.launch {
+            activeUser.collect { user ->
+                _activeShiftSnapshots.value = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, user)
+            }
+        }
+
+        // Combine settings, transactions, salaryHistories, leaves, currentDayStartMs, and shiftSnapshots to compute metrics in real-time
+        metrics = combine(
+            settings,
+            transactions,
+            salaryHistoriesState,
+            leavesState,
+            combine(_currentDayStartMs, _activeShiftSnapshots) { d, s -> d to s }
+        ) { settingsVal, txList, historiesList, leavesList, dayAndSnaps ->
             val actualSettings = settingsVal ?: SalarySettings()
-            val effectiveNowMs = maxOf(System.currentTimeMillis(), dayStartMs)
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs)
+            val effectiveNowMs = maxOf(System.currentTimeMillis(), dayAndSnaps.first)
+            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs, dayAndSnaps.second)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
@@ -3467,6 +3629,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 newName = newTrim,
                 fallbackNumber = lockedNumber
             )
+            com.example.util.LocalShiftSnapshotStore.renameWorkerKey(sharedPrefs, oldTrim, newTrim)
 
             // Copy DB files cleanly to new DB key so all linked transactions/histories/leaves/closures stay intact
             val oldDbName = AppDatabase.getDatabaseNameForUser(oldTrim)
@@ -3690,7 +3853,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory>,
         leaves: List<LeaveRecord> = emptyList(),
-        cutoffDateMs: Long
+        cutoffDateMs: Long,
+        shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = currentShiftSnapshots()
     ): WorkerBalanceBreakdown {
         val result = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
             settings = settings,
@@ -3698,7 +3862,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             salaryHistories = salaryHistories,
             leaves = leaves,
             cutoffDateMs = cutoffDateMs,
-            weeklySchedules = currentWorkSchedules()
+            weeklySchedules = currentWorkSchedules(),
+            shiftSnapshots = shiftSnapshots
         )
         return WorkerBalanceBreakdown(
             netBalance = result.netBalance,
@@ -3715,7 +3880,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         txList: List<Transaction>,
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = _activeShiftSnapshots.value
     ): SalaryMetrics {
         return SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
@@ -3723,7 +3889,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             salaryHistories = salaryHistories,
             leaves = leaves,
             nowMs = nowMs,
-            weeklySchedules = currentWorkSchedules()
+            weeklySchedules = currentWorkSchedules(),
+            shiftSnapshots = shiftSnapshots
         )
     }
 
@@ -3757,9 +3924,17 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 "DEPOSIT", "PIECE_WORK" -> +tx.amount
                 "SPENDING" -> if (currentSettings.isSpendingDeductedFromSalary) -tx.amount else 0.0
                 "DRAW" -> -tx.amount
-                "ABSENCE" -> if (currentSettings.workMode == "PIECE" || !tx.withSpending) 0.0 else {
-                    val hrs = if (tx.amount <= 0.0) scheduledHours else tx.amount
-                    -com.example.util.WorkScheduleResolver.calculateHourlyAbsenceDeduction(dailyRate, hrs, scheduledHours)
+                "ABSENCE" -> {
+                    val snap = currentShiftSnapshots()[tx.clientUuid]
+                    when {
+                        currentSettings.workMode == "PIECE" -> 0.0
+                        snap != null -> -snap.salaryDeductionAmount
+                        !tx.withSpending -> 0.0
+                        else -> {
+                            val hrs = if (tx.amount <= 0.0) scheduledHours else tx.amount
+                            -com.example.util.WorkScheduleResolver.calculateHourlyAbsenceDeduction(dailyRate, hrs, scheduledHours)
+                        }
+                    }
                 }
                 else -> 0.0
             }
@@ -3796,7 +3971,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             salaryHistories = salaryHistories,
             leaves = leaves,
             weeklySchedules = currentWorkSchedules(),
-            lockedClosures = lockedClosures
+            lockedClosures = lockedClosures,
+            shiftSnapshots = currentShiftSnapshots()
         )
         if (!repair.changed) return
 
@@ -4084,7 +4260,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     salaryHistories = effectiveHistories,
                     leaves = leaves,
                     cutOffDateMs = nowMs,
-                    weeklySchedules = currentWorkSchedules()
+                    weeklySchedules = currentWorkSchedules(),
+                    shiftSnapshots = currentShiftSnapshots()
                 )
                 plan.openingBaselineTxToInsert?.let { baselineTx ->
                     repository.insertTransaction(baselineTx)
@@ -4416,6 +4593,129 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Records absence for one or more user-defined shifts on [dayTimestampMs]:
+     * - Freezes an immutable ShiftAbsenceSnapshot per shift so later shift edits/deletions NEVER alter history.
+     * - Deducts shift salary ALWAYS regardless of [withSpending] («بدون صرفة» suppresses ONLY spending, NOT salary deduction).
+     * - Prevents duplicate shift absence for (worker + day + shiftUuid) or full-day conflict.
+     * - Strictly prevents recording unreceived spending as received in inside-salary mode.
+     */
+    fun addShiftAbsenceTransactions(
+        shiftUuids: List<String>,
+        dayTimestampMs: Long,
+        note: String? = null,
+        withSpending: Boolean = true
+    ) {
+        viewModelScope.launch {
+            if (!enforceWriteAccess()) return@launch
+            val uniqueShiftIds = shiftUuids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            if (uniqueShiftIds.isEmpty()) {
+                _userNotice.tryEmit("⚠️ يرجى اختيار وردية واحدة على الأقل.")
+                return@launch
+            }
+            val closures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+            val lockCheck = com.example.util.AccountClosureGuard.canInsertTransactionAt(dayTimestampMs, "ABSENCE", closures)
+            if (lockCheck is com.example.util.ClosureGuardResult.Blocked) {
+                _userNotice.tryEmit("🔒 ${lockCheck.messageAr}")
+                return@launch
+            }
+            val leaves = repository.getAllLeavesDirect()
+            val dayMidnight = SalaryCalculationEngine.startOfDayMs(dayTimestampMs)
+            if (LeaveUtils.isDayInLeave(dayMidnight, leaves)) {
+                _userNotice.tryEmit("🏖️ هذا اليوم ضمن إجازة رسمية — لا يُسجل كغياب وردية.")
+                return@launch
+            }
+            val allActiveShiftsForDay = com.example.util.ShiftCalculator.activeShiftsForDay(dayMidnight, currentWorkShifts())
+            val selectedShifts = allActiveShiftsForDay.filter { it.shiftUuid in uniqueShiftIds }
+            if (selectedShifts.isEmpty()) {
+                _userNotice.tryEmit("⚠️ لا توجد ورديات مفعّلة مطابقة لهذا اليوم.")
+                return@launch
+            }
+            val existingTxs = repository.getAllTransactionsDirect()
+            val existingSnaps = currentShiftSnapshots()
+            for (shift in selectedShifts) {
+                when (val conflict = com.example.util.ShiftCalculator.checkDuplicateShiftAbsence(dayMidnight, shift.shiftUuid, shift.name, existingTxs, existingSnaps)) {
+                    is com.example.util.ShiftAbsenceConflict.DuplicateShift -> {
+                        _userNotice.tryEmit("⚠️ تم تسجيل غياب وردية «${conflict.shiftName}» مسبقاً في هذا التاريخ.")
+                        return@launch
+                    }
+                    is com.example.util.ShiftAbsenceConflict.FullDayAlreadyRecorded -> {
+                        _userNotice.tryEmit("⚠️ يوجد غياب يوم كامل مسجل مسبقاً في هذا التاريخ — لا يمكن تكرار غياب وردية «${conflict.shiftName}».")
+                        return@launch
+                    }
+                    else -> Unit
+                }
+            }
+
+            val currentSettings = repository.getSalarySettingsDirect() ?: SalarySettings()
+            val salaryHistories = repository.getAllSalaryHistoriesDirect()
+            val spendingHistories = repository.getAllSpendingHistoriesDirect()
+            val dailyRate = SalaryCalculationEngine.resolveDailyRateForDay(dayMidnight, currentSettings, salaryHistories)
+            val dailySpending = SalaryCalculationEngine.resolveSpendingAmountForDay(dayMidnight, currentSettings, spendingHistories)
+            val distMode = currentShiftDistributionMode()
+            val isFullDaySelection = selectedShifts.size == allActiveShiftsForDay.size
+            val workerKey = activeUser.value
+
+            val addedNames = mutableListOf<String>()
+            var totalSalaryDeducted = 0.0
+            for (shift in selectedShifts) {
+                val txUuid = UUID.randomUUID().toString()
+                val snapshot = com.example.util.ShiftCalculator.buildSnapshot(
+                    txClientUuid = txUuid,
+                    dayMs = dayMidnight,
+                    shift = shift,
+                    dayActiveShifts = allActiveShiftsForDay,
+                    distributionMode = distMode,
+                    dailyRateForDay = dailyRate,
+                    dailySpendingForDay = dailySpending,
+                    withSpending = withSpending,
+                    isSpendingDeductedFromSalary = currentSettings.isSpendingDeductedFromSalary,
+                    isFullDayFromShifts = isFullDaySelection
+                )
+                val shiftTag = com.example.util.ShiftCalculator.formatShiftTag(snapshot)
+                val combinedNote = listOfNotNull(note?.trim()?.takeIf { it.isNotBlank() }, shiftTag).joinToString(" • ")
+                val tx = Transaction(
+                    type = "ABSENCE",
+                    amount = shift.durationHours,
+                    timestamp = dayTimestampMs,
+                    voiceText = combinedNote,
+                    clientUuid = txUuid,
+                    withSpending = withSpending
+                )
+                repository.insertTransaction(tx)
+                com.example.util.LocalShiftSnapshotStore.put(sharedPrefs, workerKey, snapshot)
+                SyncManager.enqueueTransaction(getApplication(), workerKey, tx)
+                recordGuestOperationIfNeeded("tx:${tx.clientUuid}")
+                addedNames.add(shift.name)
+                totalSalaryDeducted += snapshot.salaryDeductionAmount
+
+                val allTxsNow = repository.getAllTransactionsDirect()
+                val latestSettings = repository.getSalarySettingsDirect()
+                if (latestSettings != null) {
+                    val hasSettlements = allTxsNow.any { !it.isDeleted && it.type == "SETTLEMENT" }
+                    val adjusted = adjustOpeningBalanceForOldTx(latestSettings, null, tx, salaryHistories, hasSettlements)
+                    if (adjusted != latestSettings) {
+                        val syncedAdj = adjusted.copy(updatedAt = System.currentTimeMillis(), syncState = "PENDING")
+                        repository.insertOrUpdateSalarySettings(syncedAdj)
+                        SyncManager.enqueueWorkerSettings(getApplication(), workerKey, syncedAdj)
+                    }
+                }
+            }
+            _activeShiftSnapshots.value = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, workerKey)
+            repairSettlementBalancesIfNeeded(repository)
+
+            val cur = currentSettings.currency.ifBlank { "ريال" }
+            val spendingModeDesc = when {
+                !withSpending -> "بدون صرفة (تم خصم راتب الوردية فقط)"
+                !currentSettings.isSpendingDeductedFromSalary -> "مع الصرفة (خارج الراتب)"
+                else -> "مع الصرفة (داخل الراتب — لا تُسجل كمستلمة)"
+            }
+            val msg = "تم تسجيل غياب: ${addedNames.joinToString("، ")} • خصم الراتب: ${formatReportAmount(totalSalaryDeducted)} $cur • $spendingModeDesc"
+            _userNotice.tryEmit("✅ $msg")
+            speakOutText("تم تسجيل غياب ${addedNames.joinToString(" و ")}")
+        }
+    }
+
     // Parse voice commands using Gemini or fallback
     private fun parseAndAddVoiceTransaction(inputText: String) {
         viewModelScope.launch {
@@ -4566,6 +4866,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             repository.deleteTransaction(tx)
+            if (tx.type == "ABSENCE") {
+                com.example.util.LocalShiftSnapshotStore.remove(sharedPrefs, activeUser.value, tx.clientUuid)
+                _activeShiftSnapshots.value = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, activeUser.value)
+            }
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, tx, "DELETE")
             
             val currentSettings = repository.getSalarySettingsDirect()
@@ -4615,6 +4919,21 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 syncState = "PENDING"
             )
             repository.insertTransaction(updatedTx)
+            if (updatedTx.type == "ABSENCE") {
+                val existingSnap = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, activeUser.value)[updatedTx.clientUuid]
+                if (existingSnap != null) {
+                    val updatedSnap = existingSnap.copy(
+                        withSpending = updatedTx.withSpending,
+                        externalSpendingCharge = if (updatedTx.withSpending && !existingSnap.isSpendingDeductedFromSalary) {
+                            existingSnap.shiftSpendingAmount
+                        } else {
+                            0.0
+                        }
+                    )
+                    com.example.util.LocalShiftSnapshotStore.put(sharedPrefs, activeUser.value, updatedSnap)
+                    _activeShiftSnapshots.value = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, activeUser.value)
+                }
+            }
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, updatedTx)
 
             val currentSettings = repository.getSalarySettingsDirect()
@@ -4850,10 +5169,18 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     val dateStr = dateFormat.format(calStart.time)
                     val inLeave = LeaveUtils.isDayInLeave(dayMidnight, leaves)
                     if (!inLeave && !existingSpendingDays.contains(dayMidnight) && !deletedDatesSet.contains(dateStr)) {
-                        val daySpendingAmount = SalaryCalculationEngine.resolveSpendingAmountForDay(
+                        val baseDaySpending = SalaryCalculationEngine.resolveSpendingAmountForDay(
                             dayMidnightMs = dayMidnight,
                             settings = settings,
                             spendingHistories = spendingHistories
+                        )
+                        val daySnaps = com.example.util.LocalShiftSnapshotStore.loadAll(sharedPrefs, workerName)
+                        val daySpendingAmount = com.example.util.ShiftCalculator.adjustedAutoDailySpendingForDay(
+                            dayMidnightMs = dayMidnight,
+                            baseDailySpending = baseDaySpending,
+                            isSpendingDeductedFromSalary = settings.isSpendingDeductedFromSalary,
+                            dayAbsTxs = txList,
+                            snapshots = daySnaps
                         )
                         if (daySpendingAmount > 0.0) {
                             listToInsert.add(
@@ -4861,7 +5188,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                                     type = "SPENDING",
                                     amount = MoneyUtils.roundMoney2(daySpendingAmount),
                                     timestamp = dayMidnight + 12 * 60 * 60 * 1000, // ظهراً
-                                    voiceText = "صرفة يومية تلقائية 🤖"
+                                    voiceText = if (daySpendingAmount < baseDaySpending - 0.01) {
+                                        "صرفة تلقائية (بعد استبعاد الورديات الغائب عنها) 🤖"
+                                    } else {
+                                        "صرفة يومية تلقائية 🤖"
+                                    }
                                 )
                             )
                         }

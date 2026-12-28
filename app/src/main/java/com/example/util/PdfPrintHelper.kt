@@ -100,6 +100,8 @@ object PdfPrintHelper {
         companyName: String = "",
         companyContact: String = "",
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        workShifts: List<WorkShift> = emptyList(),
         onSuccess: (() -> Unit)? = null
     ) {
         val empName = if (settings.employeeName.isBlank()) "العامل" else settings.employeeName.trim()
@@ -116,7 +118,9 @@ object PdfPrintHelper {
             leaves = leaves,
             companyName = companyName,
             companyContact = companyContact,
-            weeklySchedules = weeklySchedules
+            weeklySchedules = weeklySchedules,
+            shiftSnapshots = shiftSnapshots,
+            workShifts = workShifts
         )
 
         val activity = findActivity(context)
@@ -185,7 +189,9 @@ object PdfPrintHelper {
         nowMs: Long = System.currentTimeMillis(),
         companyName: String = "",
         companyContact: String = "",
-        weeklySchedules: List<WeeklyWorkSchedule> = emptyList()
+        weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        workShifts: List<WorkShift> = emptyList()
     ): String {
         val sdf = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US)
         val dateString = sdf.format(Date(nowMs))
@@ -194,9 +200,9 @@ object PdfPrintHelper {
         val currency = if (settings.currency.isBlank()) "ريال" else settings.currency
         val currencyHtml = escapeHtml(currency)
 
-        // Exclude deleted records and no-spending absences; deduplicate by clientUuid to prevent duplicate statement rows
+        // Exclude deleted records and legacy no-spending absences (shift absences ALWAYS deduct salary); deduplicate by clientUuid
         val activeAllTransactions = transactions
-            .filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
+            .filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending && !shiftSnapshots.containsKey(it.clientUuid)) }
             .distinctBy { tx ->
                 tx.clientUuid.trim().ifBlank { "${tx.id}|${tx.type}|${tx.timestamp}|${tx.amount}" }
             }
@@ -329,9 +335,12 @@ object PdfPrintHelper {
                             SalaryCalculationEngine.startOfDayMs(tx.timestamp) == dayMs
                         }
                         val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
-                        if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                            val dayScheduledHours = dayRes.effectiveHours
-                            for (tx in dayAbsTxs) {
+                        for (tx in dayAbsTxs) {
+                            val snap = shiftSnapshots[tx.clientUuid]
+                            if (snap != null) {
+                                priorAbsenceDeduction += snap.salaryDeductionAmount
+                            } else if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                                val dayScheduledHours = dayRes.effectiveHours
                                 val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
                                 priorAbsenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
                             }
@@ -387,6 +396,10 @@ object PdfPrintHelper {
         var absenceDaysEquivalent = 0.0
         var absenceDeduction = 0.0
         var todayAbsenceDeduction = 0.0
+        var periodShiftAbsenceCount = 0
+        var periodTotalScheduledShifts = 0
+        var periodShiftSpendingShareTotal = 0.0
+        var periodExternalShiftSpendingTotal = 0.0
         val reportIncludesToday = lastDayMidnightMs >= todayMidnight
 
         val preCalcCal = Calendar.getInstance().apply {
@@ -414,6 +427,9 @@ object PdfPrintHelper {
                     todayPendingEarnedInPeriod += dayDailyWage
                 } else {
                     totalEarnedSalaryInPeriod += dayDailyWage
+                    if (workShifts.isNotEmpty()) {
+                        periodTotalScheduledShifts += ShiftCalculator.activeShiftsForDay(dayMidnight, workShifts).size
+                    }
                 }
             }
 
@@ -436,17 +452,31 @@ object PdfPrintHelper {
                         pieceWorkDaysSet.add(dayMidnight)
                     }
                     "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                        val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
-                        if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                            val dayScheduledHours = dayRes.effectiveHours
-                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                            absenceHoursTotal += absHours
-                            absenceDaysEquivalent += absHours / dayScheduledHours
-                            val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                        val snap = shiftSnapshots[tx.clientUuid]
+                        if (snap != null) {
+                            absenceHoursTotal += snap.shiftHours
+                            absenceDaysEquivalent += snap.dayFraction
                             if (isTodayDay) {
-                                todayAbsenceDeduction += absDed
+                                todayAbsenceDeduction += snap.salaryDeductionAmount
                             } else {
-                                absenceDeduction += absDed
+                                periodShiftAbsenceCount++
+                                absenceDeduction += snap.salaryDeductionAmount
+                                periodShiftSpendingShareTotal += snap.shiftSpendingAmount
+                                periodExternalShiftSpendingTotal += snap.externalSpendingCharge
+                            }
+                        } else {
+                            val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
+                            if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                                val dayScheduledHours = dayRes.effectiveHours
+                                val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                                absenceHoursTotal += absHours
+                                absenceDaysEquivalent += absHours / dayScheduledHours
+                                val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                if (isTodayDay) {
+                                    todayAbsenceDeduction += absDed
+                                } else {
+                                    absenceDeduction += absDed
+                                }
                             }
                         }
                     }
@@ -844,6 +874,61 @@ object PdfPrintHelper {
                 }
                 val spendingDisplayPrefix = if (settings.isSpendingDeductedFromSalary) "-" else ""
 
+                val spendingModeLabel = if (settings.isSpendingDeductedFromSalary) {
+                    "الصرفة من داخل الراتب (تُخصم من صافي الراتب)"
+                } else {
+                    "الصرفة من خارج الراتب (حساب مستقل عن الراتب)"
+                }
+                val shiftBreakdownBlock = if (periodShiftAbsenceCount > 0 || shiftSnapshots.values.any { it.dayMidnightMs in effectiveStartMs..effectiveEndMs }) {
+                    val attendedShiftsCount = maxOf(0, periodTotalScheduledShifts - periodShiftAbsenceCount)
+                    val attendanceCell = if (periodTotalScheduledShifts > 0) {
+                        """
+                            <div class="step-item" style="flex: 1; min-width: 90px; border-color: #bfdbfe;">
+                                <span style="color: #64748b; display: block; font-size: 8.5px;">الورديات الحاضرة / الغائبة</span>
+                                <span style="font-weight: bold; color: #1e40af;">$attendedShiftsCount حضور • $periodShiftAbsenceCount غياب</span>
+                            </div>
+                        """.trimIndent()
+                    } else {
+                        """
+                            <div class="step-item" style="flex: 1; min-width: 90px; border-color: #bfdbfe;">
+                                <span style="color: #64748b; display: block; font-size: 8.5px;">عدد الورديات الغائبة</span>
+                                <span style="font-weight: bold; color: #b91c1c;">$periodShiftAbsenceCount وردية</span>
+                            </div>
+                        """.trimIndent()
+                    }
+                    val externalSpendingCell = if (!settings.isSpendingDeductedFromSalary || periodExternalShiftSpendingTotal > 0.001) {
+                        """
+                            <div class="step-item" style="flex: 1; min-width: 95px; border-color: #fde68a; background-color: #fffbeb;">
+                                <span style="color: #92400e; display: block; font-size: 8.5px;">صرفة مستقلة محمّلة (خارج الراتب)</span>
+                                <span style="font-weight: bold; color: #b45309;">${fmtInt(periodExternalShiftSpendingTotal)} $currencyHtml</span>
+                            </div>
+                        """.trimIndent()
+                    } else ""
+                    """
+                        <div style="margin-top: 6px; background: #ffffff; border: 1px solid #93c5fd; border-radius: 5px; padding: 5px 8px;">
+                            <div style="font-weight: bold; font-size: 9.5px; color: #1e3a8a; margin-bottom: 4px;">
+                                🕒 ملخص الورديات والصرفة — $spendingModeLabel
+                            </div>
+                            <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                                $attendanceCell
+                                <div class="step-item" style="flex: 1; min-width: 90px; border-color: #fecaca;">
+                                    <span style="color: #64748b; display: block; font-size: 8.5px;">إجمالي خصم غياب الورديات (-)</span>
+                                    <span style="font-weight: bold; color: #b91c1c;">-${fmtInt(absenceDeduction)} $currencyHtml</span>
+                                </div>
+                                <div class="step-item" style="flex: 1; min-width: 90px; border-color: #bfdbfe;">
+                                    <span style="color: #64748b; display: block; font-size: 8.5px;">حصة الصرفة للورديات الغائبة</span>
+                                    <span style="font-weight: bold; color: #1d4ed8;">${fmtInt(periodShiftSpendingShareTotal)} $currencyHtml</span>
+                                </div>
+                                <div class="step-item" style="flex: 1; min-width: 90px; border-color: #a7f3d0;">
+                                    <span style="color: #64748b; display: block; font-size: 8.5px;">الصرفة المستلمة فعلياً</span>
+                                    <span style="font-weight: bold; color: #047857;">${fmtInt(periodSpendings)} $currencyHtml</span>
+                                </div>
+                                $externalSpendingCell
+                            </div>
+                        </div>
+                    """.trimIndent()
+                } else ""
+
                 // Notice: Earnings & Prior Credit FIRST (on the RIGHT in RTL), then Deductions;
                 // Net Balance badge FIRST (on the RIGHT in RTL) inside .step-final-row!
                 append("""
@@ -867,6 +952,7 @@ object PdfPrintHelper {
                             </div>
                             $absenceSummaryBlock
                         </div>
+                        $shiftBreakdownBlock
                         $topPieceBreakdownHtml
                         <div class="step-final-row" style="background-color: $finalRowBg; color: #ffffff; padding: 6px 10px; border-radius: 5px; font-weight: bold; font-size: 11px; display: flex; justify-content: flex-start; align-items: center; gap: 10px; margin-top: 5px;">
                             <span style="background-color: rgba(255,255,255,0.22); padding: 2px 10px; border-radius: 4px; font-size: 13px; white-space: nowrap;">$finalRowAmount</span>
@@ -1083,13 +1169,20 @@ object PdfPrintHelper {
                                 runningBalance += tx.amount
                             }
                             "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                                val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
-                                if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                                    val dayScheduledHours = dayRes.effectiveHours
-                                    val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                                    val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                val snap = shiftSnapshots[tx.clientUuid]
+                                if (snap != null) {
+                                    val absDed = snap.salaryDeductionAmount
                                     if (matchesFilter && !isTodaySumRow) sMonthAbsences += absDed
                                     if (!isTodaySumRow) runningBalance -= absDed
+                                } else {
+                                    val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
+                                    if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                                        val dayScheduledHours = dayRes.effectiveHours
+                                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                                        val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                        if (matchesFilter && !isTodaySumRow) sMonthAbsences += absDed
+                                        if (!isTodaySumRow) runningBalance -= absDed
+                                    }
                                 }
                             }
                             "PIECE_WORK" -> {
@@ -1379,30 +1472,26 @@ object PdfPrintHelper {
                                     }
                                 }
                                 "ABSENCE" -> if (!isPieceMode && !inLeave) {
-                                    val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
-                                    if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
-                                        val restLabel = if (dayRes.isHoliday) "عطلة أسبوعية (بدون خصم غياب)" else "يوم غير مجدول (بدون خصم غياب)"
-                                        noteLabel = if (noteText.isNotBlank()) "$restLabel - $noteText" else restLabel
-                                        absenceCell = "<span style='color: #6b7280;'>0 $currencyHtml</span>"
-                                        if (!dailyWageCredited && isWorkDay && !isTodayPendingDay) {
-                                            runningBalance += dayDailyWage
-                                            monthEarned += dayDailyWage
-                                            earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
-                                            dailyWageCredited = true
+                                    val snap = shiftSnapshots[tx.clientUuid]
+                                    if (snap != null) {
+                                        val absDed = snap.salaryDeductionAmount
+                                        val shiftNameSafe = escapeHtml(snap.shiftName)
+                                        val spendingModeNote = when {
+                                            !snap.withSpending -> "بدون صرفة (خصم الراتب فقط)"
+                                            !snap.isSpendingDeductedFromSalary -> "مع الصرفة خارج الراتب: ${fmtInt(snap.externalSpendingCharge)} $currencyHtml (حساب مستقل)"
+                                            else -> "مع الصرفة داخل الراتب (حصة الصرفة: ${fmtInt(snap.shiftSpendingAmount)} $currencyHtml — لا تُسجل كمستلمة)"
                                         }
-                                    } else {
-                                        val dayScheduledHours = dayRes.effectiveHours
-                                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                                        val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
-                                        val durationText = if (absHours >= dayScheduledHours || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours, dayScheduledHours))})"
-                                        noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
+                                        val extraNote = if (noteText.isNotBlank()) "<div style='font-size: 8px; color: #64748b;'>$noteText</div>" else ""
+                                        noteLabel = """
+                                            <div style="font-weight: bold; color: #0f172a;">🕒 غياب وردية: $shiftNameSafe (${escapeHtml(snap.startTime)}-${escapeHtml(snap.endTime)} • ${ShiftCalculator.formatHours(snap.shiftHours)} س)</div>
+                                            <div style="font-size: 8px; color: #334155;">$spendingModeNote</div>
+                                            $extraNote
+                                        """.trimIndent()
                                         if (isTodayPendingDay) {
-                                            noteLabel += " [ضمن حساب اليوم المعلّق]"
                                             absenceCell = "<span style='color: #b45309; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
                                         } else {
                                             absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
                                             monthAbsences += absDed
-
                                             if (!dailyWageCredited && isWorkDay) {
                                                 runningBalance += (dayDailyWage - absDed)
                                                 monthEarned += dayDailyWage
@@ -1410,6 +1499,41 @@ object PdfPrintHelper {
                                                 dailyWageCredited = true
                                             } else {
                                                 runningBalance -= absDed
+                                            }
+                                        }
+                                    } else {
+                                        val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
+                                        if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
+                                            val restLabel = if (dayRes.isHoliday) "عطلة أسبوعية (بدون خصم غياب)" else "يوم غير مجدول (بدون خصم غياب)"
+                                            noteLabel = if (noteText.isNotBlank()) "$restLabel - $noteText" else restLabel
+                                            absenceCell = "<span style='color: #6b7280;'>0 $currencyHtml</span>"
+                                            if (!dailyWageCredited && isWorkDay && !isTodayPendingDay) {
+                                                runningBalance += dayDailyWage
+                                                monthEarned += dayDailyWage
+                                                earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
+                                                dailyWageCredited = true
+                                            }
+                                        } else {
+                                            val dayScheduledHours = dayRes.effectiveHours
+                                            val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                                            val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                            val durationText = if (absHours >= dayScheduledHours || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours, dayScheduledHours))})"
+                                            noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
+                                            if (isTodayPendingDay) {
+                                                noteLabel += " [ضمن حساب اليوم المعلّق]"
+                                                absenceCell = "<span style='color: #b45309; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml<br/><span style='font-size: 7.5px;'>معلّق اليوم</span></span>"
+                                            } else {
+                                                absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
+                                                monthAbsences += absDed
+
+                                                if (!dailyWageCredited && isWorkDay) {
+                                                    runningBalance += (dayDailyWage - absDed)
+                                                    monthEarned += dayDailyWage
+                                                    earnedCell = "<span style='color: #047857; font-weight: bold;'>+${fmtInt(dayDailyWage)} $currencyHtml</span>"
+                                                    dailyWageCredited = true
+                                                } else {
+                                                    runningBalance -= absDed
+                                                }
                                             }
                                         }
                                     }
@@ -1568,10 +1692,15 @@ object PdfPrintHelper {
                             "DEPOSIT" -> runningBalance += tx.amount
                             "PIECE_WORK" -> if (!isTodayFilteredDay) runningBalance += tx.amount
                             "ABSENCE" -> if (!isPieceMode && !inLeave && !isTodayFilteredDay) {
-                                val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
-                                if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                                    val absHours = if (tx.amount <= 0.0) dayRes.effectiveHours else tx.amount
-                                    runningBalance -= WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                val snap = shiftSnapshots[tx.clientUuid]
+                                if (snap != null) {
+                                    runningBalance -= snap.salaryDeductionAmount
+                                } else {
+                                    val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
+                                    if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
+                                        val absHours = if (tx.amount <= 0.0) dayRes.effectiveHours else tx.amount
+                                        runningBalance -= WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                    }
                                 }
                             }
                             "OPENING_BALANCE", "SETTLEMENT" -> {
@@ -1610,18 +1739,35 @@ object PdfPrintHelper {
                                 drawCell = "<span style='color: #b45309; font-weight: bold;'>${fmtInt(tx.amount)} $currencyHtml</span>"
                             }
                             "ABSENCE" -> {
-                                val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
-                                if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
-                                    val restLabel = if (dayRes.isHoliday) "عطلة أسبوعية (بدون خصم غياب)" else "يوم غير مجدول (بدون خصم غياب)"
-                                    noteLabel = if (noteText.isNotBlank()) "$restLabel - $noteText" else restLabel
-                                    absenceCell = "<span style='color: #6b7280;'>0 $currencyHtml</span>"
+                                val snap = shiftSnapshots[tx.clientUuid]
+                                if (snap != null) {
+                                    val shiftNameSafe = escapeHtml(snap.shiftName)
+                                    val spendingModeNote = when {
+                                        !snap.withSpending -> "بدون صرفة (خصم الراتب فقط)"
+                                        !snap.isSpendingDeductedFromSalary -> "مع الصرفة خارج الراتب: ${fmtInt(snap.externalSpendingCharge)} $currencyHtml"
+                                        else -> "مع الصرفة داخل الراتب (حصة الصرفة: ${fmtInt(snap.shiftSpendingAmount)} $currencyHtml — لا تُسجل كمستلمة)"
+                                    }
+                                    val extraNote = if (noteText.isNotBlank()) "<div style='font-size: 8px; color: #64748b;'>$noteText</div>" else ""
+                                    noteLabel = """
+                                        <div style="font-weight: bold; color: #0f172a;">🕒 غياب وردية: $shiftNameSafe (${escapeHtml(snap.startTime)}-${escapeHtml(snap.endTime)} • ${ShiftCalculator.formatHours(snap.shiftHours)} س)</div>
+                                        <div style="font-size: 8px; color: #334155;">$spendingModeNote</div>
+                                        $extraNote
+                                    """.trimIndent()
+                                    absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(snap.salaryDeductionAmount)} $currencyHtml</span>"
                                 } else {
-                                    val dayScheduledHours = dayRes.effectiveHours
-                                    val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
-                                    val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
-                                    val durationText = if (absHours >= dayScheduledHours || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours, dayScheduledHours))})"
-                                    noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
-                                    absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
+                                    val dayRes = WorkScheduleResolver.resolveForDay(dayMidnight, weeklySchedules)
+                                    if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
+                                        val restLabel = if (dayRes.isHoliday) "عطلة أسبوعية (بدون خصم غياب)" else "يوم غير مجدول (بدون خصم غياب)"
+                                        noteLabel = if (noteText.isNotBlank()) "$restLabel - $noteText" else restLabel
+                                        absenceCell = "<span style='color: #6b7280;'>0 $currencyHtml</span>"
+                                    } else {
+                                        val dayScheduledHours = dayRes.effectiveHours
+                                        val absHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                                        val absDed = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyWage, absHours, dayRes)
+                                        val durationText = if (absHours >= dayScheduledHours || absHours <= 0.0) "خصم غياب (يوم كامل)" else "خصم غياب (${escapeHtml(AbsenceUtils.formatAbsenceHoursDescription(absHours, dayScheduledHours))})"
+                                        noteLabel = if (noteText.isNotBlank()) "$durationText - $noteText" else durationText
+                                        absenceCell = "<span style='color: #b91c1c; font-weight: bold;'>-${fmtInt(absDed)} $currencyHtml</span>"
+                                    }
                                 }
                             }
                             "DEPOSIT" -> {
