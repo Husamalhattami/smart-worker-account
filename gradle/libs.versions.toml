@@ -35,6 +35,10 @@ moshiKotlin = "1.15.2"
 moshiKotlinCodegen = "1.15.2"
 datastorePreferences = "1.1.7"
 robolectric = "4.16.1"
+robolectricAndroidAllApi33 = "13-robolectric-9030017-i7"
+robolectricAndroidAllApi34 = "14-robolectric-10818077-i7"
+robolectricAndroidAllApi35 = "15-robolectric-13954326-i7"
+robolectricAndroidAllApi36 = "16-robolectric-13921718-i7"
 roborazzi = "1.59.0"
 firebaseBom = "34.15.0"
 secretsGradlePlugin = "2.0.1"
@@ -89,6 +93,10 @@ moshi-kotlin = { group = "com.squareup.moshi", name = "moshi-kotlin", version.re
 moshi-kotlin-codegen = { group = "com.squareup.moshi", name = "moshi-kotlin-codegen", version.ref = "moshiKotlinCodegen" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+robolectric-android-all-api33 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllApi33" }
+robolectric-android-all-api34 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllApi34" }
+robolectric-android-all-api35 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllApi35" }
+robolectric-android-all-api36 = { group = "org.robolectric", name = "android-all-instrumented", version.ref = "robolectricAndroidAllApi36" }
 roborazzi = { group = "io.github.takahirom.roborazzi", name = "roborazzi", version.ref = "roborazzi" }
 roborazzi-compose = { group = "io.github.takahirom.roborazzi", name = "roborazzi-compose", version.ref = "roborazzi" }
 roborazzi-junit-rule = { group = "io.github.takahirom.roborazzi", name = "roborazzi-junit-rule", version.ref = "roborazzi" }

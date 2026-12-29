@@ -1,4 +1,11 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.file.Directory
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Sync
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
   alias(libs.plugins.android.application)
@@ -80,9 +87,6 @@ android {
       isIncludeAndroidResources = true
       all {
         it.maxHeapSize = "2048m"
-        // Use Maven Central's canonical host for Robolectric's runtime Android artifacts.
-        // This avoids the repo1.maven.org mirror being intermittently unreachable in CI.
-        it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
       }
     }
   }
@@ -102,6 +106,59 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+class RobolectricOfflineArgsProvider(
+  @get:Internal
+  val dependencyDir: Provider<Directory>,
+  @get:Input
+  val artifactCoordinates: List<String>,
+) : CommandLineArgumentProvider {
+  override fun asArguments(): Iterable<String> = listOf(
+    "-Drobolectric.offline=true",
+    "-Drobolectric.dependency.dir=${dependencyDir.get().asFile.absolutePath}",
+  )
+}
+
+// One non-transitive configuration per SDK version prevents Gradle conflict resolution
+// from keeping only the highest version of org.robolectric:android-all-instrumented.
+val robolectricArtifactProviders = listOf(
+  33 to libs.robolectric.android.all.api33,
+  34 to libs.robolectric.android.all.api34,
+  35 to libs.robolectric.android.all.api35,
+  36 to libs.robolectric.android.all.api36,
+)
+
+val robolectricOfflineConfigurations = robolectricArtifactProviders.map { (apiLevel, artifact) ->
+  configurations.create("robolectricAndroidAllApi$apiLevel") {
+    description = "Pre-staged Robolectric android-all-instrumented JAR for API $apiLevel."
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+  }.also { cfg ->
+    dependencies.add(cfg.name, artifact)
+  }
+}
+
+val robolectricOfflineDir = layout.buildDirectory.dir("robolectric-offline")
+val prepareRobolectricOfflineDeps by tasks.registering(Sync::class) {
+  description = "Copies all Gradle-resolved Robolectric android-all-instrumented JARs for offline unit tests."
+  from(robolectricOfflineConfigurations)
+  into(robolectricOfflineDir)
+}
+
+val robolectricOfflineArtifacts = robolectricArtifactProviders.map { (_, provider) ->
+  provider.get().let { "${it.group}:${it.name}:${it.version}" }
+}
+
+tasks.withType<Test>().configureEach {
+  dependsOn(prepareRobolectricOfflineDeps)
+  jvmArgumentProviders.add(
+    RobolectricOfflineArgsProvider(
+      dependencyDir = robolectricOfflineDir,
+      artifactCoordinates = robolectricOfflineArtifacts,
+    )
+  )
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
