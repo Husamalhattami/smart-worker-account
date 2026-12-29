@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -177,12 +179,14 @@ fun WorkShiftManagementDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Card(
-            shape = RoundedCornerShape(24.dp),
+            shape = com.example.ui.theme.AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .fillMaxWidth(com.example.ui.theme.AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = com.example.ui.theme.AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -412,6 +416,9 @@ fun WorkShiftManagementDialog(
         AlertDialog(
             onDismissRequest = { shiftPendingDelete = null },
             containerColor = colors.surface,
+            titleContentColor = colors.text,
+            textContentColor = colors.textSub,
+            shape = com.example.ui.theme.AppDesignTokens.ShapeDialog,
             title = {
                 Text(
                     text = "إزالة الوردية «${target.name}»؟",
@@ -618,12 +625,19 @@ private fun WorkShiftFormDialog(
         s != null && e != null && e <= s
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = com.example.ui.theme.AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth(com.example.ui.theme.AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = com.example.ui.theme.AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier

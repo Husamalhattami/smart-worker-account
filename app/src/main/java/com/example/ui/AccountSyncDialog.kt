@@ -53,6 +53,7 @@ import com.example.sync.AccountTier
 import com.example.sync.LocalAccountEntity
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -186,11 +187,12 @@ fun AccountSyncDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .widthIn(max = 560.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
                 .heightIn(max = 760.dp)
+                .imePadding()
                 .testTag("account_sync_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border)
         ) {
@@ -1085,6 +1087,7 @@ fun AccountSyncDialog(
             containerColor = colors.surface,
             titleContentColor = colors.text,
             textContentColor = colors.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             icon = {
                 Icon(Icons.Default.CloudDownload, contentDescription = null, tint = EarnedBlue)
             },
@@ -1122,6 +1125,7 @@ fun AccountSyncDialog(
             containerColor = colors.surface,
             titleContentColor = colors.text,
             textContentColor = colors.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             icon = {
                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonRed)
             },

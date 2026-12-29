@@ -28,6 +28,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.sync.*
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -229,11 +230,12 @@ fun AdminDashboardDialog(
             val gap = if (isCompactHeight) 4.dp else 10.dp
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(if (isCompactHeight) 0.98f else 0.96f)
+                    .fillMaxWidth(if (isCompactHeight) 0.98f else AppDesignTokens.DialogWidthFraction)
                     .fillMaxHeight(if (isCompactHeight) 0.97f else 0.92f)
                     .widthIn(max = 760.dp)
+                    .imePadding()
                     .testTag("admin_dashboard_dialog"),
-                shape = RoundedCornerShape(24.dp),
+                shape = AppDesignTokens.ShapeDialog,
                 color = LocalAppColors.current.surface,
                 border = BorderStroke(1.dp, LocalAppColors.current.border)
             ) {
@@ -1438,6 +1440,7 @@ private fun AdminUsersTab(
             containerColor = colors.surface,
             titleContentColor = colors.text,
             textContentColor = colors.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             icon = {
                 Icon(Icons.Default.Warning, contentDescription = null, tint = confirmAccent)
             },

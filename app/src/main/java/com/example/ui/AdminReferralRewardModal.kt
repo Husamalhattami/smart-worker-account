@@ -35,6 +35,7 @@ import com.example.sync.AdminReferralDto
 import com.example.sync.AdminUserDto
 import com.example.sync.GrantReferralRewardRequest
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -114,11 +115,12 @@ internal fun AdminUserReferralsModal(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
                 .fillMaxHeight(0.86f)
-                .widthIn(max = 620.dp)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthWide)
+                .imePadding()
                 .testTag("admin_user_referrals_modal"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border)
         ) {
@@ -476,10 +478,11 @@ internal fun AdminGrantRewardModal(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 560.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("admin_grant_reward_modal"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = colors.surface,
             border = BorderStroke(1.dp, colors.border)
         ) {

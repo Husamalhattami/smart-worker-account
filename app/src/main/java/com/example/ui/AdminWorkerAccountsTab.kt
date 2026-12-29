@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.sync.AdminWorkerAccountDto
+import com.example.ui.theme.AccentVioletSoft
 import com.example.ui.theme.AmberOrange
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
@@ -323,7 +324,7 @@ fun AdminWorkerAccountsTab(
                                 item {
                                     WorkerStatBadge(
                                         label = "أنواع القطع: ${worker.pieceTypesCount}",
-                                        color = Color(0xFF8B5CF6)
+                                        color = AccentVioletSoft
                                     )
                                 }
                             }
@@ -460,7 +461,7 @@ fun AdminWorkerAccountsTab(
                         WorkerDetailSectionCard(
                             icon = Icons.Default.Category,
                             title = "أنواع القطع (${worker.pieceTypesCount})",
-                            accentColor = Color(0xFF8B5CF6)
+                            accentColor = AccentVioletSoft
                         ) {
                             if (worker.pieceTypes.isEmpty()) {
                                 Text("لا توجد أنواع قطع مسجلة", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textMuted)

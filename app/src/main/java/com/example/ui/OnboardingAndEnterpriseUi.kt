@@ -27,7 +27,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.sync.AccountTier
+import com.example.ui.theme.AccentViolet
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -418,7 +420,7 @@ fun EnterpriseHubSection(
 ) {
     val colors = LocalAppColors.current
     Card(
-        shape = RoundedCornerShape(20.dp),
+        shape = AppDesignTokens.ShapeCard,
         colors = CardDefaults.cardColors(containerColor = colors.surface),
         border = BorderStroke(1.dp, colors.border),
         modifier = Modifier
@@ -501,7 +503,7 @@ fun EnterpriseHubSection(
                     title = "إعدادات النظام",
                     subtitle = "المظهر والمزامنة",
                     icon = Icons.Default.Settings,
-                    accent = Color(0xFF7C3AED),
+                    accent = AccentViolet,
                     testTag = "enterprise_hub_system",
                     modifier = Modifier.weight(1f),
                     onClick = onOpenSystemSettings
@@ -588,14 +590,19 @@ fun CompanySettingsDialog(
     var showScheduleEditor by remember { mutableStateOf(false) }
     var scheduleError by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -973,12 +980,14 @@ fun WeeklyWorkScheduleEditorDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Card(
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1319,12 +1328,14 @@ private fun WorkScheduleGroupFormDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1528,11 +1539,12 @@ fun StatementPreviewDialog(
     ) {
         Surface(
             color = colors.surface,
-            shape = RoundedCornerShape(18.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.90f)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthWide)
+                .fillMaxHeight(AppDesignTokens.DialogMaxHeightFraction)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(

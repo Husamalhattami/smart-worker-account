@@ -52,6 +52,7 @@ import com.example.sync.MoneyUtils
 import com.example.sync.SupabaseClient
 import com.example.sync.SyncManager
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -160,10 +161,11 @@ fun CloudAuthDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("cloud_auth_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
@@ -850,10 +852,11 @@ fun SubscriptionPaywallDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .widthIn(max = 560.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("subscription_paywall_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
@@ -1861,10 +1864,11 @@ private fun CustomEnterprisePlanDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 480.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
                 .testTag("custom_enterprise_plan_dialog"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = colors.surface,
             border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.45f))
         ) {

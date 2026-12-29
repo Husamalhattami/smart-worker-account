@@ -106,10 +106,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 data class AppColors(
     val bg: Color = DarkSlateBackground,
     val surface: Color = DarkSlateSurface,
-    val text: Color = Color(0xFFF8FAFC),
-    val textSub: Color = Color(0xFFCBD5E1),
-    val textMuted: Color = Color(0xFF94A3B8),
-    val border: Color = Color(0xFF475569).copy(alpha = 0.55f)
+    val text: Color = DarkSlateTextPrimary,
+    val textSub: Color = DarkSlateTextSecondary,
+    val textMuted: Color = DarkSlateTextMuted,
+    val border: Color = DarkSlateOutline.copy(alpha = 0.55f)
 )
 
 val LocalAppColors = staticCompositionLocalOf { AppColors() }
@@ -457,12 +457,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     }
 
     val appColors = AppColors(
-        bg = if (isDark) DarkSlateBackground else Color(0xFFF1F5F9),
-        surface = if (isDark) DarkSlateSurface else Color.White,
-        text = if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A),
-        textSub = if (isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
-        textMuted = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B),
-        border = if (isDark) Color(0xFF475569).copy(alpha = 0.55f) else Color(0xFFCBD5E1)
+        bg = if (isDark) DarkSlateBackground else LightSlateBackground,
+        surface = if (isDark) DarkSlateSurface else LightSlateCard,
+        text = if (isDark) DarkSlateTextPrimary else LightSlateTextPrimary,
+        textSub = if (isDark) DarkSlateTextSecondary else LightSlateTextSecondary,
+        textMuted = if (isDark) DarkSlateTextMuted else LightSlateTextMuted,
+        border = if (isDark) DarkSlateOutline.copy(alpha = 0.55f) else LightSlateOutlineVariant
     )
 
     val langCode = appPreferencesState.appLanguage
@@ -472,6 +472,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     com.example.ui.theme.MyApplicationTheme(darkTheme = isDark) {
     CompositionLocalProvider(
         LocalAppColors provides appColors,
+        LocalIsDarkTheme provides isDark,
         LocalLayoutDirection provides layoutDirection
     ) {
     if (appSecurityState.isEnabled && !isAppUnlocked) {
@@ -1527,8 +1528,9 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
         if (showCutoffDatePicker) {
             val cal = Calendar.getInstance().apply { timeInMillis = cutOffDateMs }
-            android.app.DatePickerDialog(
+            themedDatePickerDialog(
                 context,
+                isDark,
                 { _, yr, mo, dy ->
                     val selectedCal = Calendar.getInstance().apply {
                         set(Calendar.YEAR, yr)
@@ -1546,6 +1548,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
         AlertDialog(
             onDismissRequest = { showSettleConfirmDialog = false },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(
@@ -1723,9 +1729,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 ) {
                     Text("إلغاء", color = LocalAppColors.current.text)
                 }
-            },
-            containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp)
+            }
         )
     }
 
@@ -1834,6 +1838,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         val (isSuccess, msg) = fileOpNotification!!
         AlertDialog(
             onDismissRequest = { fileOpNotification = null },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             icon = {
                 Icon(
                     imageVector = if (isSuccess) Icons.Default.CheckCircle else Icons.Default.Info,
@@ -1867,9 +1875,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 ) {
                     Text("حسناً", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-            },
-            containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp)
+            }
         )
     }
 
@@ -2354,6 +2360,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissSubscriptionActivatedNotice() },
             modifier = Modifier.testTag("subscription_activated_dialog"),
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             icon = {
                 Icon(
                     imageVector = Icons.Default.Verified,
@@ -2408,9 +2418,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 ) {
                     Text("رائع، متابعة", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-            },
-            containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(22.dp)
+            }
         )
     }
 
@@ -3212,7 +3220,7 @@ fun QuickActionsSection(
                     QuickActionCard(
                         title = "تسجيل غياب يوم كامل",
                         amountText = "١٢ ساعة غياب",
-                        accentColor = Color(0xFF6B7280),
+                        accentColor = NeutralGray,
                         icon = Icons.Default.EventBusy,
                         onClick = onAbsenceClick,
                         modifier = Modifier.fillMaxWidth()
@@ -3712,9 +3720,11 @@ fun AddTransactionDialog(
 
     // Date picker state for backdating (e.g. adding tasks for past days)
 
-    val datePickerDialog = remember {
-        android.app.DatePickerDialog(
+    val isDarkPicker = LocalIsDarkTheme.current
+    val datePickerDialog = remember(isDarkPicker) {
+        themedDatePickerDialog(
             context,
+            isDarkPicker,
             { _, year, month, dayOfMonth ->
                 val selectedCal = Calendar.getInstance()
                 selectedCal.set(Calendar.YEAR, year)
@@ -3728,13 +3738,19 @@ fun AddTransactionDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -4730,9 +4746,11 @@ fun SettingsDialog(
     var themeMode by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.themeMode) }
     var selectedAppLanguage by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.appLanguage) }
 
-    val timePickerDialog = remember {
-        android.app.TimePickerDialog(
+    val isDarkPicker = LocalIsDarkTheme.current
+    val timePickerDialog = remember(isDarkPicker) {
+        themedTimePickerDialog(
             context,
+            isDarkPicker,
             { _, hourOfDay, minuteOfHour ->
                 dailyReminderHour = hourOfDay
                 dailyReminderMinute = minuteOfHour
@@ -4743,13 +4761,19 @@ fun SettingsDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -5163,13 +5187,18 @@ fun PdfOptionsDialog(
     var balanceDisplayMode by remember { mutableStateOf("AFTER_EACH_TX") } // "SUMMARY_ONLY", "AFTER_EACH_TX", "END_OF_MONTH", "END_OF_REPORT"
     var transactionTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "SPENDING", "DRAW", "ABSENCE", "SETTLEMENT"
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -5522,8 +5551,9 @@ fun PdfOptionsDialog(
     if (showStartDatePicker) {
         val calendar = Calendar.getInstance()
         startDateFilter?.let { calendar.timeInMillis = it }
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             LocalContext.current,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val c = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 0, 0, 0)
@@ -5544,8 +5574,9 @@ fun PdfOptionsDialog(
     if (showEndDatePicker) {
         val calendar = Calendar.getInstance()
         endDateFilter?.let { calendar.timeInMillis = it }
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             LocalContext.current,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val c = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 23, 59, 59)
@@ -5621,13 +5652,19 @@ fun UserSettingsDialog(
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateInMillis by remember(currentSettings) { mutableStateOf(currentSettings.startWorkDate) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -6410,13 +6447,18 @@ fun CurrencySelectionDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -6555,8 +6597,7 @@ fun CurrencySelectionDialog(
                                         }
                                         if (currencyItem.isCustom && onDeleteCurrency != null) {
                                             IconButton(
-                                                onClick = { onDeleteCurrency(currencyItem) },
-                                                modifier = Modifier.size(28.dp)
+                                                onClick = { onDeleteCurrency(currencyItem) }
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Delete,
@@ -6623,13 +6664,18 @@ fun AddCustomCurrencyDialog(
     var symbolInput by remember { mutableStateOf("") }
     var flagInput by remember { mutableStateOf("💱") }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(20.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -6737,6 +6783,8 @@ fun DatePickerDialogHelper(
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
+        shape = AppDesignTokens.ShapeDialog,
+        colors = DatePickerDefaults.colors(containerColor = LocalAppColors.current.surface),
         confirmButton = {
             TextButton(
                 onClick = {
@@ -6837,6 +6885,10 @@ fun EditTransactionDialog(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = {
                 Text(
                     text = "تأكيد الحذف ⚠️",
@@ -6870,13 +6922,16 @@ fun EditTransactionDialog(
                 TextButton(onClick = { showDeleteConfirm = false }) {
                     Text("إلغاء", color = LocalAppColors.current.textSub)
                 }
-            },
-            containerColor = LocalAppColors.current.surface
+            }
         )
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = LocalAppColors.current.surface,
+        titleContentColor = LocalAppColors.current.text,
+        textContentColor = LocalAppColors.current.textSub,
+        shape = AppDesignTokens.ShapeDialog,
         title = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -7185,8 +7240,7 @@ fun EditTransactionDialog(
             ) {
                 Text("إلغاء", color = LocalAppColors.current.textSub)
             }
-        },
-        containerColor = LocalAppColors.current.surface
+        }
     )
 }
 
@@ -7484,9 +7538,11 @@ fun WorkerAccountsDialog(
     
     val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
     
-    val timePickerDialog = remember {
-        android.app.TimePickerDialog(
+    val isDarkPicker = LocalIsDarkTheme.current
+    val timePickerDialog = remember(isDarkPicker) {
+        themedTimePickerDialog(
             context,
+            isDarkPicker,
             { _, hourOfDay, minuteOfHour ->
                 dailyReminderHour = hourOfDay
                 dailyReminderMinute = minuteOfHour
@@ -7501,6 +7557,8 @@ fun WorkerAccountsDialog(
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateInMillis)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
+            shape = AppDesignTokens.ShapeDialog,
+            colors = DatePickerDefaults.colors(containerColor = LocalAppColors.current.surface),
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let { selectedDateInMillis = it }
@@ -7522,6 +7580,10 @@ fun WorkerAccountsDialog(
     if (userToDelete != null) {
         AlertDialog(
             onDismissRequest = { userToDelete = null },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = {
                 Text("حذف حساب العامل ⚠️", fontWeight = FontWeight.Bold, color = CrimsonRed)
             },
@@ -7569,6 +7631,9 @@ fun WorkerAccountsDialog(
                 renameError = null
             },
             containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = {
                 Text(
                     text = "تعديل اسم الموظف",
@@ -7653,10 +7718,12 @@ fun WorkerAccountsDialog(
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .padding(vertical = 16.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -8135,7 +8202,7 @@ fun WorkerAccountsDialog(
 
                     Button(
                         onClick = onPrintBalancesReport,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                        colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -8368,8 +8435,7 @@ fun WorkerAccountsDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         IconButton(
-                                            onClick = { initialPieces.removeAt(idx) },
-                                            modifier = Modifier.size(32.dp)
+                                            onClick = { initialPieces.removeAt(idx) }
                                         ) {
                                             Icon(Icons.Default.Delete, contentDescription = "حذف", tint = CrimsonRed, modifier = Modifier.size(18.dp))
                                         }
@@ -8638,8 +8704,9 @@ fun PrintWorkersOptionsDialog(
 
     if (showCustomDatePicker) {
         val cal = Calendar.getInstance().apply { timeInMillis = customDateMs }
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             context,
+            LocalIsDarkTheme.current,
             { _, yr, mo, dy ->
                 val chosenCal = Calendar.getInstance().apply {
                     set(Calendar.YEAR, yr)
@@ -8669,11 +8736,14 @@ fun PrintWorkersOptionsDialog(
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.88f)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthWide)
+                .fillMaxHeight(AppDesignTokens.DialogMaxHeightFraction)
+                .imePadding()
                 .padding(vertical = 12.dp),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+            border = BorderStroke(1.dp, LocalAppColors.current.border),
             elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
             Column(
@@ -8692,13 +8762,13 @@ fun PrintWorkersOptionsDialog(
                             modifier = Modifier
                                 .size(42.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF2E7D32).copy(alpha = 0.15f)),
+                                .background(ForestGreen.copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Print,
                                 contentDescription = null,
-                                tint = Color(0xFF2E7D32),
+                                tint = ForestGreen,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -8818,10 +8888,10 @@ fun PrintWorkersOptionsDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable { dateMode = 1 },
-                                color = if (dateMode == 1) Color(0xFF059669).copy(alpha = 0.12f) else LocalAppColors.current.bg,
+                                color = if (dateMode == 1) EmeraldGreenDeep.copy(alpha = 0.12f) else LocalAppColors.current.bg,
                                 border = BorderStroke(
                                     width = if (dateMode == 1) 1.5.dp else 1.dp,
-                                    color = if (dateMode == 1) Color(0xFF059669) else LocalAppColors.current.border
+                                    color = if (dateMode == 1) EmeraldGreenDeep else LocalAppColors.current.border
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -8832,7 +8902,7 @@ fun PrintWorkersOptionsDialog(
                                     RadioButton(
                                         selected = dateMode == 1,
                                         onClick = { dateMode = 1 },
-                                        colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF059669))
+                                        colors = RadioButtonDefaults.colors(selectedColor = EmeraldGreenDeep)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column {
@@ -8850,9 +8920,7 @@ fun PrintWorkersOptionsDialog(
                                     }
                                 }
                             }
-
                             Spacer(modifier = Modifier.height(8.dp))
-
                             // Option 2: تاريخ مخصص يحدده المستخدم
                             Surface(
                                 modifier = Modifier
@@ -8862,10 +8930,10 @@ fun PrintWorkersOptionsDialog(
                                         dateMode = 2
                                         showCustomDatePicker = true
                                     },
-                                color = if (dateMode == 2) Color(0xFFD97706).copy(alpha = 0.12f) else LocalAppColors.current.bg,
+                                color = if (dateMode == 2) AmberOrangeDeep.copy(alpha = 0.12f) else LocalAppColors.current.bg,
                                 border = BorderStroke(
                                     width = if (dateMode == 2) 1.5.dp else 1.dp,
-                                    color = if (dateMode == 2) Color(0xFFD97706) else LocalAppColors.current.border
+                                    color = if (dateMode == 2) AmberOrangeDeep else LocalAppColors.current.border
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -8879,7 +8947,7 @@ fun PrintWorkersOptionsDialog(
                                             dateMode = 2
                                             showCustomDatePicker = true
                                         },
-                                        colors = RadioButtonDefaults.colors(selectedColor = Color(0xFFD97706))
+                                        colors = RadioButtonDefaults.colors(selectedColor = AmberOrangeDeep)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -8891,7 +8959,7 @@ fun PrintWorkersOptionsDialog(
                                         )
                                         Text(
                                             text = if (dateMode == 2) "التاريخ المعتمد: ${dateSdf.format(Date(customDateMs))}" else "اختر أي تاريخ كشف تريده (مثلاً 31/08)",
-                                            color = if (dateMode == 2) Color(0xFFD97706) else LocalAppColors.current.textMuted,
+                                            color = if (dateMode == 2) AmberOrangeDeep else LocalAppColors.current.textMuted,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (dateMode == 2) FontWeight.Bold else FontWeight.Normal
                                         )
@@ -8923,7 +8991,7 @@ fun PrintWorkersOptionsDialog(
                                     Icon(
                                         imageVector = Icons.Default.Info,
                                         contentDescription = null,
-                                        tint = if (effectiveCutoffMs != null) Color(0xFF059669) else EarnedBlue,
+                                        tint = if (effectiveCutoffMs != null) EmeraldGreenDeep else EarnedBlue,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
@@ -9105,7 +9173,7 @@ fun PrintWorkersOptionsDialog(
                         },
                         enabled = selectedWorkers.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF2E7D32),
+                            containerColor = ForestGreen,
                             disabledContainerColor = LocalAppColors.current.border
                         ),
                         shape = RoundedCornerShape(12.dp),
@@ -9171,9 +9239,11 @@ fun WelcomeLoginScreen(
     
     val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
     
-    val timePickerDialog = remember {
-        android.app.TimePickerDialog(
+    val isDarkPicker = LocalIsDarkTheme.current
+    val timePickerDialog = remember(isDarkPicker) {
+        themedTimePickerDialog(
             context,
+            isDarkPicker,
             { _, hourOfDay, minuteOfHour ->
                 dailyReminderHour = hourOfDay
                 dailyReminderMinute = minuteOfHour
@@ -9458,7 +9528,7 @@ fun WelcomeLoginScreen(
                         if (onPrintBalancesReport != null) {
                             Button(
                                 onClick = onPrintBalancesReport,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                colors = ButtonDefaults.buttonColors(containerColor = ForestGreen),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                             ) {
@@ -9600,8 +9670,7 @@ fun WelcomeLoginScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = { initialPieces.removeAt(idx) },
-                                    modifier = Modifier.size(32.dp)
+                                    onClick = { initialPieces.removeAt(idx) }
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "حذف", tint = CrimsonRed, modifier = Modifier.size(18.dp))
                                 }
@@ -10013,7 +10082,7 @@ fun MainMenuDialog(
                         .fillMaxWidth()
                         .clickable(enabled = false) {},
                     color = LocalAppColors.current.surface,
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    shape = RoundedCornerShape(topStart = AppDesignTokens.RadiusDialog, topEnd = AppDesignTokens.RadiusDialog),
                     tonalElevation = 8.dp,
                     shadowElevation = 24.dp
                 ) {
@@ -10077,8 +10146,7 @@ fun MainMenuDialog(
                             }
 
                             IconButton(
-                                onClick = { dismissWithAnimation() },
-                                modifier = Modifier.size(36.dp)
+                                onClick = { dismissWithAnimation() }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -10147,7 +10215,7 @@ fun MainMenuDialog(
                                 title = "👥 حسابات العمال (تبديل العامل)",
                                 subtitle = "التبديل بين حسابات العمال أو إضافة عامل جديد",
                                 icon = Icons.Default.Group,
-                                color = Color(0xFF00897B),
+                                color = AccentTeal,
                                 onClick = { dismissWithAnimation(); onSwitchWorker() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
@@ -10192,7 +10260,7 @@ fun MainMenuDialog(
                                 title = "النسخ الاحتياطي والاستعادة",
                                 subtitle = "حفظ واسترجاع ملف قاعدة البيانات بأمان",
                                 icon = Icons.Default.Share,
-                                color = Color(0xFF8E24AA),
+                                color = AccentPurple,
                                 onClick = { dismissWithAnimation(); onOpenBackup() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
@@ -10200,7 +10268,7 @@ fun MainMenuDialog(
                                 title = "تحديثات التطبيق",
                                 subtitle = "التحقق من أحدث الإصدارات والمميزات الجديدة",
                                 icon = Icons.Default.Refresh,
-                                color = Color(0xFF00ACC1),
+                                color = AccentCyan,
                                 onClick = { dismissWithAnimation(); onCheckUpdate() }
                             )
                         }
@@ -10211,7 +10279,7 @@ fun MainMenuDialog(
                                 title = "لمحة ودليل الاستخدام",
                                 subtitle = "شرح طريقة عمل الحسابات والتقارير المالية",
                                 icon = Icons.Default.Book,
-                                color = Color(0xFFFF9800),
+                                color = WarmOrange,
                                 onClick = { dismissWithAnimation(); onOpenGuide() }
                             )
                             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 14.dp))
@@ -10338,13 +10406,18 @@ fun MenuOptionCard(
 fun AppGuideDialog(
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -10362,7 +10435,7 @@ fun AppGuideDialog(
                     Icon(
                         imageVector = Icons.Default.Book,
                         contentDescription = null,
-                        tint = Color(0xFFFF9800),
+                        tint = WarmOrange,
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
@@ -10493,22 +10566,26 @@ fun AppUpdateDialog(
             }
         },
         properties = DialogProperties(
+            usePlatformDefaultWidth = false,
             dismissOnBackPress = !isMandatoryUpdate,
             dismissOnClickOutside = !isMandatoryUpdate
         )
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -10519,7 +10596,7 @@ fun AppUpdateDialog(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = null,
-                        tint = Color(0xFF00ACC1),
+                        tint = AccentCyan,
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
@@ -10644,13 +10721,18 @@ fun DeveloperInfoDialog(
     appLanguage: String = "ar",
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthCompact)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -10878,13 +10960,19 @@ fun SalaryHistoryDialog(
     }
     val displayList = remember(chronological) { chronological.asReversed() }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -11198,8 +11286,9 @@ fun SalaryHistoryDialog(
     if (showDatePicker) {
         val cal = Calendar.getInstance().apply { timeInMillis = selectedDateMs }
         val context = LocalContext.current
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             context,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val newCal = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 0, 0, 0)
@@ -11260,13 +11349,19 @@ fun SpendingHistoryDialog(
     }
     val displayList = remember(chronological) { chronological.asReversed() }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(8.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -11650,8 +11745,9 @@ fun SpendingHistoryDialog(
     if (showDatePicker) {
         val cal = Calendar.getInstance().apply { timeInMillis = selectedDateMs }
         val context = LocalContext.current
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             context,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val newCal = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 0, 0, 0)
@@ -11714,13 +11810,19 @@ fun LeaveManagementDialog(
     var leaveToDeleteId by remember { mutableStateOf<Int?>(null) }
     var activeTab by remember { mutableStateOf(if (canWriteOperations) 0 else 1) } // 0 = Add new leave, 1 = History
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp)
+            shape = AppDesignTokens.ShapeDialog,
+            border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
                 modifier = Modifier
@@ -11769,8 +11871,7 @@ fun LeaveManagementDialog(
                     }
 
                     IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
+                        onClick = onDismiss
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -12205,8 +12306,9 @@ fun LeaveManagementDialog(
     // Start Date Picker Dialog
     if (showStartDatePicker) {
         val cal = Calendar.getInstance().apply { timeInMillis = startDateMs }
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             context,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val newCal = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 0, 0, 0)
@@ -12233,8 +12335,9 @@ fun LeaveManagementDialog(
     // End Date Picker Dialog
     if (showEndDatePicker) {
         val cal = Calendar.getInstance().apply { timeInMillis = maxOf(endDateMs, startDateMs) }
-        android.app.DatePickerDialog(
+        themedDatePickerDialog(
             context,
+            LocalIsDarkTheme.current,
             { _, year, month, dayOfMonth ->
                 val newCal = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 23, 59, 59)
@@ -12271,6 +12374,10 @@ fun LeaveManagementDialog(
     if (leaveToDeleteId != null) {
         AlertDialog(
             onDismissRequest = { leaveToDeleteId = null },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = { Text("تأكيد حذف الإجازة", fontWeight = FontWeight.Bold) },
             text = { Text("هل أنت متأكد من حذف فترة الإجازة هذه؟ سيتم استئناف احتساب الأيام التابعة لها كأيام عمل.") },
             confirmButton = {
@@ -12304,14 +12411,16 @@ fun LeaveEndDatePickerDialog(
     val currentOnConfirm by rememberUpdatedState(onConfirm)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    DisposableEffect(leave.id, leave.startDate, leave.endDate) {
+    val isDarkPicker = LocalIsDarkTheme.current
+    DisposableEffect(leave.id, leave.startDate, leave.endDate, isDarkPicker) {
         val startMinMs = com.example.util.SalaryCalculationEngine.startOfDayMs(leave.startDate)
         val initialMs = maxOf(leave.endDate ?: System.currentTimeMillis(), startMinMs)
         val cal = Calendar.getInstance().apply { timeInMillis = initialMs }
         var confirmed = false
 
-        val dialog = android.app.DatePickerDialog(
+        val dialog = themedDatePickerDialog(
             context,
+            isDarkPicker,
             { _, year, month, dayOfMonth ->
                 val pickedEndMs = Calendar.getInstance().apply {
                     set(year, month, dayOfMonth, 23, 59, 59)
@@ -12378,6 +12487,10 @@ fun PieceTypesDialog(
         val target = editingPiece!!
         AlertDialog(
             onDismissRequest = { editingPiece = null },
+            containerColor = LocalAppColors.current.surface,
+            titleContentColor = LocalAppColors.current.text,
+            textContentColor = LocalAppColors.current.textSub,
+            shape = AppDesignTokens.ShapeDialog,
             title = {
                 Text("✏️ تعديل صنف القطعة", fontWeight = FontWeight.Bold, color = LocalAppColors.current.text)
             },
@@ -12427,18 +12540,22 @@ fun PieceTypesDialog(
                 TextButton(onClick = { editingPiece = null }) {
                     Text("إلغاء", color = LocalAppColors.current.textSub)
                 }
-            },
-            containerColor = LocalAppColors.current.surface
+            }
         )
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(6.dp),
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(

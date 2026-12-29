@@ -24,10 +24,13 @@ import com.example.backup.BackupFileSummary
 import com.example.backup.BackupManager
 import com.example.backup.InspectedBackup
 import com.example.backup.CloudBackupStatus
+import com.example.ui.theme.AccentPurple
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.RoyalBlue
 import com.example.util.AppLanguage
 import com.example.util.LanguageStrings
 import java.io.File
@@ -56,15 +59,20 @@ fun BackupDialog(
     val strings = LanguageStrings(appLang)
     val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
 
-    Dialog(onDismissRequest = { if (!isBusy) onDismiss() }) {
+    Dialog(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
+                .padding(vertical = 12.dp)
                 .heightIn(max = 680.dp)
                 .testTag("backup_dialog"),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
             Column(
@@ -82,7 +90,7 @@ fun BackupDialog(
                     Icon(
                         imageVector = Icons.Default.Inventory2,
                         contentDescription = null,
-                        tint = Color(0xFF8E24AA),
+                        tint = AccentPurple,
                         modifier = Modifier.size(28.dp)
                     )
                     Column {
@@ -247,7 +255,7 @@ fun BackupDialog(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("backup_share_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8E24AA)),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(imageVector = Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
@@ -278,7 +286,7 @@ fun BackupDialog(
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("backup_browse_saf_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlue),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
@@ -496,7 +504,9 @@ fun BackupSelectionDialog(
                     }
                 },
                 containerColor = LocalAppColors.current.surface,
-                shape = RoundedCornerShape(20.dp)
+                titleContentColor = LocalAppColors.current.text,
+                textContentColor = LocalAppColors.current.textSub,
+                shape = AppDesignTokens.ShapeDialog
             )
         }
 
@@ -593,7 +603,9 @@ fun BackupSelectionDialog(
                     }
                 },
                 containerColor = LocalAppColors.current.surface,
-                shape = RoundedCornerShape(20.dp)
+                titleContentColor = LocalAppColors.current.text,
+                textContentColor = LocalAppColors.current.textSub,
+                shape = AppDesignTokens.ShapeDialog
             )
         }
     }
@@ -632,10 +644,11 @@ private fun LegacyLocalBackupImportDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("legacy_backup_import_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
@@ -896,10 +909,11 @@ private fun MultiWorkerRestoreSelectionDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 540.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("backup_worker_selection_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {

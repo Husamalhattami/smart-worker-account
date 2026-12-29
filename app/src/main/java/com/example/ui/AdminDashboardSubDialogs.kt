@@ -28,6 +28,7 @@ import com.example.sync.AdminPlanDto
 import com.example.sync.AdminUserDto
 import com.example.sync.MoneyUtils
 import com.example.ui.theme.AmberOrange
+import com.example.ui.theme.AppDesignTokens
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.EarnedBlue
 import com.example.ui.theme.EmeraldGreen
@@ -98,10 +99,11 @@ internal fun AdminUserManageModal(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 540.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("admin_user_manage_dialog"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
@@ -572,10 +574,11 @@ internal fun AdminPlanEditorModal(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("admin_plan_editor_dialog"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {
@@ -924,10 +927,11 @@ internal fun AdminPaymentReviewModal(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
+                .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
+                .imePadding()
                 .testTag("admin_review_payment_dialog"),
-            shape = RoundedCornerShape(22.dp),
+            shape = AppDesignTokens.ShapeDialog,
             color = LocalAppColors.current.surface,
             border = BorderStroke(1.dp, LocalAppColors.current.border)
         ) {

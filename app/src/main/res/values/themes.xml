@@ -1,5 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <style name="Theme.MyApplication" parent="android:Theme.Material.Light.NoActionBar" />
 
-    <style name="Theme.MyApplication" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.SmartWorker.PickerDialog.Light" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#10B981</item>
+        <item name="android:colorPrimary">#10B981</item>
+        <item name="android:colorPrimaryDark">#065F46</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+
+    <style name="Theme.SmartWorker.PickerDialog.Dark" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#10B981</item>
+        <item name="android:colorPrimary">#10B981</item>
+        <item name="android:colorPrimaryDark">#065F46</item>
+        <item name="android:windowBackground">#1E293B</item>
+    </style>
 </resources>
