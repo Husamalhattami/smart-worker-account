@@ -39,41 +39,47 @@ class Phase345ComprehensiveTest {
     }
 
     @Test
-    fun employeeAutoNumbering_startsAt101_preventsDuplicates_neverReusesDeletedOrArchived_andLocksAfterSave() {
+    fun employeeAutoNumbering_startsAt1PerScope_preservesLegacy101_preventsDuplicates_andLocksAfterSave() {
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
+        val indScope = EmployeeRegistryManager.SCOPE_INDIVIDUAL
+        val entA = EmployeeRegistryManager.buildEnterpriseScopeKey("org-alpha")
+        val entB = EmployeeRegistryManager.buildEnterpriseScopeKey("org-beta")
 
-        assertEquals(101, EmployeeRegistryManager.nextAvailableNumber(prefs))
+        assertEquals(1, EmployeeRegistryManager.nextAvailableNumber(prefs, scope = indScope))
+        assertEquals(1, EmployeeRegistryManager.nextAvailableNumber(prefs, scope = entA))
+        assertEquals(1, EmployeeRegistryManager.nextAvailableNumber(prefs, scope = entB))
 
-        val n1 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "أحمد").getOrThrow()
-        assertEquals(101, n1)
+        assertEquals(1, EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "عامل فردي", scope = indScope).getOrThrow())
+        assertEquals(2, EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "عامل فردي 2", scope = indScope).getOrThrow())
 
-        // Custom unused number allowed BEFORE save
-        val n2 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "علي", requestedNumber = 105).getOrThrow()
-        assertEquals(105, n2)
+        val n1 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "أحمد", scope = entA).getOrThrow()
+        assertEquals(1, n1)
+        assertEquals(1, EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "خالد ب", scope = entB).getOrThrow())
 
-        // Duplicate rejected
-        val dupResult = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "سالم", requestedNumber = 101)
+        val n2 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "علي", requestedNumber = 5, scope = entA).getOrThrow()
+        assertEquals(5, n2)
+
+        val dupResult = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "سالم", requestedNumber = 1, scope = entA)
         assertTrue(dupResult.isFailure)
 
-        // Next auto number advances monotonically past max used (106)
-        assertEquals(106, EmployeeRegistryManager.nextAvailableNumber(prefs))
-        val n3 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "خالد").getOrThrow()
-        assertEquals(106, n3)
+        assertEquals(6, EmployeeRegistryManager.nextAvailableNumber(prefs, scope = entA))
+        val n3 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "خالد", scope = entA).getOrThrow()
+        assertEquals(6, n3)
 
-        // Deleting/archiving keeps 105 reserved FOREVER
-        EmployeeRegistryManager.releaseLiveMappingKeepReserved(prefs, "علي", employeeNumber = 105)
-        val reuseResult = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "موظف جديد", requestedNumber = 105)
-        assertTrue("Deleted/archived employee number 105 must never be reused", reuseResult.isFailure)
-        assertEquals(107, EmployeeRegistryManager.nextAvailableNumber(prefs))
+        EmployeeRegistryManager.releaseLiveMappingKeepReserved(prefs, "علي", employeeNumber = 5, scope = entA)
+        val reuseResult = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "موظف جديد", requestedNumber = 5, scope = entA)
+        assertTrue("Deleted/archived employee number 5 must never be reused", reuseResult.isFailure)
+        assertEquals(7, EmployeeRegistryManager.nextAvailableNumber(prefs, scope = entA))
 
-        // Locked once saved: attempting to request another number for existing employee returns original locked number
-        val lockedAgain = EmployeeRegistryManager.allocateOrGetLockedNumber(
+        val legacyPreserved = EmployeeRegistryManager.allocateOrGetLockedNumber(
             prefs = prefs,
-            workerName = "أحمد",
-            requestedNumber = 199,
-            existingSavedNumber = 101
+            workerName = "موظف قديم",
+            requestedNumber = 2,
+            existingSavedNumber = 101,
+            scope = entA
         ).getOrThrow()
-        assertEquals(101, lockedAgain)
+        assertEquals(101, legacyPreserved)
+        assertTrue(EmployeeRegistryManager.isNumberLocked(SalarySettings(employeeNumber = 1)))
         assertTrue(EmployeeRegistryManager.isNumberLocked(SalarySettings(employeeNumber = 101)))
         assertFalse(EmployeeRegistryManager.isNumberLocked(SalarySettings(employeeNumber = 0)))
     }
@@ -82,11 +88,11 @@ class Phase345ComprehensiveTest {
     fun renameWorker_preservesEmployeeNumberAndDeleteGuardrailBlocksLinkedRecords() {
         val prefs = context.getSharedPreferences("salary_app_prefs", Context.MODE_PRIVATE)
         val n1 = EmployeeRegistryManager.allocateOrGetLockedNumber(prefs, "محمد").getOrThrow()
-        assertEquals(101, n1)
+        assertEquals(1, n1)
 
-        EmployeeRegistryManager.transferNumberOnRename(prefs, "محمد", "محمد صالح", fallbackNumber = 101)
+        EmployeeRegistryManager.transferNumberOnRename(prefs, "محمد", "محمد صالح", fallbackNumber = 1)
         assertNull(EmployeeRegistryManager.getAssignedNumber(prefs, "محمد"))
-        assertEquals(101, EmployeeRegistryManager.getAssignedNumber(prefs, "محمد صالح"))
+        assertEquals(1, EmployeeRegistryManager.getAssignedNumber(prefs, "محمد صالح"))
 
         // Deletion blocked when ANY operational or financial record exists
         val blockedTx = EmployeeRegistryManager.checkCanDeleteWorker(1, 0, 0, 0, 0)
@@ -211,6 +217,7 @@ class Phase345ComprehensiveTest {
         val settings = SalarySettings(
             employeeName = "سعيد أحمد",
             employeeNumber = 104,
+            contactPhone = "777888999",
             monthlySalary = 150000.0,
             startWorkDate = day10,
             currency = "ريال يمني"
@@ -234,21 +241,66 @@ class Phase345ComprehensiveTest {
             transactionTypeFilter = "ALL",
             nowMs = nowMs,
             companyName = "مؤسسة الأفق للتجارة",
-            companyContact = "777000111"
+            companyAddress = "صنعاء - شارع حدة",
+            companyPhone = "777000111"
         )
 
         assertTrue("HTML must be RTL Arabic", html.contains("""dir="rtl""""))
         assertTrue("Must show employee number #104", html.contains("#104") && html.contains("104"))
-        assertTrue("Must show company header in enterprise mode", html.contains("مؤسسة الأفق للتجارة"))
+        assertTrue("Must show clean 'الموظف:' label without duplicate", html.contains("الموظف: سعيد أحمد") && !html.contains("الموظف / العامل"))
+        assertTrue("Must show employee phone", html.contains("777888999"))
+        assertTrue("Must show centered company header with address & phone", html.contains("مؤسسة الأفق للتجارة") && html.contains("صنعاء - شارع حدة") && html.contains("777000111"))
         assertTrue("Must include pre-settlement transaction", html.contains("سلفة قبل التصفية"))
         assertTrue("Must include settlement transaction", html.contains("تصفية منتصف الشهر"))
         assertTrue("Must include post-settlement transaction", html.contains("صرفية بعد التصفية"))
         assertFalse("Must exclude no-spending absence from financial statement", html.contains("غياب إداري بدون صرفية"))
-        // Duplicate UUID must render ONLY ONCE
         val occurrences = Regex("سلفة قبل التصفية").findAll(html).count()
         assertEquals("Duplicate clientUuid transaction must appear only once", 1, occurrences)
-        // First work day date must be Nov 1, NOT Nov 10 settlement date
         assertTrue("Full statement header must start from 2026/11/01", html.contains("2026/11/01"))
+
+        val shareText = PdfPrintHelper.buildStatementShareText(
+            settings = settings,
+            transactions = txs,
+            metrics = SalaryMetrics(netBalance = 12000.0, earnedSalary = 15000.0, totalDraws = 3000.0),
+            companyName = "مؤسسة الأفق للتجارة",
+            companyAddress = "صنعاء - شارع حدة",
+            companyPhone = "777000111",
+            nowMs = nowMs
+        )
+        assertTrue(shareText.contains("الموظف: سعيد أحمد"))
+        assertTrue(shareText.contains("مؤسسة الأفق للتجارة"))
+        assertTrue(shareText.contains("777888999"))
+    }
+
+    @Test
+    fun pieceRateStatement_showsHonestRecordedDatesWithoutFabricatingDays() {
+        val day1 = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 1, 9, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+        val day4 = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 4, 9, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+        val nowMs = Calendar.getInstance().apply { set(2026, Calendar.NOVEMBER, 10, 12, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+
+        val settings = SalarySettings(
+            employeeName = "يوسف",
+            employeeNumber = 1,
+            workMode = "PIECE",
+            startWorkDate = day1,
+            currency = "ريال يمني"
+        )
+        val txs = listOf(
+            Transaction(id = 1, type = "PIECE_WORK", amount = 50000.0, timestamp = day1, pieceName = "قميص رجالي", pieceQuantity = 50.0, pieceUnitPrice = 1000.0, clientUuid = "p-1"),
+            Transaction(id = 2, type = "PIECE_WORK", amount = 10000.0, timestamp = day1, pieceName = "بنطلون", pieceQuantity = 5.0, pieceUnitPrice = 2000.0, clientUuid = "p-2"),
+            Transaction(id = 3, type = "PIECE_WORK", amount = 12000.0, timestamp = day4, pieceName = "بنطلون", pieceQuantity = 6.0, pieceUnitPrice = 2000.0, clientUuid = "p-3")
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = txs,
+            metrics = SalaryMetrics(),
+            startDateFilter = null,
+            endDateFilter = nowMs,
+            nowMs = nowMs
+        )
+        assertTrue("Single-entry piece batch must explicitly note duration is unrecorded", html.contains("المدة غير مسجلة"))
+        assertTrue("Multi-day piece entries must show actual distinct recorded days span", html.contains("2 أيام مسجلة"))
+        assertTrue("Must show clean 'الموظف:' label", html.contains("الموظف: يوسف"))
     }
 
     @Test

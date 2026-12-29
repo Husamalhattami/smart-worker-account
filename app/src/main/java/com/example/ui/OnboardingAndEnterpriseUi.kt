@@ -74,19 +74,11 @@ fun AccountTypeOnboardingScreen(
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
-            Box(
-                modifier = Modifier
-                    .size(84.dp)
-                    .background(EmeraldGreen.copy(alpha = 0.14f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AccountBalanceWallet,
-                    contentDescription = "شعار حساب العامل الذكي",
-                    tint = EmeraldGreen,
-                    modifier = Modifier.size(46.dp)
-                )
-            }
+            com.example.ui.theme.AppOfficialLogo(
+                size = 84.dp,
+                isCircle = true,
+                contentDescription = "شعار حساب العامل الذكي"
+            )
 
             Text(
                 text = "حساب العامل الذكي",
@@ -1530,6 +1522,7 @@ fun StatementPreviewDialog(
     htmlContent: String,
     title: String = "معاينة كشف الحساب (PDF)",
     onDismiss: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onPrint: () -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -1558,9 +1551,21 @@ fun StatementPreviewDialog(
                         text = title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = colors.text
+                        color = colors.text,
+                        modifier = Modifier.weight(1f)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onShare != null) {
+                            OutlinedButton(
+                                onClick = onShare,
+                                border = BorderStroke(1.dp, EarnedBlue),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("preview_share_statement_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "مشاركة كشف الحساب", tint = EarnedBlue, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("مشاركة", color = EarnedBlue, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Button(
                             onClick = onPrint,
                             colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),

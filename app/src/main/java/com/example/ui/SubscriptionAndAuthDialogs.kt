@@ -186,11 +186,10 @@ fun CloudAuthDialog(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(
-                            Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = EarnedBlue,
-                            modifier = Modifier.size(28.dp)
+                        com.example.ui.theme.AppOfficialLogo(
+                            size = 44.dp,
+                            cornerRadius = 12.dp,
+                            contentDescription = "شعار حساب العامل الذكي"
                         )
                         Column {
                             Text(
@@ -456,6 +455,49 @@ fun CloudAuthDialog(
                                                 .fillMaxWidth()
                                                 .testTag("auth_referral_code_input")
                                         )
+
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        val authPrefs = remember {
+                                            ctx.getSharedPreferences("salary_app_prefs", android.content.Context.MODE_PRIVATE)
+                                        }
+                                        var marketingConsent by remember {
+                                            mutableStateOf(authPrefs.getBoolean("comm_marketing_consent", false))
+                                        }
+                                        Surface(
+                                            color = EarnedBlue.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.25f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "📱 بعد إنشاء الحساب، يمكنك ربط رقم هاتفك وتوثيقه برمز OTP من شاشة الحساب والمزامنة (لا يُعد الرقم موثقاً إلا بعد نجاح التحقق، ويستمر الدخول بالبريد بشكل طبيعي).",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSub,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = marketingConsent,
+                                                onCheckedChange = { checked ->
+                                                    marketingConsent = checked
+                                                    authPrefs.edit()
+                                                        .putBoolean("comm_marketing_consent", checked)
+                                                        .putLong("comm_consent_updated_at", System.currentTimeMillis())
+                                                        .apply()
+                                                },
+                                                modifier = Modifier.testTag("auth_marketing_consent_checkbox")
+                                            )
+                                            Text(
+                                                text = "أوافق (اختيارياً) على استلام إشعارات التحديثات والعروض وتنبيهات تجديد الاشتراك.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.textSub,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
 
                                     val displayError = validationError ?: errorMessage

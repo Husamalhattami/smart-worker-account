@@ -1177,6 +1177,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     // --- PDF OPTIONS DIALOG ---
     if (showPdfOptionsDialog) {
         val pdfCompanyName = if (isEnterpriseMode) companySettingsState.companyName else ""
+        val pdfCompanyAddress = if (isEnterpriseMode) companySettingsState.address else ""
+        val pdfCompanyPhone = if (isEnterpriseMode) companySettingsState.phone else ""
         val pdfCompanyContact = if (isEnterpriseMode) {
             listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ")
         } else ""
@@ -1184,6 +1186,20 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         PdfOptionsDialog(
             settings = settingsState ?: SalarySettings(),
             onDismiss = { showPdfOptionsDialog = false },
+            onShare = { startDate, endDate, _, _, _ ->
+                val settings = settingsState ?: SalarySettings()
+                PdfPrintHelper.shareStatement(
+                    context = context,
+                    settings = settings,
+                    transactions = transactionsState,
+                    metrics = metricsState,
+                    startDateFilter = startDate,
+                    endDateFilter = endDate,
+                    companyName = pdfCompanyName,
+                    companyAddress = pdfCompanyAddress,
+                    companyPhone = pdfCompanyPhone
+                )
+            },
             onPreview = { startDate, endDate, showSummary, balanceMode, typeFilter ->
                 val settings = settingsState ?: SalarySettings()
                 statementPreviewHtml = PdfPrintHelper.buildSalaryReportHtml(
@@ -1199,6 +1215,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = pdfCompanyName,
                     companyContact = pdfCompanyContact,
+                    companyAddress = pdfCompanyAddress,
+                    companyPhone = pdfCompanyPhone,
                     weeklySchedules = pdfWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts
@@ -1223,6 +1241,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = pdfCompanyName,
                     companyContact = pdfCompanyContact,
+                    companyAddress = pdfCompanyAddress,
+                    companyPhone = pdfCompanyPhone,
                     weeklySchedules = pdfWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
@@ -1239,6 +1259,18 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         StatementPreviewDialog(
             htmlContent = previewHtml,
             onDismiss = { statementPreviewHtml = null },
+            onShare = {
+                val settings = settingsState ?: SalarySettings()
+                PdfPrintHelper.shareStatement(
+                    context = context,
+                    settings = settings,
+                    transactions = transactionsState,
+                    metrics = metricsState,
+                    companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
+                    companyAddress = if (isEnterpriseMode) companySettingsState.address else "",
+                    companyPhone = if (isEnterpriseMode) companySettingsState.phone else ""
+                )
+            },
             onPrint = {
                 statementPreviewHtml = null
                 showPdfOptionsDialog = false
@@ -1257,6 +1289,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     leaves = leavesState,
                     companyName = if (isEnterpriseMode) companySettingsState.companyName else "",
                     companyContact = if (isEnterpriseMode) listOf(companySettingsState.phone, companySettingsState.address).filter { it.isNotBlank() }.joinToString(" • ") else "",
+                    companyAddress = if (isEnterpriseMode) companySettingsState.address else "",
+                    companyPhone = if (isEnterpriseMode) companySettingsState.phone else "",
                     weeklySchedules = activeWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
@@ -1930,7 +1964,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showPieceTypesDialog = true
             },
             onDismiss = { showUserSettingsDialog = false },
-            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws, workMode, confirmCurrencyChange ->
+            onSave = { employeeName, salary, currency, standardSpending, startDate, autoAddDailySpending, isSpendingDeductedFromSalary, isWorkPaused, openingBalance, priorAbsences, priorSpendings, priorDraws, workMode, confirmCurrencyChange, contactPhone ->
                 AdMobManager.showInterstitial(activity) {
                     val curr = settingsState ?: SalarySettings()
                     viewModel.updateSalarySettings(
@@ -1956,7 +1990,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         themeMode = appPreferencesState.themeMode,
                         appLanguage = appPreferencesState.appLanguage,
                         workMode = workMode,
-                        confirmCurrencyChangeWithSettlement = confirmCurrencyChange
+                        confirmCurrencyChangeWithSettlement = confirmCurrencyChange,
+                        contactPhone = contactPhone
                     )
                 }
                 showUserSettingsDialog = false
@@ -5142,6 +5177,7 @@ fun SettingsDialog(
 fun PdfOptionsDialog(
     settings: SalarySettings,
     onDismiss: () -> Unit,
+    onShare: ((startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit)? = null,
     onPreview: ((startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit)? = null,
     onPrint: (startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit
 ) {
@@ -5519,6 +5555,23 @@ fun PdfOptionsDialog(
                         Text("معاينة الكشف قبل الطباعة", color = EarnedBlue, fontWeight = FontWeight.Bold)
                     }
                 }
+                if (onShare != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onShare(startDateFilter, endDateFilter, showTotalSummary, balanceDisplayMode, transactionTypeFilter)
+                        },
+                        border = BorderStroke(1.dp, EmeraldGreen),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pdf_share_statement_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Share, contentDescription = "مشاركة كشف الحساب", tint = EmeraldGreen)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("مشاركة كشف الحساب (واتساب / تطبيقات أخرى)", color = EmeraldGreen, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -5622,7 +5675,8 @@ fun UserSettingsDialog(
         priorSpendings: Double,
         priorDraws: Double,
         workMode: String,
-        confirmCurrencyChangeWithSettlement: Boolean
+        confirmCurrencyChangeWithSettlement: Boolean,
+        contactPhone: String
     ) -> Unit
 ) {
     val formatMoneyInput: (Double) -> String = { amount ->
@@ -5631,6 +5685,7 @@ fun UserSettingsDialog(
     }
     var workMode by remember(currentSettings) { mutableStateOf(currentSettings.workMode) }
     var employeeNameInput by remember(currentSettings) { mutableStateOf(currentSettings.employeeName) }
+    var contactPhoneInput by remember(currentSettings) { mutableStateOf(currentSettings.contactPhone) }
     var salaryInput by remember(currentSettings) {
         mutableStateOf(if (currentSettings.monthlySalary == 0.0) "" else formatMoneyInput(currentSettings.monthlySalary))
     }
@@ -5770,6 +5825,29 @@ fun UserSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = EmeraldGreen,
+                        unfocusedBorderColor = LocalAppColors.current.border,
+                        focusedTextColor = LocalAppColors.current.text,
+                        unfocusedTextColor = LocalAppColors.current.text
+                    )
+                )
+
+                // Employee Phone Number (persisted in existing Room SalarySettings.contactPhone)
+                Text(
+                    text = "رقم هاتف الموظف (اختياري - يُعرض في الكشف):",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalAppColors.current.textSub
+                )
+                OutlinedTextField(
+                    value = contactPhoneInput,
+                    onValueChange = { contactPhoneInput = it },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                    placeholder = { Text("مثال: 777123456", color = Color.Gray) },
+                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null, tint = EarnedBlue) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_employee_phone_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = EarnedBlue,
                         unfocusedBorderColor = LocalAppColors.current.border,
                         focusedTextColor = LocalAppColors.current.text,
                         unfocusedTextColor = LocalAppColors.current.text
@@ -6357,7 +6435,8 @@ fun UserSettingsDialog(
                                 priorSpendings,
                                 priorDraws,
                                 workMode,
-                                confirmCurrencyChange
+                                confirmCurrencyChange,
+                                contactPhoneInput.trim()
                             )
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -7330,19 +7409,11 @@ fun AppLockScreen(
                 .fillMaxWidth()
                 .padding(32.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .background(EmeraldGreen.copy(alpha = 0.15f), shape = CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = EmeraldGreen,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
+            com.example.ui.theme.AppOfficialLogo(
+                size = 84.dp,
+                isCircle = true,
+                contentDescription = "شعار حساب العامل الذكي"
+            )
 
             Text(
                 text = "حساب العامل الذكي",
@@ -8320,8 +8391,8 @@ fun WorkerAccountsDialog(
                                 )
                             )
 
-                            // Phase 3: Auto-generated employee number (editable before save ONLY)
-                            Text("رقم الموظف (يبدأ من 101 - قابل للتعديل قبل الحفظ فقط):", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                            // Auto-generated independent employee number (starts at 1, editable before save ONLY)
+                            Text("رقم الموظف (يبدأ من 1 - قابل للتعديل قبل الحفظ فقط):", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
                             OutlinedTextField(
                                 value = employeeNumberInput,
                                 onValueChange = { employeeNumberInput = it.filter { ch -> ch.isDigit() } },
@@ -9298,20 +9369,12 @@ fun WelcomeLoginScreen(
                 Spacer(modifier = Modifier.height(20.dp))
             }
             
-            // App Logo or Icon
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .background(EmeraldGreen.copy(alpha = 0.15f), shape = CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AccountBalanceWallet,
-                    contentDescription = null,
-                    tint = EmeraldGreen,
-                    modifier = Modifier.size(44.dp)
-                )
-            }
+            // Official unified app logo
+            com.example.ui.theme.AppOfficialLogo(
+                size = 84.dp,
+                isCircle = true,
+                contentDescription = "شعار حساب العامل الذكي"
+            )
             
             Text(
                 text = "مرحباً بك في حساب العامل الذكي 👋",
@@ -10112,24 +10175,11 @@ fun MainMenuDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(EmeraldGreen.copy(alpha = 0.2f), EarnedBlue.copy(alpha = 0.2f))
-                                            ),
-                                            shape = RoundedCornerShape(14.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountBalanceWallet,
-                                        contentDescription = null,
-                                        tint = EmeraldGreen,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
+                                com.example.ui.theme.AppOfficialLogo(
+                                    size = 46.dp,
+                                    cornerRadius = 14.dp,
+                                    contentDescription = "شعار حساب العامل الذكي"
+                                )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = "القائمة الرئيسية",
@@ -10745,13 +10795,12 @@ fun DeveloperInfoDialog(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = AmberOrange,
-                        modifier = Modifier.size(28.dp)
+                    com.example.ui.theme.AppOfficialLogo(
+                        size = 44.dp,
+                        cornerRadius = 12.dp,
+                        contentDescription = "شعار حساب العامل الذكي"
                     )
                     Text(
                         text = "معلومات المطور",

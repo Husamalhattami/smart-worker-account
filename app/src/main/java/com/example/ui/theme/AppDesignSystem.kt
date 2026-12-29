@@ -3,8 +3,18 @@ package com.example.ui.theme
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -92,4 +102,34 @@ fun themedTimePickerDialog(
         R.style.Theme_SmartWorker_PickerDialog_Light
     }
     return TimePickerDialog(context, themeRes, listener, hourOfDay, minute, is24HourView)
+}
+
+/**
+ * Displays the single official "حساب العامل الذكي" app logo (`R.drawable.app_icon_foreground`)
+ * uniformly across login, onboarding, lock screen, navigation menu, and brand dialogs.
+ */
+@Composable
+fun AppOfficialLogo(
+    modifier: Modifier = Modifier,
+    size: Dp = 72.dp,
+    isCircle: Boolean = false,
+    cornerRadius: Dp = 18.dp,
+    contentDescription: String = "شعار حساب العامل الذكي"
+) {
+    val shape = if (isCircle) CircleShape else RoundedCornerShape(cornerRadius)
+    Surface(
+        modifier = modifier.size(size),
+        shape = shape,
+        border = BorderStroke(1.5.dp, EmeraldGreen.copy(alpha = 0.35f)),
+        shadowElevation = 4.dp
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.app_icon_foreground),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(shape)
+        )
+    }
 }

@@ -196,22 +196,45 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     private val _appPreferences = MutableStateFlow(com.example.util.AppPreferencesStore.load(application))
     val appPreferences: StateFlow<com.example.util.AppGlobalPreferences> = _appPreferences.asStateFlow()
 
-    // --- Phase 3: Employee registry (monotonic 101+ numbering & locked assignment) ---
+    // --- Employee registry (independent 1+ numbering for Individual vs per-Enterprise, preserving legacy 101+) ---
+    fun activeEmployeeNumberScope(): String {
+        val acc = localAccountState.value
+        val isEnt = if (acc?.isAuthenticatedUser == true) {
+            acc.accountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        } else {
+            _guestTrialState.value.selectedAccountTier.equals(com.example.sync.AccountTier.ENTERPRISE, ignoreCase = true)
+        }
+        return if (isEnt) {
+            com.example.util.EmployeeRegistryManager.buildEnterpriseScopeKey(acc?.supabaseUserId)
+        } else {
+            com.example.util.EmployeeRegistryManager.SCOPE_INDIVIDUAL
+        }
+    }
+
     private val _employeeNumbers = MutableStateFlow(
         com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs).toMap()
     )
     val employeeNumbers: StateFlow<Map<String, Int>> = _employeeNumbers.asStateFlow()
 
     private fun refreshEmployeeNumbersMap() {
-        _employeeNumbers.value = com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs).toMap()
+        val legacyMap = com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs)
+        val scopedMap = com.example.util.EmployeeRegistryManager.readWorkerNumberMap(sharedPrefs, activeEmployeeNumberScope())
+        val merged = linkedMapOf<String, Int>()
+        merged.putAll(legacyMap)
+        merged.putAll(scopedMap)
+        _employeeNumbers.value = merged.toMap()
     }
 
     fun peekNextEmployeeNumber(): Int {
-        return com.example.util.EmployeeRegistryManager.nextAvailableNumber(sharedPrefs)
+        return com.example.util.EmployeeRegistryManager.nextAvailableNumber(
+            prefs = sharedPrefs,
+            scope = activeEmployeeNumberScope()
+        )
     }
 
     fun getEmployeeNumberForWorker(workerName: String): Int? {
-        return com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, workerName)
+        return com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, workerName, activeEmployeeNumberScope())
+            ?: com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, workerName)
     }
 
     // --- Phase 5: Account type selection, configurable free trial & separate company settings ---
@@ -3416,10 +3439,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
 
-                // Collect existing saved numbers across workers to guarantee global uniqueness
+                val numScope = activeEmployeeNumberScope()
+                // Collect existing saved numbers in this scope to guarantee uniqueness without cross-scope collision
                 val existingNumbers = mutableSetOf<Int>()
                 usersSet.forEach { w ->
-                    com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, w)?.let { existingNumbers.add(it) }
+                    com.example.util.EmployeeRegistryManager.getAssignedNumber(sharedPrefs, w, numScope)?.let { existingNumbers.add(it) }
                 }
 
                 val existingDbSettings = if (!isBrandNew) {
@@ -3432,7 +3456,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     workerName = trimmedName,
                     requestedNumber = if (isBrandNew) requestedEmployeeNumber else null,
                     existingSavedNumber = existingDbSettings?.employeeNumber ?: 0,
-                    additionalExistingNumbers = existingNumbers
+                    additionalExistingNumbers = existingNumbers,
+                    scope = numScope
                 )
                 val assignedEmployeeNumber = assignedNumberResult.getOrElse { err ->
                     withContext(Dispatchers.Main) {
@@ -3627,6 +3652,13 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 prefs = sharedPrefs,
                 oldName = oldTrim,
                 newName = newTrim,
+                fallbackNumber = lockedNumber,
+                scope = activeEmployeeNumberScope()
+            )
+            com.example.util.EmployeeRegistryManager.transferNumberOnRename(
+                prefs = sharedPrefs,
+                oldName = oldTrim,
+                newName = newTrim,
                 fallbackNumber = lockedNumber
             )
             com.example.util.LocalShiftSnapshotStore.renameWorkerKey(sharedPrefs, oldTrim, newTrim)
@@ -3711,6 +3743,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             // Permanently reserve employee number so it is NEVER reused after deletion
+            com.example.util.EmployeeRegistryManager.releaseLiveMappingKeepReserved(
+                prefs = sharedPrefs,
+                workerName = trimmedName,
+                employeeNumber = existingEmpNumber,
+                scope = activeEmployeeNumberScope()
+            )
             com.example.util.EmployeeRegistryManager.releaseLiveMappingKeepReserved(
                 prefs = sharedPrefs,
                 workerName = trimmedName,

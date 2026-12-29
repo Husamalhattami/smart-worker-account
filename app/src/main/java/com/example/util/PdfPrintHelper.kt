@@ -3,6 +3,7 @@ package com.example.util
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -99,12 +100,14 @@ object PdfPrintHelper {
         leaves: List<LeaveRecord> = emptyList(),
         companyName: String = "",
         companyContact: String = "",
+        companyAddress: String = "",
+        companyPhone: String = "",
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
         shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
         workShifts: List<WorkShift> = emptyList(),
         onSuccess: (() -> Unit)? = null
     ) {
-        val empName = if (settings.employeeName.isBlank()) "العامل" else settings.employeeName.trim()
+        val empName = if (settings.employeeName.isBlank()) "الموظف" else settings.employeeName.trim()
         val htmlContent = buildSalaryReportHtml(
             settings = settings,
             transactions = transactions,
@@ -118,6 +121,8 @@ object PdfPrintHelper {
             leaves = leaves,
             companyName = companyName,
             companyContact = companyContact,
+            companyAddress = companyAddress,
+            companyPhone = companyPhone,
             weeklySchedules = weeklySchedules,
             shiftSnapshots = shiftSnapshots,
             workShifts = workShifts
@@ -189,6 +194,8 @@ object PdfPrintHelper {
         nowMs: Long = System.currentTimeMillis(),
         companyName: String = "",
         companyContact: String = "",
+        companyAddress: String = "",
+        companyPhone: String = "",
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
         shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
         workShifts: List<WorkShift> = emptyList()
@@ -695,24 +702,58 @@ object PdfPrintHelper {
                     </style>
                 </head>
                 <body>
-                    <div class="header-container">
-                        <div>
-                            ${if (companyName.isNotBlank()) """<div style="font-size: 11px; font-weight: bold; color: #059669; margin-bottom: 2px;">${escapeHtml(companyName.trim())}${if (companyContact.isNotBlank()) " — ${escapeHtml(companyContact.trim())}" else ""}</div>""" else ""}
-                            <h1 class="app-title">$typeFilterTitle 📋</h1>
-                            <p class="report-subtitle">مستند مالي محدد للفترة: ($periodLabel)</p>
-                        </div>
-                        <div style="text-align: left; font-size: 9.5px; color: #64748b;">
-                            تاريخ إعداد الكشف: $dateString
-                        </div>
-                    </div>
+                    ${
+                        if (companyName.isNotBlank()) {
+                            val resolvedAddr = companyAddress.trim()
+                            val resolvedPhone = companyPhone.trim()
+                            val fallbackContact = if (resolvedAddr.isBlank() && resolvedPhone.isBlank()) companyContact.trim() else ""
+                            """
+                            <div style="border-bottom: 2.5px solid #059669; padding-bottom: 10px; margin-bottom: 10px; page-break-inside: avoid;">
+                                <div style="text-align: center; margin-bottom: 6px;">
+                                    <div style="font-size: 21px; font-weight: 800; color: #065f46; letter-spacing: 0.2px; line-height: 1.25;">${escapeHtml(companyName.trim())}</div>
+                                    ${if (fallbackContact.isNotBlank()) """<div style="font-size: 10.5px; color: #475569; margin-top: 2px;">${escapeHtml(fallbackContact)}</div>""" else ""}
+                                </div>
+                                <div style="display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; font-size: 10px; color: #334155;">
+                                    <div style="text-align: right; max-width: 55%;">
+                                        ${if (resolvedAddr.isNotBlank()) """<div style="margin-bottom: 2px;">📍 <strong>العنوان:</strong> ${escapeHtml(resolvedAddr)}</div>""" else ""}
+                                        ${if (resolvedPhone.isNotBlank()) """<div>📞 <strong>الهاتف:</strong> <span dir="ltr" style="unicode-bidi: isolate; font-weight: bold;">${escapeHtml(resolvedPhone)}</span></div>""" else ""}
+                                    </div>
+                                    <div style="text-align: left;">
+                                        <div style="font-size: 13px; font-weight: bold; color: #059669;">$typeFilterTitle</div>
+                                        <div style="font-size: 9.5px; color: #475569;">الفترة: ($periodLabel)</div>
+                                        <div style="font-size: 9px; color: #64748b;">تاريخ إعداد الكشف: $dateString</div>
+                                    </div>
+                                </div>
+                            </div>
+                            """.trimIndent()
+                        } else {
+                            """
+                            <div class="header-container">
+                                <div>
+                                    <h1 class="app-title">$typeFilterTitle 📋</h1>
+                                    <p class="report-subtitle">مستند مالي محدد للفترة: ($periodLabel)</p>
+                                </div>
+                                <div style="text-align: left; font-size: 9.5px; color: #64748b;">
+                                    تاريخ إعداد الكشف: $dateString
+                                </div>
+                            </div>
+                            """.trimIndent()
+                        }
+                    }
 
                     <div class="employee-card">
-                        <div class="employee-name">الموظف / العامل: $empNameHtml${if (settings.employeeNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) """ <span style="font-size: 11px; color: #059669; font-weight: bold;">(رقم الموظف: ${settings.employeeNumber})</span>""" else ""}</div>
+                        <div class="employee-name">الموظف: $empNameHtml</div>
                         <div class="meta-grid">
                             ${if (settings.employeeNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) """
                             <div class="meta-item">
                                 <span class="meta-label">الرقم الوظيفي</span>
                                 <span class="meta-value" style="color: #059669;">#${settings.employeeNumber}</span>
+                            </div>
+                            """ else ""}
+                            ${if (settings.contactPhone.isNotBlank()) """
+                            <div class="meta-item">
+                                <span class="meta-label">رقم الهاتف</span>
+                                <span class="meta-value" dir="ltr" style="unicode-bidi: isolate;">${escapeHtml(settings.contactPhone.trim())}</span>
                             </div>
                             """ else ""}
                             <div class="meta-item">
@@ -726,7 +767,7 @@ object PdfPrintHelper {
                             </div>
                             <div class="meta-item">
                                 <span class="meta-label">إجمالي القطع المنتجة</span>
-                                <span class="meta-value">${fmtQty(totalPiecesInPeriod)} قطعة ($workedDaysInPeriod يوم)</span>
+                                <span class="meta-value">${fmtQty(totalPiecesInPeriod)} قطعة ($workedDaysInPeriod يوم مسجل)</span>
                             </div>
                             """ else """
                             <div class="meta-item">
@@ -819,6 +860,7 @@ object PdfPrintHelper {
                 """.trimIndent() else ""
 
                 // Top Piece-Type Breakdown inside Summary Box for Piece-Rate Workers
+                // Strictly reflects actual recorded timestamps (never fabricates unrecorded days)
                 val topPieceBreakdownHtml = if (isPieceMode && pieceTxsForSummary.isNotEmpty()) {
                     val groupedByPiece = pieceTxsForSummary.groupBy { it.pieceName?.takeIf { n -> n.isNotBlank() } ?: "بالقطعة" }
                     val rowsHtml = buildString {
@@ -828,10 +870,22 @@ object PdfPrintHelper {
                             val unitPriceVal = items.lastOrNull()?.pieceUnitPrice ?: 0.0
                             val qtyDisp = fmtQty(sumQty)
                             val unitDisp = if (unitPriceVal > 0.0) "${fmtInt(unitPriceVal)} $currencyHtml" else "-"
+                            val distinctDays = items.map { SalaryCalculationEngine.startOfDayMs(it.timestamp) }.sorted().distinct()
+                            val datesDesc = if (distinctDays.size > 1) {
+                                val firstStr = startSdf.format(Date(distinctDays.first()))
+                                val lastStr = startSdf.format(Date(distinctDays.last()))
+                                "${distinctDays.size} أيام مسجلة ($firstStr - $lastStr)"
+                            } else if (distinctDays.size == 1) {
+                                val singleStr = startSdf.format(Date(distinctDays.first()))
+                                "تاريخ القيد: $singleStr (المدة غير مسجلة)"
+                            } else {
+                                "غير مسجل"
+                            }
                             append("""
                                 <tr>
                                     <td style="text-align: right; padding: 3px 6px; font-weight: bold; color: #0f172a;">${escapeHtml(pName)}</td>
                                     <td style="font-weight: bold; color: #059669; padding: 3px;">$qtyDisp قطعة</td>
+                                    <td style="padding: 3px; font-size: 8px; color: #334155;">$datesDesc</td>
                                     <td style="padding: 3px;">$unitDisp</td>
                                     <td style="font-weight: bold; color: #047857; padding: 3px;">+${fmtInt(sumAmt)} $currencyHtml</td>
                                 </tr>
@@ -839,18 +893,25 @@ object PdfPrintHelper {
                         }
                     }
                     val totalPieceEarnedSum = pieceTxsForSummary.sumOf { it.amount }
+                    val hasSingleEntryRecord = groupedByPiece.values.any { list ->
+                        list.map { SalaryCalculationEngine.startOfDayMs(it.timestamp) }.distinct().size == 1 && list.any { it.pieceQuantity > 1.0 }
+                    }
+                    val durationHonestyNote = if (hasSingleEntryRecord) {
+                        """<div style="font-size: 8px; color: #64748b; margin-top: 3px;">ملاحظة: تعكس التواريخ أعلاه تاريخ إدخال كل سجل فعلياً في النظام. إذا أُنجزت دفعة خلال عدة أيام وسُجلت بقيد واحد، فلا يتم افتراض أو توزيع أيام غير مسجلة.</div>"""
+                    } else ""
                     """
                         <div style="margin-top: 6px; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 5px; padding: 5px 8px;">
                             <div style="font-weight: bold; font-size: 9.5px; color: #065f46; margin-bottom: 4px;">
                                 🧵 تفاصيل الإنتاج حسب نوع القطعة (${groupedByPiece.size} أصناف):
                             </div>
-                            <table style="width: 100%; margin-bottom: 2px; font-size: 9px;">
+                            <table style="width: 100%; margin-bottom: 2px; font-size: 8.8px;">
                                 <thead>
                                     <tr>
-                                        <th style="width: 36%; background-color: #065f46; color: #ffffff; padding: 3px;">اسم / نوع القطعة</th>
-                                        <th style="width: 22%; background-color: #047857; color: #ffffff; padding: 3px;">عدد القطع المنتجة</th>
-                                        <th style="width: 18%; background-color: #0f766e; color: #ffffff; padding: 3px;">سعر القطعة</th>
-                                        <th style="width: 24%; background-color: #059669; color: #ffffff; padding: 3px;">إجمالي المستحق (+)</th>
+                                        <th style="width: 24%; background-color: #065f46; color: #ffffff; padding: 3px;">نوع القطعة</th>
+                                        <th style="width: 17%; background-color: #047857; color: #ffffff; padding: 3px;">عدد القطع</th>
+                                        <th style="width: 25%; background-color: #155e75; color: #ffffff; padding: 3px;">الأيام / التواريخ المسجلة</th>
+                                        <th style="width: 14%; background-color: #0f766e; color: #ffffff; padding: 3px;">سعر القطعة</th>
+                                        <th style="width: 20%; background-color: #059669; color: #ffffff; padding: 3px;">المستحق (+)</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -858,11 +919,13 @@ object PdfPrintHelper {
                                     <tr style="background-color: #ecfdf5; border-top: 1.5px solid #059669; font-weight: bold;">
                                         <td style="text-align: right; padding: 3px 6px; color: #065f46;">📌 الإجمالي الكلي للقطع:</td>
                                         <td style="color: #059669; padding: 3px;">$totalPiecesDisplay قطعة</td>
+                                        <td style="padding: 3px; font-size: 8px; color: #334155;">$workedDaysInPeriod يوم مسجل</td>
                                         <td style="padding: 3px;">-</td>
                                         <td style="color: #047857; padding: 3px;">+${fmtInt(totalPieceEarnedSum)} $currencyHtml</td>
                                     </tr>
                                 </tbody>
                             </table>
+                            $durationHonestyNote
                         </div>
                     """.trimIndent()
                 } else ""
@@ -1871,7 +1934,7 @@ object PdfPrintHelper {
             append("""
                     <div class="footer-container">
                         <span>مستند حساب مالي رسمي مطبوع عبر تطبيق (حساب العامل الذكي 📱)</span>
-                        <span>توقيع واستلام الموظف/العامل: ............................</span>
+                        <span>توقيع واستلام الموظف: ............................</span>
                     </div>
                 </body>
                 </html>
@@ -2128,7 +2191,7 @@ object PdfPrintHelper {
                         <thead>
                             <tr>
                                 <th style="width: 28px;">م</th>
-                                <th>اسم العامل / الموظف</th>
+                                <th>اسم الموظف</th>
                                 <th style="width: 85px;">النظام / الراتب</th>
                                 <th style="width: 75px;">تاريخ البدء</th>
                                 <th style="width: 90px; background-color: #047857;">إجمالي المستحق (+)</th>
@@ -2230,5 +2293,139 @@ object PdfPrintHelper {
             """.trimIndent())
         }
         return htmlContent
+    }
+
+    /**
+     * Builds a clean, accurate Arabic financial statement text suitable for manual sharing
+     * via the Android system share sheet (e.g., WhatsApp, SMS, Email). Never auto-sends.
+     */
+    fun buildStatementShareText(
+        settings: SalarySettings,
+        transactions: List<Transaction>,
+        metrics: SalaryMetrics,
+        startDateFilter: Long? = null,
+        endDateFilter: Long? = null,
+        companyName: String = "",
+        companyAddress: String = "",
+        companyPhone: String = "",
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val dateSdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+        val currency = settings.currency.ifBlank { "ريال يمني" }
+        val empName = settings.employeeName.ifBlank { "الموظف" }.trim()
+        val isPieceMode = settings.workMode == "PIECE"
+
+        val activeTxs = transactions
+            .filter { !it.isDeleted && !(it.type == "ABSENCE" && !it.withSpending) }
+            .distinctBy { it.clientUuid }
+        val periodStart = startDateFilter ?: activeTxs.minOfOrNull { it.timestamp } ?: settings.startWorkDate
+        val periodEnd = endDateFilter ?: nowMs
+        val periodTxs = activeTxs.filter { it.timestamp in periodStart..periodEnd }
+
+        val periodLabel = "${dateSdf.format(Date(periodStart))} - ${dateSdf.format(Date(periodEnd))}"
+        val netBal = metrics.netBalance
+        val netLabel = when {
+            netBal > 0.001 -> "له: ${fmtInt(netBal)} $currency"
+            netBal < -0.001 -> "عليه: ${fmtAbsInt(netBal)} $currency"
+            else -> "0 $currency (الحساب متطابق)"
+        }
+
+        return buildString {
+            if (companyName.isNotBlank()) {
+                appendLine("🏢 ${companyName.trim()}")
+                if (companyAddress.isNotBlank()) appendLine("📍 ${companyAddress.trim()}")
+                if (companyPhone.isNotBlank()) appendLine("📞 ${companyPhone.trim()}")
+                appendLine("────────────────────")
+            }
+            appendLine("📋 كشف حساب مالي")
+            appendLine("الموظف: $empName")
+            if (settings.employeeNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
+                appendLine("الرقم الوظيفي: #${settings.employeeNumber}")
+            }
+            if (settings.contactPhone.isNotBlank()) {
+                appendLine("رقم الهاتف: ${settings.contactPhone.trim()}")
+            }
+            appendLine("الفترة: $periodLabel")
+            appendLine("────────────────────")
+            if (isPieceMode) {
+                val pieceTxs = periodTxs.filter { it.type == "PIECE_WORK" }
+                val totalQty = pieceTxs.sumOf { it.pieceQuantity }
+                val distinctDays = pieceTxs.map { SalaryCalculationEngine.startOfDayMs(it.timestamp) }.distinct().size
+                appendLine("النظام: بالقطعة (حسب الإنتاج)")
+                appendLine("إجمالي القطع: ${fmtQty(totalQty)} قطعة ($distinctDays يوم مسجل)")
+                pieceTxs.groupBy { it.pieceName?.takeIf { n -> n.isNotBlank() } ?: "بالقطعة" }
+                    .forEach { (pName, items) ->
+                        val q = items.sumOf { it.pieceQuantity }
+                        val amt = items.sumOf { it.amount }
+                        val dates = items.map { SalaryCalculationEngine.startOfDayMs(it.timestamp) }.sorted().distinct()
+                        val dateNote = if (dates.size > 1) {
+                            "${dates.size} أيام (${dateSdf.format(Date(dates.first()))} - ${dateSdf.format(Date(dates.last()))})"
+                        } else if (dates.size == 1) {
+                            "بتاريخ ${dateSdf.format(Date(dates.first()))}"
+                        } else ""
+                        appendLine("• $pName: ${fmtQty(q)} قطعة — ${fmtInt(amt)} $currency${if (dateNote.isNotBlank()) " [$dateNote]" else ""}")
+                    }
+            } else {
+                appendLine("الراتب الشهري: ${fmtInt(settings.monthlySalary)} $currency")
+                appendLine("إجمالي المستحق: +${fmtInt(metrics.earnedSalary)} $currency")
+                if (metrics.totalAbsenceDeduction > 0.001) {
+                    appendLine("خصم الغياب: -${fmtInt(metrics.totalAbsenceDeduction)} $currency")
+                }
+            }
+            if (metrics.totalSpendings > 0.001) {
+                val spendNote = if (settings.isSpendingDeductedFromSalary) "" else " (خارج الراتب)"
+                appendLine("إجمالي الصرفيات$spendNote: ${fmtInt(metrics.totalSpendings)} $currency")
+            }
+            if (metrics.totalDraws > 0.001) {
+                appendLine("إجمالي السحبيات: -${fmtInt(metrics.totalDraws)} $currency")
+            }
+            appendLine("────────────────────")
+            appendLine("💰 صافي الرصيد: $netLabel")
+            appendLine("تاريخ الإصدار: ${dateSdf.format(Date(nowMs))}")
+            append("صادر من تطبيق حساب العامل الذكي")
+        }
+    }
+
+    /**
+     * Opens the Android system share sheet so the user manually selects WhatsApp or any other app.
+     * Never sends messages automatically.
+     */
+    fun shareStatement(
+        context: Context,
+        settings: SalarySettings,
+        transactions: List<Transaction>,
+        metrics: SalaryMetrics,
+        startDateFilter: Long? = null,
+        endDateFilter: Long? = null,
+        companyName: String = "",
+        companyAddress: String = "",
+        companyPhone: String = ""
+    ) {
+        val empName = settings.employeeName.ifBlank { "الموظف" }.trim()
+        val shareText = buildStatementShareText(
+            settings = settings,
+            transactions = transactions,
+            metrics = metrics,
+            startDateFilter = startDateFilter,
+            endDateFilter = endDateFilter,
+            companyName = companyName,
+            companyAddress = companyAddress,
+            companyPhone = companyPhone
+        )
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "كشف حساب الموظف: $empName")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        val chooser = Intent.createChooser(sendIntent, "مشاركة كشف الحساب")
+        if (findActivity(context) == null) {
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(chooser)
+        } catch (e: Exception) {
+            Log.e("PdfPrintHelper", "Share statement failed: ${e.message}")
+            Toast.makeText(context, "تعذر فتح نافذة المشاركة على هذا الجهاز.", Toast.LENGTH_SHORT).show()
+        }
     }
 }

@@ -194,7 +194,7 @@ class AdminUiArabicLocalizationTest {
                 ),
                 hasActiveFinancialTransactions = true,
                 onDismiss = {},
-                onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
+                onSave = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> }
             )
         }
 

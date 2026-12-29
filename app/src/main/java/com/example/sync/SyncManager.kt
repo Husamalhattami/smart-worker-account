@@ -4980,17 +4980,19 @@ object SyncManager {
         workerName: String,
         requestedNumber: Int? = null,
         existingSavedNumber: Int = 0,
-        additionalExistingNumbers: Collection<Int> = emptySet()
+        additionalExistingNumbers: Collection<Int> = emptySet(),
+        scope: String? = null
     ): Result<Int> {
         if (existingSavedNumber >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
             return EmployeeRegistryManager.allocateOrGetLockedNumber(
                 prefs = prefs,
                 workerName = workerName,
                 existingSavedNumber = existingSavedNumber,
-                additionalExistingNumbers = additionalExistingNumbers
+                additionalExistingNumbers = additionalExistingNumbers,
+                scope = scope
             )
         }
-        val alreadyLocal = EmployeeRegistryManager.getAssignedNumber(prefs, workerName)
+        val alreadyLocal = EmployeeRegistryManager.getAssignedNumber(prefs, workerName, scope = scope)
         if (alreadyLocal != null && alreadyLocal >= EmployeeRegistryManager.FIRST_EMPLOYEE_NUMBER) {
             return Result.success(alreadyLocal)
         }
@@ -5015,7 +5017,8 @@ object SyncManager {
                         prefs = prefs,
                         externalUsedNumbers = listOf(serverNum),
                         externalNextCounter = serverNum + 1,
-                        externalWorkerNumbers = mapOf(workerName.trim() to serverNum)
+                        externalWorkerNumbers = mapOf(workerName.trim() to serverNum),
+                        scope = scope
                     )
                     return Result.success(serverNum)
                 }
@@ -5047,7 +5050,8 @@ object SyncManager {
                                 prefs = prefs,
                                 externalUsedNumbers = listOf(serverNum),
                                 externalNextCounter = serverNum + 1,
-                                externalWorkerNumbers = mapOf(workerName.trim() to serverNum)
+                                externalWorkerNumbers = mapOf(workerName.trim() to serverNum),
+                                scope = scope
                             )
                             return Result.success(serverNum)
                         }
@@ -5066,7 +5070,8 @@ object SyncManager {
             workerName = workerName,
             requestedNumber = requestedNumber,
             existingSavedNumber = existingSavedNumber,
-            additionalExistingNumbers = additionalExistingNumbers
+            additionalExistingNumbers = additionalExistingNumbers,
+            scope = scope
         )
     }
 
