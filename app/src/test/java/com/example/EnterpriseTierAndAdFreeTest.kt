@@ -244,7 +244,7 @@ class EnterpriseTierAndAdFreeTest {
         sqlite.close()
 
         val upgraded = Room.databaseBuilder(context, SyncDatabase::class.java, dbName)
-            .addMigrations(SyncDatabase.MIGRATION_5_6)
+            .addMigrations(SyncDatabase.MIGRATION_5_6, SyncDatabase.MIGRATION_6_7)
             .allowMainThreadQueries()
             .build()
 
