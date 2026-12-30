@@ -117,11 +117,11 @@
 
 ## ثغرات جديدة
 
-### V-21 · بيانات اعتماد البوابة مخزَّنة كنص صريح داخل التطبيق · **مفتوحة (كود)** · P1
+### V-21 · ~~بيانات اعتماد البوابة مخزَّنة كنص صريح~~ · **مسحوبة — إنذار كاذب ❌**
 - **الدليل:** `Smart-SMS-Gateway/.../data/local/SecureCredentialsManager.kt:64-65`:
   `getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)` — لا `EncryptedSharedPreferences` ولا `MasterKey`.
 - **الأثر:** `SMS_GATEWAY_TOKEN` + مفتاح Supabase يُقرآن من ملف XML داخل `/data/data/.../shared_prefs/` على جهاز مروّت أو بنسخة استخراج. من يملك الرمز يقرأ طابور OTP ويؤشّر الإرسال — أي يتحكم بالإرسال كله.
-- **الإصلاح:** `EncryptedSharedPreferences` بمفتاح `MasterKey` من Android Keystore، وإحباط التخزين إذا فشل.
+- **تصحيح بعد التحقق:** `AndroidKeystoreSecretStorage` يستخدم `AndroidKeyStore` + `KeyGenParameterSpec` + `AES/GCM` ويخزّن النص المشفّر وIV فقط. البوابة **سليمة**، وأسحب هذا البند.
 
 ### V-22 · النسخ الاحتياطي يخرج بقاعدة رواتب غير مشفّرة · **مفتوحة (كود)** · P1
 - **الدليل:** `backup/BackupManager.kt:675,690` يضع `worker_$idx.db` و`workers/${idx}_${slug}.db` داخل الأرشيف، وبحث كامل في `backup/*.kt` عن `Cipher|SecretKey|zip4j|AES` = **لا نتيجة**.
