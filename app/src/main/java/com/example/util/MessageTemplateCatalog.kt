@@ -316,7 +316,9 @@ object MessageTemplateCatalog {
     const val APP_NAME = "حساب العامل الذكي"
 
     private val PLACEHOLDER_REGEX = Regex("""\{([A-Za-z0-9_]+)\}""")
-    private val CONDITIONAL_BLOCK_REGEX = Regex("""\{\{#([A-Za-z0-9_]+)\}\}(.*?)\{\{/\1\}\}""", RegexOption.DOT_MATCHES_ALL)
+    // القاعدة تستخدم {{?KEY}}...{{/KEY}} بينما الكتالوج المحلي كان يقرأ {{#KEY}} فقط،
+    // فكانت المقاطع الشرطية تظهر حرفياً في الرسالة. نقبل الصيغتين معاً.
+    private val CONDITIONAL_BLOCK_REGEX = Regex("""\{\{[#?]([A-Za-z0-9_]+)\}\}(.*?)\{\{/\1\}\}""", RegexOption.DOT_MATCHES_ALL)
     private val URL_REGEX = Regex("""^https?://[^\s{}]+$""", RegexOption.IGNORE_CASE)
     private val OTP_SECRET_REGEX = Regex("""\b\d{4,8}\b""")
     private val BEARER_OR_JWT_REGEX = Regex("""(Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)""")
@@ -736,7 +738,7 @@ object MessageTemplateCatalog {
         requiredKeys: Set<String>,
         isOtpTemplate: Boolean
     ): String {
-        // 1) معالجة المقاطع الشرطية {{#KEY}}...{{/KEY}}
+        // 1) معالجة المقاطع الشرطية {{?KEY}}...{{/KEY}} (وصيغة {{#KEY}} القديمة)
         var working = CONDITIONAL_BLOCK_REGEX.replace(rawTemplate.replace("\r\n", "\n").replace("\r", "\n")) { match ->
             val key = match.groupValues[1].uppercase(Locale.US)
             val block = match.groupValues[2]
