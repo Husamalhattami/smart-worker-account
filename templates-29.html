@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قوالب تطبيق حساب العامل الذكي — 29 قالباً</title>
+<style>
+ body{margin:0;background:#0f1720;color:#e8eef6;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;line-height:1.9}
+ header{padding:22px 16px;background:#111a23;border-bottom:1px solid #22303f}
+ h1{margin:0;font-size:19px} header p{margin:6px 0 0;color:#8fa3b8;font-size:13px}
+ main{max-width:840px;margin:auto;padding:14px 14px 60px}
+ h2{font-size:16px;margin:28px 0 12px;padding-right:10px;border-right:4px solid #2f9e6f;color:#8fe3bb}
+ .card{background:#16202b;border:1px solid #22303f;border-radius:14px;padding:14px;margin-bottom:12px}
+ .row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+ .key{font-family:ui-monospace,Menlo,monospace;font-size:12px;color:#7ec8a4;direction:ltr}
+ .ch{font-size:10.5px;padding:2px 8px;border-radius:20px;background:#20313f;color:#8fa3b8;direction:ltr}
+ .note{font-size:11.5px;color:#8fa3b8}
+ pre{white-space:pre-wrap;word-break:break-word;margin:10px 0 0;background:#0c141c;border:1px solid #1d2a37;
+      border-radius:10px;padding:12px;font-family:inherit;font-size:14.5px;color:#e8eef6}
+ footer{text-align:center;color:#8fa3b8;font-size:12px;padding:22px 12px 50px;border-top:1px solid #22303f}
+</style></head><body>
+<header><h1>قوالب تطبيق حساب العامل الذكي</h1>
+<p>الإصدار v4 · <b>29 قالباً</b> · مصنّفة حسب من يُرسلها · الرموز <code>{LIKE_THIS}</code> تُستبدل تلقائياً عند الإرسال</p></header>
+<main>
+<h2>📩 SMS تلقائي — 3</h2>
+<div class="card"><div class="row"><span class="key">OTP_ACTIVATION</span><span class="ch">SMS</span></div><div class="note">يُرسل تلقائياً عند إنشاء حساب برقم جديد · مقطع واحد (60 وحدة)</div><pre>🔐 حساب العامل الذكي: رمز التفعيل {OTP_CODE} — لا تشاركه مع أحد.</pre></div>
+<div class="card"><div class="row"><span class="key">OTP_PHONE_VERIFICATION</span><span class="ch">SMS</span></div><div class="note">يُرسل تلقائياً عند تأكيد/ربط رقم هاتف · مقطع واحد (60 وحدة)</div><pre>📲 حساب العامل الذكي: رمز التوثيق {OTP_CODE} — لا تشاركه مع أحد.</pre></div>
+<div class="card"><div class="row"><span class="key">OTP_PASSWORD_RESET</span><span class="ch">SMS</span></div><div class="note">يُرسل تلقائياً عند طلب الاستعادة · مقطع واحد (62 وحدة)</div><pre>🔑 حساب العامل الذكي: استعادة كلمة المرور {OTP_CODE} — لمرة واحدة.</pre></div>
+<h2>👤 ترسلها الإدارة من بوابة الإرسال — 7</h2>
+<div class="card"><div class="row"><span class="key">ADMIN_NOTIFICATION</span><span class="ch">IN_APP_AND_OPTIONAL_SMS</span></div><div class="note">إشعار عام يكتبه الأدمن</div><pre>📢 رسالة من إدارة تطبيق حساب العامل الذكي
+
+{MESSAGE_BODY}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ADMIN_GRANT_NOTIFICATION</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">منحة إدارية بعيدة عن النقاط</div><pre>🎁 منحة إدارية معتمدة
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}• النوع: {REWARD_TYPE}
+• القيمة: {REWARD_VALUE}
+{{?DURATION_LABEL}}• المدة: {DURATION_LABEL}
+{{/DURATION_LABEL}}• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ADMIN_REWARD_POINTS</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">منح نقاط</div><pre>⭐ مكافأة إدارية: نقاط
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}• القيمة: {POINTS} نقطة
+• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ADMIN_REWARD_DAYS</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">منح أيام اشتراك</div><pre>🎁 مكافأة إدارية: أيام اشتراك إضافية
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}• القيمة: {DAYS} يوم
+• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ADMIN_REWARD_PLAN</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">منح باقة اشتراك</div><pre>🏆 مكافأة إدارية: باقة اشتراك
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}• الباقة: {PLAN_NAME}
+{{?DURATION_LABEL}}• المدة: {DURATION_LABEL}
+{{/DURATION_LABEL}}• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ADMIN_REWARD_CUSTOM</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">مكافأة حرة القيمة</div><pre>🎖️ مكافأة إدارية خاصة
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}• القيمة: {REWARD_VALUE}
+{{?DURATION_LABEL}}• المدة: {DURATION_LABEL}
+{{/DURATION_LABEL}}• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">REFERRAL_REWARD_GRANTED</span><span class="ch">IN_APP_AND_OPTIONAL_SMS</span></div><div class="note">يعتمدها الأدمن لمكافأة دعوة</div><pre>🎉 تهانينا! تم اعتماد مكافأة الدعوة
+{{?BENEFICIARY_NAME}}• المستفيد: {BENEFICIARY_NAME}
+{{/BENEFICIARY_NAME}}{{?REWARD_TYPE}}• النوع: {REWARD_TYPE}
+{{/REWARD_TYPE}}• القيمة: {REWARD_SUMMARY}
+{{?DURATION_LABEL}}• المدة: {DURATION_LABEL}
+{{/DURATION_LABEL}}• السبب: {REASON}
+{{?EXPIRY_DATE}}📅 صالحة حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ المنح: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<h2>🔁 تلقائية وقد تخرج SMS — 5</h2>
+<div class="card"><div class="row"><span class="key">SUBSCRIPTION_ACTIVATED</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">بعد اعتماد الدفع</div><pre>✅ تم تفعيل اشتراكك بنجاح
+• الباقة: {PLAN_NAME}
+{{?EXPIRY_DATE}}📅 صالح حتى: {EXPIRY_DATE}
+{{/EXPIRY_DATE}}{{?DATE}}🗓️ تاريخ التفعيل: {DATE}
+{{/DATE}}✨ جميع مزايا الحساب والمزامنة متاحة الآن.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">SUBSCRIPTION_RENEWED</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">بعد التجديد</div><pre>🔄 تم تجديد اشتراكك بنجاح
+• الباقة: {PLAN_NAME}
+📅 صالح حتى: {EXPIRY_DATE}
+{{?DATE}}🗓️ تاريخ التجديد: {DATE}
+{{/DATE}}✨ شكراً لاستمرار ثقتك بنا.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">SUBSCRIPTION_EXPIRING_3_DAYS</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">قبل الانتهاء بـ3 أيام</div><pre>⏰ تنبيه: اشتراكك يقترب من الانتهاء
+• المتبقي: {DAYS_LEFT}
+• تاريخ الانتهاء: {EXPIRY_DATE}
+{{?PLAN_NAME}}• الباقة: {PLAN_NAME}
+{{/PLAN_NAME}}🔄 جدّد اشتراكك لضمان استمرار المزايا دون انقطاع.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">SUBSCRIPTION_EXPIRED</span><span class="ch">IN_APP_AND_SMS</span></div><div class="note">عند الانتهاء</div><pre>⚠️ انتهت صلاحية اشتراكك
+• تاريخ الانتهاء: {EXPIRY_DATE}
+{{?PLAN_NAME}}• الباقة: {PLAN_NAME}
+{{/PLAN_NAME}}🔄 يمكنك التجديد في أي وقت لاستعادة كامل المزايا.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">NEW_DEVICE_LOGIN</span><span class="ch">IN_APP_AND_OPTIONAL_SMS</span></div><div class="note">حدث أمني — تنبيه الجهاز الجديد</div><pre>🛡️ تنبيه أمني: تسجيل دخول من جهاز جديد
+• الجهاز: {DEVICE_NAME}
+{{?DATE}}📅 الوقت: {DATE}
+{{/DATE}}{{?LOCATION}}📍 الموقع التقريبي: {LOCATION}
+{{/LOCATION}}إن لم تكن أنت، يُرجى تأمين حسابك فوراً.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<h2>📱 داخل التطبيق فقط — 13</h2>
+<div class="card"><div class="row"><span class="key">WELCOME</span><span class="ch">IN_APP</span></div><div class="note">بعد إكمال التسجيل</div><pre>🎉 أهلاً وسهلاً بك في تطبيق حساب العامل الذكي{{?USER_NAME}} يا {USER_NAME}{{/USER_NAME}}
+صُمّم التطبيق ليساعدك على إدارة حسابك ومستحقاتك ومتابعة أعمالك بدقة وسهولة.
+✨ نتمنى لك تجربة موفقة ومنظّمة.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">ACCOUNT_UPDATED</span><span class="ch">IN_APP</span></div><div class="note">عند تغيير بيانات الحساب</div><pre>⚙️ تم تحديث بيانات حسابك بنجاح
+• التفاصيل: {CHANGE_SUMMARY}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}إن لم تُجرِ هذا التحديث، بادر بتأمين حسابك فوراً.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">REFERRAL_REGISTERED</span><span class="ch">IN_APP</span></div><div class="note">لحظة تسجيل مدعوّ</div><pre>👥 تسجيل جديد عبر رمز دعوتك
+• الاسم: {INVITED_NAME}
+{{?REFERRAL_CODE}}• رمز الدعوة: {REFERRAL_CODE}
+{{/REFERRAL_CODE}}{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}⏳ ستُراجع الإدارة الدعوة لاعتماد المكافأة المستحقة.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">REFERRAL_REWARD_PENDING</span><span class="ch">IN_APP</span></div><div class="note">بانتظار قرار الإدارة</div><pre>⏳ مكافأة الدعوة قيد المراجعة
+• رمز الدعوة: {REFERRAL_CODE}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}ستصلك رسالة فور اعتماد المكافأة رسمياً.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">REFERRAL_REWARD_REJECTED</span><span class="ch">IN_APP</span></div><div class="note">عند الرفض</div><pre>⚠️ تعذّر اعتماد مكافأة الدعوة{{?REFERRAL_CODE}} للرمز ({REFERRAL_CODE}){{/REFERRAL_CODE}}
+• السبب: {REASON}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">PAYMENT_FAILED</span><span class="ch">IN_APP</span></div><div class="note">فشل الدفع</div><pre>❌ تعذّر إتمام عملية الدفع{{?PLAN_NAME}} لباقة ({PLAN_NAME}){{/PLAN_NAME}}
+• السبب: {REASON}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}💡 يُرجى التحقق من بيانات التحويل أو المحاولة مجدداً.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">SYNC_SUCCESS</span><span class="ch">IN_APP</span></div><div class="note">نجاح المزامنة</div><pre>☁️ تمت مزامنة بياناتك بنجاح
+• العمليات المزامنة: {OPERATIONS_COUNT}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">SYNC_FAILED</span><span class="ch">IN_APP</span></div><div class="note">فشل المزامنة</div><pre>⚠️ تعذّرت المزامنة مؤقتاً
+• السبب: {REASON}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}حُفظت بياناتك، وستُعاد المحاولة تلقائياً.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">BACKUP_CREATED</span><span class="ch">IN_APP</span></div><div class="note">إنشاء نسخة</div><pre>💾 تم إنشاء نسخة احتياطية بنجاح
+• عدد العمال: {WORKERS_COUNT}
+• حجم الملف: {FILE_SIZE}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">BACKUP_RESTORED</span><span class="ch">IN_APP</span></div><div class="note">استعادة ناجحة</div><pre>✅ تمت استعادة النسخة الاحتياطية بنجاح
+• عدد العمال: {WORKERS_COUNT}
+• عدد العمليات: {OPERATIONS_COUNT}
+• دون تكرار أي سجل
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">BACKUP_RESTORE_FAILED</span><span class="ch">IN_APP</span></div><div class="note">فشل الاستعادة</div><pre>❌ تعذّرت استعادة النسخة الاحتياطية
+• السبب: {REASON}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}بياناتك الحالية سليمة ولم تتأثر.
+
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">DEVICE_LINKED</span><span class="ch">IN_APP</span></div><div class="note">ربط جهاز</div><pre>🔗 تم ربط جهاز بحسابك بنجاح
+• الجهاز: {DEVICE_NAME}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<div class="card"><div class="row"><span class="key">DEVICE_UNLINKED</span><span class="ch">IN_APP</span></div><div class="note">إلغاء ربط</div><pre>🔓 تم إلغاء ربط جهاز من حسابك
+• الجهاز: {DEVICE_NAME}
+{{?DATE}}📅 التاريخ: {DATE}
+{{/DATE}}
+فريق تطبيق حساب العامل الذكي</pre></div>
+<h2>🔗 يشاركها المستخدم بنفسه — 1</h2>
+<div class="card"><div class="row"><span class="key">REFERRAL_INVITATION</span><span class="ch">EXTERNAL_SHARE</span></div><div class="note">لا تكلفة SMS — يُشارك عبر واتساب</div><pre>🎁 دعوة للانضمام إلى تطبيق حساب العامل الذكي
+
+أدعوك لتجربة تطبيق حساب العامل الذكي لإدارة حسابك ومستحقاتك ومتابعة عملك بسهولة.
+{{?APP_LINK}}📲 رابط التحميل:
+{APP_LINK}
+{{/APP_LINK}}🎟️ رمز دعوتي: {REFERRAL_CODE}
+استخدم الرمز عند التسجيل.</pre></div>
+</main><footer>المصدر: public.message_templates — القاعدة هي المرجع الوحيد</footer></body></html>
