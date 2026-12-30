@@ -11,6 +11,10 @@ FILES = {
     "/followup-txt": ("FOLLOWUP_SHORT_AR.txt", "رسائل-متابعة-قصيرة.txt"),
 }
 
+INLINE = {
+    "/sim": ("simulation/salary-app-simulation.html", "text/html; charset=utf-8"),
+}
+
 INDEX = """<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>روابط التحميل</title>
 <style>body{font-family:system-ui,Tahoma,sans-serif;background:#0f1720;color:#e8eef6;padding:24px;line-height:2}
@@ -27,6 +31,8 @@ small{color:#8fa3b8}h1{font-size:19px}</style></head><body>
 <a href="/main-app-txt">📝 رسالة مطوّر حساب العامل الذكي (TXT)</a>
 <a href="/gateway-txt">📝 رسالة مطوّر تطبيق إرسال كود التفعيل (TXT)</a>
 <a href="/followup-txt">⏰ رسائل المتابعة القصيرة (TXT)</a>
+<h1 style="margin-top:26px">محاكاة التطبيق</h1>
+<a href="/sim" style="border-color:#10B981;color:#10B981">▶️ افتح محاكاة تطبيق حساب العامل الذكي (تعمل الآن)</a>
 </body></html>"""
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -37,6 +43,17 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Content-Length",str(len(body))); self.end_headers()
             self.wfile.write(body); return
+        if path in INLINE:
+            src, ctype = INLINE[path]
+            full = os.path.join(ROOT, src)
+            if not os.path.exists(full):
+                self.send_error(404); return
+            data = open(full,"rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data); return
         if path in FILES:
             src, nice = FILES[path]
             full = os.path.join(ROOT, src)
