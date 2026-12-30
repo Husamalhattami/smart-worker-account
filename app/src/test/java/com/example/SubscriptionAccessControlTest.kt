@@ -497,7 +497,8 @@ open class FakeSupabaseTransport : SupabaseTransport {
     override suspend fun sendPhoneOtp(
         context: Context,
         phoneE164: String,
-        createUser: Boolean
+        createUser: Boolean,
+        templateKey: String
     ): TransportCallResult<Boolean> = TransportCallResult.Success(true)
 
     override suspend fun verifyPhoneOtp(

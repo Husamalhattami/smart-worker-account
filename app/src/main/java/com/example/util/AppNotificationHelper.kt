@@ -170,6 +170,7 @@ object AppNotificationHelper {
             eventKey = eventKey,
             templateId = templateId,
             vars = vars,
+            targetChannel = MessageChannel.IN_APP,
             deliver = { rendered ->
                 postSystemNotification(
                     context = context,
@@ -224,7 +225,7 @@ object AppNotificationHelper {
             notifyFromTemplate(context, NOTIF_ID_SUBSCRIBER_ACTIVATED, eventKey, templateId, vars, "open_account_status")
         } else {
             val res = MessageTemplateCatalog.render(templateId, vars)
-            if (res is MessageRenderResult.Success) {
+            if (res is MessageRenderResult.Success && res.message.channel.allowsInApp) {
                 postSystemNotification(
                     context = context,
                     notificationId = NOTIF_ID_SUBSCRIBER_ACTIVATED,

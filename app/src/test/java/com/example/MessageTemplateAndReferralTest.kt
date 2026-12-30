@@ -10,8 +10,11 @@ import com.example.util.MessageEventDispatcher
 import com.example.util.MessageRenderResult
 import com.example.util.MessageTemplateCatalog
 import com.example.util.MessageTemplateId
+import com.example.util.CentralMessageTemplate
 import com.example.util.SubscriptionExpiryAction
 import com.example.util.SubscriptionExpiryReminderCoordinator
+import com.example.util.TemplateSource
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -23,6 +26,11 @@ import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 class MessageTemplateAndReferralTest {
+
+    @After
+    fun tearDown() {
+        MessageTemplateCatalog.clearRemoteTemplates()
+    }
 
     @Test
     fun allRequestedTemplatesPreviewCleanlyWithChannelHeaderAndUnifiedSignature() {
@@ -208,7 +216,19 @@ class MessageTemplateAndReferralTest {
         assertTrue(second is MessageDispatchOutcome.SkippedDuplicate)
         assertEquals(1, sendCount)
 
-        // Delivery failure is logged and sanitized (no OTP/token leak)
+        // Delivery failure is logged and sanitized (no OTP/token leak) using a central DB template
+        MessageTemplateCatalog.applyRemoteTemplates(
+            listOf(
+                CentralMessageTemplate(
+                    templateKey = "OTP_ACTIVATION",
+                    channel = MessageChannel.SMS,
+                    title = "رمز التفعيل",
+                    bodyTemplate = "رمز التفعيل: {OTP_CODE}",
+                    requiredVars = setOf("OTP_CODE")
+                )
+            ),
+            TemplateSource.SUPABASE_REMOTE
+        )
         val failed = dispatcher.dispatchOnce(
             eventKey = "OTP:fail-log-test",
             templateId = MessageTemplateId.OTP_ACTIVATION,
@@ -219,6 +239,7 @@ class MessageTemplateAndReferralTest {
         assertTrue(failed is MessageDispatchOutcome.Failed)
         val logEntry = dispatcher.logs.last()
         assertEquals(MessageDeliveryStatus.FAILED, logEntry.status)
+        assertEquals(TemplateSource.SUPABASE_REMOTE, logEntry.templateSource)
         assertFalse(logEntry.failureReason.contains("987654"))
         assertFalse(logEntry.failureReason.contains("secretToken123"))
     }
@@ -285,6 +306,17 @@ class MessageTemplateAndReferralTest {
         assertFalse(inviteHelperCode.contains("SW-000001"))
 
         val gatewayCode = File(root, "supabase/functions/smart-sms-gateway/index.ts").readText()
-        assertTrue(gatewayCode.contains("رمز التحقق الخاص بتطبيق حساب العامل الذكي هو:"))
+        assertFalse(
+            "Gateway must NOT contain legacy hardcoded OTP text",
+            gatewayCode.contains("رمز التحقق الخاص بتطبيق حساب العامل الذكي هو:")
+        )
+        assertTrue(gatewayCode.contains("message_templates"))
+        assertTrue(gatewayCode.contains("OTP_ACTIVATION"))
+        assertTrue(gatewayCode.contains("OTP_PASSWORD_RESET"))
+        assertTrue(gatewayCode.contains("OTP_PHONE_VERIFICATION"))
+        assertTrue(gatewayCode.contains("preserve_message: true"))
+        assertTrue(gatewayCode.contains("raw_message: true"))
+        assertTrue(gatewayCode.contains("skip_template: true"))
+        assertFalse(gatewayCode.contains("app: \"SmartWorkerAccount\""))
     }
 }

@@ -165,7 +165,8 @@ class PhoneOtpAuthAndCarrierTest {
             override suspend fun sendPhoneOtp(
                 context: Context,
                 phoneE164: String,
-                createUser: Boolean
+                createUser: Boolean,
+                templateKey: String
             ): TransportCallResult<Boolean> {
                 sentOtpPhone = phoneE164
                 return TransportCallResult.Success(true)

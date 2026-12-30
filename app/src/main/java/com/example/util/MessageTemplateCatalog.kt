@@ -1,9 +1,12 @@
 package com.example.util
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * قناة الإرسال المعتمدة لكل قالب رسالة.
@@ -13,7 +16,50 @@ enum class MessageChannel(val arabicLabel: String) {
     IN_APP("إشعار داخل التطبيق"),
     EXTERNAL_SHARE("مشاركة محلية من هاتف المستخدم (Android Sharesheet)"),
     IN_APP_AND_SMS("إشعار داخل التطبيق + SMS"),
-    IN_APP_AND_OPTIONAL_SMS("إشعار داخل التطبيق (وSMS عند الأهمية فقط)")
+    IN_APP_AND_OPTIONAL_SMS("إشعار داخل التطبيق (وSMS عند الأهمية فقط)");
+
+    val allowsSmsGateway: Boolean
+        get() = this == SMS || this == IN_APP_AND_SMS || this == IN_APP_AND_OPTIONAL_SMS
+
+    val allowsInApp: Boolean
+        get() = this == IN_APP || this == IN_APP_AND_SMS || this == IN_APP_AND_OPTIONAL_SMS
+
+    val allowsExternalShare: Boolean
+        get() = this == EXTERNAL_SHARE
+
+    companion object {
+        fun fromDbValue(raw: String?): MessageChannel? {
+            val normalized = raw.orEmpty().trim().uppercase(Locale.US)
+            return entries.firstOrNull { it.name == normalized }
+        }
+    }
+}
+
+/**
+ * مصدر القالب المستخدم أثناء الصياغة لإثبات أن النص جاء من الجدول المركزي.
+ */
+enum class TemplateSource(val arabicLabel: String) {
+    SUPABASE_REMOTE("Supabase (public.message_templates)"),
+    SUPABASE_CACHE("نسخة مخزنة من Supabase (public.message_templates)"),
+    LOCAL_FALLBACK("قالب محلي احتياطي (غير مسموح به لرسائل OTP)")
+}
+
+/**
+ * تمثيل صف واحد قادم من جدول public.message_templates في Supabase.
+ */
+data class CentralMessageTemplate(
+    val templateKey: String,
+    val channel: MessageChannel,
+    val title: String,
+    val bodyTemplate: String,
+    val requiredVars: Set<String> = emptySet(),
+    val optionalVars: Set<String> = emptySet(),
+    val isActive: Boolean = true,
+    val updatedAt: String = "",
+    val version: Int = 1
+) {
+    val isSmsSensitive: Boolean
+        get() = channel == MessageChannel.SMS || templateKey.startsWith("OTP_")
 }
 
 /**
@@ -213,7 +259,14 @@ enum class MessageTemplateId(
         titleArabic = "🔓 تم إلغاء ربط الجهاز من حسابك",
         requiredVars = setOf("DEVICE_NAME"),
         optionalVars = setOf("DATE")
-    )
+    );
+
+    companion object {
+        fun fromKeyOrNull(rawKey: String?): MessageTemplateId? {
+            val normalized = rawKey.orEmpty().trim().uppercase(Locale.US)
+            return entries.firstOrNull { it.name == normalized }
+        }
+    }
 }
 
 /**
@@ -224,7 +277,10 @@ data class RenderedMessage(
     val channel: MessageChannel,
     val title: String,
     val body: String,
-    val previewHeader: String = "القناة: ${channel.arabicLabel} • المعرّف: ${templateId.name}"
+    val previewHeader: String = "القناة: ${channel.arabicLabel} • المعرّف: ${templateId.name}",
+    val templateKey: String = templateId.name,
+    val templateSource: TemplateSource = TemplateSource.LOCAL_FALLBACK,
+    val templateVersion: Int = 1
 )
 
 /**
@@ -241,26 +297,76 @@ sealed class MessageRenderResult {
         val templateId: MessageTemplateId,
         val reason: String
     ) : MessageRenderResult()
+    data class TemplateUnavailable(
+        val templateId: MessageTemplateId,
+        val templateKey: String,
+        val reason: String
+    ) : MessageRenderResult()
 }
 
 /**
  * المستودع المركزي الموحد لجميع قوالب رسائل وإشعارات تطبيق حساب العامل الذكي.
- * - أسلوب رسمي واحترافي باللغة العربية.
- * - رموز تعبيرية منظمة حسب نوع الرسالة.
- * - توقيع موحد: إدارة حساب العامل الذكي.
+ * - المصدر الأساسي والحصري لرسائل OTP هو جدول public.message_templates في Supabase.
+ * - يحترم القناة المحددة في قاعدة البيانات لكل template_key.
+ * - يصوغ القوالب المركزية حرفيًا دون إضافة بادئة اسم التطبيق أو توقيع إضافي خارج القالب.
  * - يمنع تمامًا عرض أي placeholder غير مستبدل مثل {CODE} أو {APP_LINK}.
  */
 object MessageTemplateCatalog {
     const val SIGNATURE = "إدارة حساب العامل الذكي"
     const val APP_NAME = "حساب العامل الذكي"
 
-    private val PLACEHOLDER_REGEX = Regex("""\{[A-Za-z0-9_]+\}""")
+    private val PLACEHOLDER_REGEX = Regex("""\{([A-Za-z0-9_]+)\}""")
+    private val CONDITIONAL_BLOCK_REGEX = Regex("""\{\{#([A-Za-z0-9_]+)\}\}(.*?)\{\{/\1\}\}""", RegexOption.DOT_MATCHES_ALL)
     private val URL_REGEX = Regex("""^https?://[^\s{}]+$""", RegexOption.IGNORE_CASE)
     private val OTP_SECRET_REGEX = Regex("""\b\d{4,8}\b""")
     private val BEARER_OR_JWT_REGEX = Regex("""(Bearer\s+[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)""")
 
+    private val remoteTemplates = ConcurrentHashMap<String, CentralMessageTemplate>()
+    @Volatile
+    private var remoteTemplatesSource: TemplateSource = TemplateSource.LOCAL_FALLBACK
+
+    fun applyRemoteTemplates(
+        templates: List<CentralMessageTemplate>,
+        source: TemplateSource = TemplateSource.SUPABASE_REMOTE
+    ) {
+        val next = LinkedHashMap<String, CentralMessageTemplate>()
+        templates.forEach { tpl ->
+            val key = tpl.templateKey.trim().uppercase(Locale.US)
+            if (key.isNotBlank() && tpl.isActive && tpl.bodyTemplate.isNotBlank()) {
+                next[key] = tpl.copy(templateKey = key)
+            }
+        }
+        remoteTemplates.clear()
+        remoteTemplates.putAll(next)
+        remoteTemplatesSource = if (next.isEmpty()) TemplateSource.LOCAL_FALLBACK else source
+    }
+
+    fun clearRemoteTemplates() {
+        remoteTemplates.clear()
+        remoteTemplatesSource = TemplateSource.LOCAL_FALLBACK
+    }
+
+    fun getRemoteTemplate(templateKey: String): CentralMessageTemplate? =
+        remoteTemplates[templateKey.trim().uppercase(Locale.US)]
+
+    fun getAllRemoteTemplates(): List<CentralMessageTemplate> =
+        remoteTemplates.values.sortedBy { it.templateKey }
+
+    fun loadedRemoteTemplatesCount(): Int = remoteTemplates.size
+
+    fun currentSource(): TemplateSource = remoteTemplatesSource
+
+    fun channelFor(templateId: MessageTemplateId): MessageChannel =
+        getRemoteTemplate(templateId.name)?.channel ?: templateId.channel
+
+    fun titleFor(templateId: MessageTemplateId): String =
+        getRemoteTemplate(templateId.name)?.title?.takeIf { it.isNotBlank() } ?: templateId.titleArabic
+
     fun channelHeader(templateId: MessageTemplateId): String =
-        "القناة: ${templateId.channel.arabicLabel} • المعرّف: ${templateId.name}"
+        "القناة: ${channelFor(templateId).arabicLabel} • المعرّف: ${templateId.name}"
+
+    fun channelHeader(templateKey: String, channel: MessageChannel): String =
+        "القناة: ${channel.arabicLabel} • المعرّف: ${templateKey.trim().uppercase(Locale.US)}"
 
     fun formatDateArabic(epochMs: Long, includeTime: Boolean = false): String {
         if (epochMs <= 0L) return ""
@@ -268,6 +374,141 @@ object MessageTemplateCatalog {
         return SimpleDateFormat(pattern, Locale.US).apply {
             timeZone = TimeZone.getDefault()
         }.format(Date(epochMs))
+    }
+
+    /**
+     * يحلل استجابة JSON القادمة من جدول public.message_templates في Supabase.
+     * يرفض الصفوف غير المفعّلة أو ذات القناة غير المعروفة أو النص الفارغ.
+     */
+    fun parseSupabaseTemplatesJson(rawJson: String): List<CentralMessageTemplate> {
+        val trimmed = rawJson.trim()
+        require(trimmed.startsWith("[")) { "استجابة message_templates يجب أن تكون مصفوفة JSON." }
+        val array = JSONArray(trimmed)
+        val result = mutableListOf<CentralMessageTemplate>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val isActive = when {
+                obj.has("is_active") && !obj.isNull("is_active") -> obj.optBoolean("is_active", false)
+                obj.has("enabled") && !obj.isNull("enabled") -> obj.optBoolean("enabled", false)
+                obj.has("active") && !obj.isNull("active") -> obj.optBoolean("active", false)
+                else -> true
+            }
+            if (!isActive) continue
+
+            val key = firstNonBlank(obj, "template_key", "key", "code").uppercase(Locale.US)
+            if (key.isBlank()) continue
+
+            val channelRaw = firstNonBlank(obj, "channel", "delivery_channel", "send_channel")
+            val channel = MessageChannel.fromDbValue(channelRaw) ?: continue
+
+            val body = firstNonBlankPreservingWhitespace(
+                obj,
+                "body", "body_template", "body_ar", "body_arabic", "content", "message_body", "template_body", "text"
+            )
+            if (body.isBlank()) continue
+
+            val title = firstNonBlank(obj, "title", "title_ar", "title_arabic", "subject", "name_ar", "name")
+                .ifBlank { MessageTemplateId.fromKeyOrNull(key)?.titleArabic.orEmpty() }
+
+            val requiredVars = parseVarSet(obj, "required_vars", "required_variables")
+            val optionalVars = parseVarSet(obj, "optional_vars", "optional_variables")
+            val updatedAt = firstNonBlank(obj, "updated_at", "modified_at", "created_at")
+            val version = when {
+                obj.has("version") && !obj.isNull("version") -> obj.optInt("version", 1).coerceAtLeast(1)
+                else -> 1
+            }
+
+            // اشتقاق المتغيرات تلقائياً من النص إن لم تكن مُحددة في أعمدة الجدول
+            val placeholdersInBody = PLACEHOLDER_REGEX.findAll(body)
+                .map { it.groupValues[1].uppercase(Locale.US) }
+                .toSet()
+            val fallbackEnum = MessageTemplateId.fromKeyOrNull(key)
+            val resolvedRequired = when {
+                requiredVars.isNotEmpty() -> requiredVars
+                optionalVars.isNotEmpty() -> placeholdersInBody - optionalVars
+                fallbackEnum != null -> fallbackEnum.requiredVars.filter { it in placeholdersInBody }.toSet()
+                else -> placeholdersInBody
+            }
+            val resolvedOptional = when {
+                optionalVars.isNotEmpty() -> optionalVars
+                fallbackEnum != null -> (fallbackEnum.optionalVars + (placeholdersInBody - resolvedRequired)).toSet()
+                else -> placeholdersInBody - resolvedRequired
+            }
+
+            result.add(
+                CentralMessageTemplate(
+                    templateKey = key,
+                    channel = channel,
+                    title = title,
+                    bodyTemplate = body,
+                    requiredVars = resolvedRequired,
+                    optionalVars = resolvedOptional,
+                    isActive = true,
+                    updatedAt = updatedAt,
+                    version = version
+                )
+            )
+        }
+        return result
+    }
+
+    private fun firstNonBlank(obj: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val v = obj.optString(k, "").trim()
+                if (v.isNotBlank() && v != "null") return v
+            }
+        }
+        return ""
+    }
+
+    private fun firstNonBlankPreservingWhitespace(obj: JSONObject, vararg keys: String): String {
+        for (k in keys) {
+            if (obj.has(k) && !obj.isNull(k)) {
+                val v = obj.optString(k, "")
+                if (v.isNotBlank() && v.trim() != "null") {
+                    return v.replace("\r\n", "\n").replace("\r", "\n")
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun parseVarSet(obj: JSONObject, vararg keys: String): Set<String> {
+        for (k in keys) {
+            if (!obj.has(k) || obj.isNull(k)) continue
+            val raw = obj.opt(k)
+            when (raw) {
+                is JSONArray -> {
+                    val set = linkedSetOf<String>()
+                    for (j in 0 until raw.length()) {
+                        val s = raw.optString(j, "").trim().removePrefix("{").removeSuffix("}").uppercase(Locale.US)
+                        if (s.isNotBlank()) set.add(s)
+                    }
+                    if (set.isNotEmpty()) return set
+                }
+                is String -> {
+                    val cleaned = raw.trim()
+                    if (cleaned.startsWith("[")) {
+                        val parsed = runCatching { JSONArray(cleaned) }.getOrNull()
+                        if (parsed != null) {
+                            val set = linkedSetOf<String>()
+                            for (j in 0 until parsed.length()) {
+                                val s = parsed.optString(j, "").trim().removePrefix("{").removeSuffix("}").uppercase(Locale.US)
+                                if (s.isNotBlank()) set.add(s)
+                            }
+                            if (set.isNotEmpty()) return set
+                        }
+                    } else if (cleaned.isNotBlank()) {
+                        return cleaned.split(',', ';', '\n')
+                            .map { it.trim().removePrefix("{").removeSuffix("}").uppercase(Locale.US) }
+                            .filter { it.isNotBlank() }
+                            .toSet()
+                    }
+                }
+            }
+        }
+        return emptySet()
     }
 
     /**
@@ -308,14 +549,236 @@ object MessageTemplateCatalog {
     }
 
     fun containsUnresolvedPlaceholder(text: String): Boolean =
-        PLACEHOLDER_REGEX.containsMatchIn(text)
+        PLACEHOLDER_REGEX.containsMatchIn(text) || text.contains("{{#") || text.contains("{{/")
 
     /**
-     * يصيغ القالب المطلوب ويتحقق من وجود جميع المتغيرات الإلزامية ومن خلو النص من placeholders.
+     * صياغة صارمة لرسائل OTP من القالب المركزي في public.message_templates فقط.
+     * يمنع منعًا باتًا استخدام أي نص OTP ثابت أو بديل محلي.
+     */
+    fun renderOtpStrict(
+        templateId: MessageTemplateId,
+        otpCode: String,
+        expiryMinutes: String = ""
+    ): MessageRenderResult {
+        if (!templateId.isSmsSensitive) {
+            return MessageRenderResult.ValidationError(
+                templateId = templateId,
+                reason = "المعرّف ${templateId.name} ليس قالب OTP."
+            )
+        }
+        val remote = getRemoteTemplate(templateId.name)
+            ?: return MessageRenderResult.TemplateUnavailable(
+                templateId = templateId,
+                templateKey = templateId.name,
+                reason = "القالب المركزي (${templateId.name}) غير متوفر من جدول public.message_templates. لا يُسمح باستخدام نص OTP ثابت."
+            )
+        if (!remote.channel.allowsSmsGateway) {
+            return MessageRenderResult.ValidationError(
+                templateId = templateId,
+                reason = "قناة القالب (${remote.channel.name}) غير مسموحة لإرسال SMS."
+            )
+        }
+        val vars = buildMap {
+            put("OTP_CODE", otpCode)
+            if (expiryMinutes.isNotBlank()) put("EXPIRY_MINUTES", expiryMinutes)
+        }
+        return renderCentralTemplate(remote, vars, remoteTemplatesSource)
+    }
+
+    /**
+     * يصيغ القالب المطلوب بالاعتماد على جدول public.message_templates أولاً.
+     * عند عدم توفر النسخة المركزية: يُسمح بالقالب المحلي الاحتياطي فقط للرسائل غير الحساسة (غير OTP) عند عدم تفعيل requireCentral.
      */
     fun render(
         templateId: MessageTemplateId,
-        vars: Map<String, String> = emptyMap()
+        vars: Map<String, String> = emptyMap(),
+        requireCentral: Boolean = false
+    ): MessageRenderResult {
+        val remote = getRemoteTemplate(templateId.name)
+        if (remote != null) {
+            return renderCentralTemplate(remote, vars, remoteTemplatesSource)
+        }
+        if (requireCentral) {
+            return MessageRenderResult.TemplateUnavailable(
+                templateId = templateId,
+                templateKey = templateId.name,
+                reason = "القالب المركزي (${templateId.name}) غير محمّل من Supabase."
+            )
+        }
+        return renderLocalFallback(templateId, vars)
+    }
+
+    /**
+     * يصيغ قالبًا مركزيًا باستخدام template_key مباشرةً.
+     */
+    fun renderByKey(
+        templateKey: String,
+        vars: Map<String, String> = emptyMap(),
+        requireCentral: Boolean = true
+    ): MessageRenderResult {
+        val normalizedKey = templateKey.trim().uppercase(Locale.US)
+        val fallbackId = MessageTemplateId.fromKeyOrNull(normalizedKey)
+            ?: MessageTemplateId.ADMIN_NOTIFICATION
+        val remote = getRemoteTemplate(normalizedKey)
+        if (remote != null) {
+            return renderCentralTemplate(remote, vars, remoteTemplatesSource)
+        }
+        if (requireCentral || MessageTemplateId.fromKeyOrNull(normalizedKey) == null) {
+            return MessageRenderResult.TemplateUnavailable(
+                templateId = fallbackId,
+                templateKey = normalizedKey,
+                reason = "لم يتم العثور على القالب المركزي ($normalizedKey) في public.message_templates."
+            )
+        }
+        return renderLocalFallback(fallbackId, vars)
+    }
+
+    /**
+     * يصيغ صف قالب مركزي قادم من Supabase حرفيًا (بنفس الكلمات وترتيب الأسطر والفواصل).
+     * يعالج المقاطع الشرطية {{#VAR}}...{{/VAR}} ويحذف أسطر المتغيرات الاختيارية الفارغة فقط.
+     */
+    fun renderCentralTemplate(
+        template: CentralMessageTemplate,
+        vars: Map<String, String>,
+        source: TemplateSource = TemplateSource.SUPABASE_REMOTE
+    ): MessageRenderResult {
+        val templateId = MessageTemplateId.fromKeyOrNull(template.templateKey)
+            ?: MessageTemplateId.ADMIN_NOTIFICATION
+
+        val cleanVars = LinkedHashMap<String, String>()
+        vars.forEach { (k, v) ->
+            cleanVars[k.trim().uppercase(Locale.US)] = v.trim()
+        }
+
+        // السماح ببعض الأسماء المترادفة فقط لملء القالب المركزي إذا كانت القيمة الأساسية موجودة
+        if (!cleanVars.containsKey("CODE") && cleanVars.containsKey("OTP_CODE")) {
+            cleanVars["CODE"] = cleanVars["OTP_CODE"].orEmpty()
+        }
+        if (!cleanVars.containsKey("OTP") && cleanVars.containsKey("OTP_CODE")) {
+            cleanVars["OTP"] = cleanVars["OTP_CODE"].orEmpty()
+        }
+        if (!cleanVars.containsKey("OTP_CODE") && !cleanVars["CODE"].isNullOrBlank()) {
+            cleanVars["OTP_CODE"] = cleanVars["CODE"].orEmpty()
+        }
+
+        val requiredNormalized = template.requiredVars.map { it.trim().uppercase(Locale.US) }.toSet()
+        val missing = requiredNormalized.filter { key ->
+            val value = cleanVars[key].orEmpty()
+            value.isBlank() || PLACEHOLDER_REGEX.containsMatchIn(value)
+        }.sorted()
+
+        if (missing.isNotEmpty()) {
+            return MessageRenderResult.MissingVariables(
+                templateId = templateId,
+                missingKeys = missing,
+                errorMessage = "لا يمكن تجهيز الرسالة لعدم توفر المتغيرات المطلوبة: ${missing.joinToString("، ")}"
+            )
+        }
+
+        // منع تمرير placeholders ضمن المتغيرات الاختيارية أيضًا
+        cleanVars.forEach { (key, value) ->
+            if (value.isNotBlank() && PLACEHOLDER_REGEX.containsMatchIn(value)) {
+                return MessageRenderResult.ValidationError(
+                    templateId = templateId,
+                    reason = "قيمة المتغير ($key) غير صالحة لاحتوائها على رمز قالب غير مستبدل."
+                )
+            }
+        }
+
+        // تحقق رابط التحميل عند الدعوة
+        if (template.templateKey == MessageTemplateId.REFERRAL_INVITATION.name) {
+            val rawLink = cleanVars["APP_LINK"].orEmpty()
+            if (rawLink.isNotBlank() && !isValidAppLink(rawLink)) {
+                return MessageRenderResult.ValidationError(
+                    templateId = templateId,
+                    reason = "رابط تحميل التطبيق الرسمي غير صالح."
+                )
+            }
+        }
+
+        val resolvedBody = applyTemplateSubstitutions(
+            rawTemplate = template.bodyTemplate,
+            vars = cleanVars,
+            requiredKeys = requiredNormalized,
+            isOtpTemplate = template.isSmsSensitive
+        )
+        val resolvedTitle = applyTemplateSubstitutions(
+            rawTemplate = template.title,
+            vars = cleanVars,
+            requiredKeys = emptySet(),
+            isOtpTemplate = template.isSmsSensitive
+        )
+
+        if (containsUnresolvedPlaceholder(resolvedTitle) || containsUnresolvedPlaceholder(resolvedBody)) {
+            return MessageRenderResult.ValidationError(
+                templateId = templateId,
+                reason = "تم إيقاف عرض الرسالة لوجود متغير غير مستبدل داخل النص المركزي (${template.templateKey})."
+            )
+        }
+
+        return MessageRenderResult.Success(
+            RenderedMessage(
+                templateId = templateId,
+                channel = template.channel,
+                title = resolvedTitle,
+                body = resolvedBody,
+                previewHeader = channelHeader(template.templateKey, template.channel),
+                templateKey = template.templateKey,
+                templateSource = source,
+                templateVersion = template.version
+            )
+        )
+    }
+
+    private fun applyTemplateSubstitutions(
+        rawTemplate: String,
+        vars: Map<String, String>,
+        requiredKeys: Set<String>,
+        isOtpTemplate: Boolean
+    ): String {
+        // 1) معالجة المقاطع الشرطية {{#KEY}}...{{/KEY}}
+        var working = CONDITIONAL_BLOCK_REGEX.replace(rawTemplate.replace("\r\n", "\n").replace("\r", "\n")) { match ->
+            val key = match.groupValues[1].uppercase(Locale.US)
+            val block = match.groupValues[2]
+            if (!vars[key].isNullOrBlank()) block else ""
+        }
+
+        // 2) معالجة كل سطر: حذف السطر الاختياري إذا كان جميع متغيراته الاختيارية فارغة
+        val processedLines = working.split("\n").mapNotNull { line ->
+            val keysInLine = PLACEHOLDER_REGEX.findAll(line).map { it.groupValues[1].uppercase(Locale.US) }.toList()
+            if (keysInLine.isEmpty()) {
+                return@mapNotNull line
+            }
+            val optionalKeysInLine = keysInLine.filter { it !in requiredKeys }
+            val hasRequiredInLine = keysInLine.any { it in requiredKeys }
+            if (!hasRequiredInLine && optionalKeysInLine.isNotEmpty() && optionalKeysInLine.all { vars[it].isNullOrBlank() }) {
+                return@mapNotNull null
+            }
+            PLACEHOLDER_REGEX.replace(line) { m ->
+                val k = m.groupValues[1].uppercase(Locale.US)
+                val replacement = vars[k]
+                if (!replacement.isNullOrBlank()) {
+                    replacement
+                } else if (k !in requiredKeys) {
+                    ""
+                } else {
+                    m.value
+                }
+            }.let { replaced ->
+                // الحفاظ التام على تنسيق قوالب OTP وعدم المساس بمسافاتها أو أسطرها الداخلية
+                if (isOtpTemplate) replaced else replaced.trimEnd()
+            }
+        }
+
+        val joined = processedLines.joinToString("\n")
+        return joined
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun renderLocalFallback(
+        templateId: MessageTemplateId,
+        vars: Map<String, String>
     ): MessageRenderResult {
         val cleanVars = vars.mapValues { (_, v) -> v.trim() }
 
@@ -372,7 +835,10 @@ object MessageTemplateCatalog {
                 channel = templateId.channel,
                 title = title,
                 body = body,
-                previewHeader = channelHeader(templateId)
+                previewHeader = channelHeader(templateId),
+                templateKey = templateId.name,
+                templateSource = TemplateSource.LOCAL_FALLBACK,
+                templateVersion = 1
             )
         )
     }
@@ -695,31 +1161,39 @@ object MessageTemplateCatalog {
         return render(templateId, sampleDefaults + overrides)
     }
 
-    private fun defaultSampleVariables(templateId: MessageTemplateId): Map<String, String> = mapOf(
-        "OTP_CODE" to "123456",
-        "EXPIRY_MINUTES" to "5",
-        "USER_NAME" to "أحمد محمد",
-        "REFERRAL_CODE" to "SW-ABC123",
-        "APP_LINK" to "",
-        "INVITED_NAME" to "محمد علي",
-        "BENEFICIARY_NAME" to "أحمد محمد",
-        "REWARD_TYPE" to "أيام اشتراك",
-        "REWARD_SUMMARY" to "15 يوم اشتراك مجاني",
-        "REWARD_VALUE" to "ميزة تقارير إضافية",
-        "DAYS" to "15",
-        "PLAN_NAME" to "الباقة الاحترافية",
-        "POINTS" to "100",
-        "DURATION_LABEL" to "15 يومًا",
-        "REASON" to "اعتماد إداري موثق",
-        "DAYS_LEFT" to "3",
-        "EXPIRY_DATE" to "2026/12/31",
-        "DATE" to "2026/12/22",
-        "MESSAGE_BODY" to "تذكير إداري مهم لمستخدمي التطبيق.",
-        "DEVICE_NAME" to "Samsung Galaxy A54",
-        "LOCATION" to "صنعاء",
-        "CHANGE_SUMMARY" to "تحديث الاسم وبيانات التواصل",
-        "OPERATIONS_COUNT" to "12",
-        "WORKERS_COUNT" to "3",
-        "FILE_SIZE" to "18 KB"
-    ).filterKeys { it in templateId.requiredVars || it in templateId.optionalVars }
+    private fun defaultSampleVariables(templateId: MessageTemplateId): Map<String, String> {
+        val remote = getRemoteTemplate(templateId.name)
+        val allowedKeys = if (remote != null) {
+            remote.requiredVars + remote.optionalVars
+        } else {
+            templateId.requiredVars + templateId.optionalVars
+        }
+        return mapOf(
+            "OTP_CODE" to "123456",
+            "EXPIRY_MINUTES" to "5",
+            "USER_NAME" to "أحمد محمد",
+            "REFERRAL_CODE" to "SW-ABC123",
+            "APP_LINK" to "",
+            "INVITED_NAME" to "محمد علي",
+            "BENEFICIARY_NAME" to "أحمد محمد",
+            "REWARD_TYPE" to "أيام اشتراك",
+            "REWARD_SUMMARY" to "15 يوم اشتراك مجاني",
+            "REWARD_VALUE" to "ميزة تقارير إضافية",
+            "DAYS" to "15",
+            "PLAN_NAME" to "الباقة الاحترافية",
+            "POINTS" to "100",
+            "DURATION_LABEL" to "15 يومًا",
+            "REASON" to "اعتماد إداري موثق",
+            "DAYS_LEFT" to "3",
+            "EXPIRY_DATE" to "2026/12/31",
+            "DATE" to "2026/12/22",
+            "MESSAGE_BODY" to "تذكير إداري مهم لمستخدمي التطبيق.",
+            "DEVICE_NAME" to "Samsung Galaxy A54",
+            "LOCATION" to "صنعاء",
+            "CHANGE_SUMMARY" to "تحديث الاسم وبيانات التواصل",
+            "OPERATIONS_COUNT" to "12",
+            "WORKERS_COUNT" to "3",
+            "FILE_SIZE" to "18 KB"
+        ).filterKeys { it in allowedKeys }
+    }
 }

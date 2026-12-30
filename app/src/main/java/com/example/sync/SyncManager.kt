@@ -1157,6 +1157,14 @@ object SyncManager {
         pendingPhoneLinkState = null
     }
 
+    suspend fun fetchMessageTemplates(
+        context: Context,
+        session: SupabaseSession? = null
+    ): TransportCallResult<String> {
+        if (!transport.isConfigured()) return TransportCallResult.NotConfigured
+        return transport.fetchMessageTemplates(context, session)
+    }
+
     suspend fun sendPhoneSignupOtp(
         context: Context,
         phoneE164: String
@@ -1172,9 +1180,10 @@ object SyncManager {
             )
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        return when (val res = transport.sendPhoneOtp(context, cleanPhone, createUser = true)) {
+        val templateKey = com.example.util.MessageTemplateId.OTP_ACTIVATION.name
+        return when (val res = transport.sendPhoneOtp(context, cleanPhone, createUser = true, templateKey = templateKey)) {
             is TransportCallResult.Success -> {
-                Log.d(TAG_AUTH, "sendPhoneSignupOtp succeeded for $cleanPhone")
+                Log.d(TAG_AUTH, "sendPhoneSignupOtp succeeded for $cleanPhone (templateKey=$templateKey)")
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
@@ -1315,7 +1324,8 @@ object SyncManager {
                         )
                     }
                 }
-                when (val otpRes = transport.sendPhoneOtp(context, cleanPhone, createUser = false)) {
+                val verifyTemplateKey = com.example.util.MessageTemplateId.OTP_PHONE_VERIFICATION.name
+                when (val otpRes = transport.sendPhoneOtp(context, cleanPhone, createUser = false, templateKey = verifyTemplateKey)) {
                     is TransportCallResult.Success -> {
                         pendingPhoneLinkState = PendingPhoneLinkState(
                             phoneE164 = cleanPhone,
@@ -1564,8 +1574,12 @@ object SyncManager {
             )
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        return when (val res = transport.sendPhoneOtp(context, cleanPhone, createUser = false)) {
-            is TransportCallResult.Success -> PhoneOtpSendResult.Sent(cleanPhone)
+        val resetTemplateKey = com.example.util.MessageTemplateId.OTP_PASSWORD_RESET.name
+        return when (val res = transport.sendPhoneOtp(context, cleanPhone, createUser = false, templateKey = resetTemplateKey)) {
+            is TransportCallResult.Success -> {
+                Log.d(TAG_AUTH, "sendPhonePasswordResetOtp succeeded for $cleanPhone (templateKey=$resetTemplateKey)")
+                PhoneOtpSendResult.Sent(cleanPhone)
+            }
             is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
                 AppErrorFormatter.withCode(
                     friendlyAuthError(res.message),

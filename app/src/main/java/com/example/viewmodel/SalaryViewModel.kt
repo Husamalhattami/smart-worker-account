@@ -3171,6 +3171,14 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         SalaryRepository.bindAppContext(application)
+        com.example.util.MessageTemplateRepository.initialize(application)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                com.example.util.MessageTemplateRepository.refreshTemplates(application)
+            } catch (t: Throwable) {
+                Log.w("SalaryViewModel", "Initial message template sync skipped: ${t.message}")
+            }
+        }
         val usersSet = sharedPrefs.getStringSet("registered_users", emptySet())?.toMutableSet() ?: mutableSetOf()
         val initialActive = sharedPrefs.getString("active_user", null)
         if (!initialActive.isNullOrBlank()) {
@@ -5937,7 +5945,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 )
                 val noticeTitle = (rendered as? com.example.util.MessageRenderResult.Success)?.message?.title
-                    ?: templateId.titleArabic
+                    ?: com.example.util.MessageTemplateCatalog.titleFor(templateId)
                 val noticeBody = (rendered as? com.example.util.MessageRenderResult.Success)?.message?.body
                     ?: "تمت الموافقة على اشتراكك وتفعيل باقة ($matchedPlan) بنجاح."
                 val eventKey = "SUB_${if (isRenewal) "RENEWED" else "ACTIVATED"}:$accountKey:${acc.accessUntil}"
@@ -6031,6 +6039,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         refreshSubscriptionStatus(isManual = false)
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                com.example.util.MessageTemplateRepository.refreshTemplates(app)
                 if (CloudBackupManager.isOverdueForAutoBackup(app)) {
                     CloudBackupManager.performCloudBackup(app, force = false)
                 }

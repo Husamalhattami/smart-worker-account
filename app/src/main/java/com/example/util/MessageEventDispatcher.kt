@@ -12,6 +12,7 @@ enum class MessageDeliveryStatus {
     FAILED,
     SKIPPED_DUPLICATE,
     BLOCKED_INVALID_RECIPIENT,
+    BLOCKED_CHANNEL_MISMATCH,
     DEFERRED_PENDING_APPROVAL
 }
 
@@ -24,7 +25,9 @@ data class MessageLogEntry(
     val channel: MessageChannel,
     val status: MessageDeliveryStatus,
     val failureReason: String = "",
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val templateKey: String = templateId.name,
+    val templateSource: TemplateSource = MessageTemplateCatalog.currentSource()
 )
 
 /**
@@ -121,6 +124,22 @@ class MessageEventDispatcher(
         return verifiedDbStatus.trim().equals("ACTIVE", ignoreCase = true)
     }
 
+    fun isChannelAllowed(
+        templateChannel: MessageChannel,
+        targetChannel: MessageChannel,
+        allowOptionalSms: Boolean = false
+    ): Boolean = when (targetChannel) {
+        MessageChannel.SMS -> when (templateChannel) {
+            MessageChannel.SMS, MessageChannel.IN_APP_AND_SMS -> true
+            MessageChannel.IN_APP_AND_OPTIONAL_SMS -> allowOptionalSms
+            MessageChannel.IN_APP, MessageChannel.EXTERNAL_SHARE -> false
+        }
+        MessageChannel.IN_APP -> templateChannel.allowsInApp
+        MessageChannel.EXTERNAL_SHARE -> templateChannel.allowsExternalShare
+        MessageChannel.IN_APP_AND_SMS -> templateChannel == MessageChannel.IN_APP_AND_SMS
+        MessageChannel.IN_APP_AND_OPTIONAL_SMS -> templateChannel == MessageChannel.IN_APP_AND_OPTIONAL_SMS
+    }
+
     /**
      * يرسل رسالة (أو ينفذ دالة التسليم الممرَّرة) مرة واحدة فقط لكل eventKey مع تسجيل الحالة والسبب.
      */
@@ -131,46 +150,72 @@ class MessageEventDispatcher(
         recipientPhoneForSms: String? = null,
         isApprovedEvent: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
+        targetChannel: MessageChannel? = null,
+        allowOptionalSms: Boolean = false,
+        requireCentralTemplate: Boolean = false,
         deliver: (RenderedMessage) -> Result<Unit>
     ): MessageDispatchOutcome {
         val cleanEventKey = eventKey.trim()
+        val effectiveChannel = MessageTemplateCatalog.channelFor(templateId)
+
         if (cleanEventKey.isBlank()) {
             val reason = "معرّف الحدث فارغ؛ لا يمكن منع التكرار."
-            record(cleanEventKey, templateId, MessageDeliveryStatus.FAILED, reason, nowMs)
+            record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.FAILED, reason, nowMs)
             return MessageDispatchOutcome.Failed(templateId, reason)
         }
 
         if (!isApprovedEvent) {
             val reason = "الحدث ما زال قيد الانتظار أو غير معتمد بعد."
-            record(cleanEventKey, templateId, MessageDeliveryStatus.DEFERRED_PENDING_APPROVAL, reason, nowMs)
+            record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.DEFERRED_PENDING_APPROVAL, reason, nowMs)
             return MessageDispatchOutcome.Deferred(templateId, reason)
         }
 
         if (store.hasSentEvent(cleanEventKey)) {
             val reason = "تم إرسال هذا الحدث مسبقًا."
-            record(cleanEventKey, templateId, MessageDeliveryStatus.SKIPPED_DUPLICATE, reason, nowMs)
+            record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.SKIPPED_DUPLICATE, reason, nowMs)
             return MessageDispatchOutcome.SkippedDuplicate(cleanEventKey)
         }
 
-        // فحص صارم لرقم الهاتف إذا كان الطلب يتضمن قناة SMS (ويمنع تحويل البريد لهاتف)
-        if (templateId.channel == MessageChannel.SMS &&
-            !MessageTemplateCatalog.validatePhoneForSms(recipientPhoneForSms)
-        ) {
-            val reason = "رقم الهاتف غير صالح أو يحتوي على بريد إلكتروني — تم إيقاف إرسال SMS."
-            record(cleanEventKey, templateId, MessageDeliveryStatus.BLOCKED_INVALID_RECIPIENT, reason, nowMs)
+        // احترام قنوات الإرسال المحددة في قاعدة البيانات ومنع تسرب IN_APP / EXTERNAL_SHARE إلى بوابة SMS
+        if (targetChannel != null && !isChannelAllowed(effectiveChannel, targetChannel, allowOptionalSms)) {
+            val reason = "تم إيقاف الإرسال: قناة القالب (${effectiveChannel.name}) لا تسمح بالإرسال عبر (${targetChannel.name})."
+            record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.BLOCKED_CHANNEL_MISMATCH, reason, nowMs)
             return MessageDispatchOutcome.Blocked(templateId, reason)
         }
 
-        val rendered = when (val result = MessageTemplateCatalog.render(templateId, vars)) {
-            is MessageRenderResult.Success -> result.message
+        // فحص صارم لرقم الهاتف إذا كان الطلب يتضمن قناة SMS (ويمنع تحويل البريد لهاتف)
+        val isSmsDelivery = targetChannel == MessageChannel.SMS || effectiveChannel == MessageChannel.SMS
+        if (isSmsDelivery && !MessageTemplateCatalog.validatePhoneForSms(recipientPhoneForSms)) {
+            val reason = "رقم الهاتف غير صالح أو يحتوي على بريد إلكتروني — تم إيقاف إرسال SMS."
+            record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.BLOCKED_INVALID_RECIPIENT, reason, nowMs)
+            return MessageDispatchOutcome.Blocked(templateId, reason)
+        }
+
+        val renderResult = if (templateId.isSmsSensitive && isSmsDelivery) {
+            MessageTemplateCatalog.renderOtpStrict(
+                templateId = templateId,
+                otpCode = vars["OTP_CODE"].orEmpty(),
+                expiryMinutes = vars["EXPIRY_MINUTES"].orEmpty()
+            )
+        } else {
+            MessageTemplateCatalog.render(templateId, vars, requireCentral = requireCentralTemplate)
+        }
+
+        val rendered = when (renderResult) {
+            is MessageRenderResult.Success -> renderResult.message
             is MessageRenderResult.MissingVariables -> {
-                val reason = MessageTemplateCatalog.sanitizeForLog(result.errorMessage, maskNumericCodes = templateId.isSmsSensitive)
-                record(cleanEventKey, templateId, MessageDeliveryStatus.FAILED, reason, nowMs)
+                val reason = MessageTemplateCatalog.sanitizeForLog(renderResult.errorMessage, maskNumericCodes = templateId.isSmsSensitive)
+                record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.FAILED, reason, nowMs)
                 return MessageDispatchOutcome.Failed(templateId, reason)
             }
             is MessageRenderResult.ValidationError -> {
-                val reason = MessageTemplateCatalog.sanitizeForLog(result.reason, maskNumericCodes = templateId.isSmsSensitive)
-                record(cleanEventKey, templateId, MessageDeliveryStatus.FAILED, reason, nowMs)
+                val reason = MessageTemplateCatalog.sanitizeForLog(renderResult.reason, maskNumericCodes = templateId.isSmsSensitive)
+                record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.FAILED, reason, nowMs)
+                return MessageDispatchOutcome.Failed(templateId, reason)
+            }
+            is MessageRenderResult.TemplateUnavailable -> {
+                val reason = MessageTemplateCatalog.sanitizeForLog(renderResult.reason, maskNumericCodes = templateId.isSmsSensitive)
+                record(cleanEventKey, templateId, effectiveChannel, MessageDeliveryStatus.FAILED, reason, nowMs)
                 return MessageDispatchOutcome.Failed(templateId, reason)
             }
         }
@@ -183,14 +228,14 @@ class MessageEventDispatcher(
 
         return if (deliveryResult.isSuccess) {
             store.markSentEvent(cleanEventKey, nowMs)
-            record(cleanEventKey, templateId, MessageDeliveryStatus.SENT, "", nowMs)
+            record(cleanEventKey, templateId, rendered.channel, MessageDeliveryStatus.SENT, "", nowMs, rendered.templateKey, rendered.templateSource)
             MessageDispatchOutcome.Dispatched(rendered, cleanEventKey)
         } else {
             val err = MessageTemplateCatalog.sanitizeForLog(
                 deliveryResult.exceptionOrNull()?.message.orEmpty().ifBlank { "فشل تسليم الرسالة" },
                 maskNumericCodes = templateId.isSmsSensitive
             )
-            record(cleanEventKey, templateId, MessageDeliveryStatus.FAILED, err, nowMs)
+            record(cleanEventKey, templateId, rendered.channel, MessageDeliveryStatus.FAILED, err, nowMs, rendered.templateKey, rendered.templateSource)
             MessageDispatchOutcome.Failed(templateId, err)
         }
     }
@@ -198,18 +243,23 @@ class MessageEventDispatcher(
     private fun record(
         eventKey: String,
         templateId: MessageTemplateId,
+        channel: MessageChannel,
         status: MessageDeliveryStatus,
         reason: String,
-        timestampMs: Long
+        timestampMs: Long,
+        templateKey: String = templateId.name,
+        templateSource: TemplateSource = MessageTemplateCatalog.currentSource()
     ) {
         _logs.add(
             MessageLogEntry(
                 eventKey = eventKey,
                 templateId = templateId,
-                channel = templateId.channel,
+                channel = channel,
                 status = status,
                 failureReason = MessageTemplateCatalog.sanitizeForLog(reason, maskNumericCodes = templateId.isSmsSensitive),
-                timestampMs = timestampMs
+                timestampMs = timestampMs,
+                templateKey = templateKey,
+                templateSource = templateSource
             )
         )
     }

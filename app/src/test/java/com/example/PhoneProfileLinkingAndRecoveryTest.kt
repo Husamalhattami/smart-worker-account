@@ -361,8 +361,12 @@ class PhoneProfileLinkingAndRecoveryTest {
             override suspend fun sendPhoneOtp(
                 context: Context,
                 phoneE164: String,
-                createUser: Boolean
-            ): TransportCallResult<Boolean> = TransportCallResult.Success(true)
+                createUser: Boolean,
+                templateKey: String
+            ): TransportCallResult<Boolean> {
+                assertEquals("OTP_PHONE_VERIFICATION", templateKey)
+                return TransportCallResult.Success(true)
+            }
 
             override suspend fun verifyPhoneOtp(
                 context: Context,
@@ -476,9 +480,11 @@ class PhoneProfileLinkingAndRecoveryTest {
             override suspend fun sendPhoneOtp(
                 context: Context,
                 phoneE164: String,
-                createUser: Boolean
+                createUser: Boolean,
+                templateKey: String
             ): TransportCallResult<Boolean> {
                 assertFalse("Password recovery OTP must set createUser=false", createUser)
+                assertEquals("OTP_PASSWORD_RESET", templateKey)
                 return TransportCallResult.Success(true)
             }
 

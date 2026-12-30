@@ -466,8 +466,14 @@ interface SupabaseTransport {
     suspend fun sendPhoneOtp(
         context: Context,
         phoneE164: String,
-        createUser: Boolean = true
+        createUser: Boolean = true,
+        templateKey: String = ""
     ): TransportCallResult<Boolean> = TransportCallResult.NotConfigured
+
+    suspend fun fetchMessageTemplates(
+        context: Context,
+        session: SupabaseSession? = null
+    ): TransportCallResult<String> = TransportCallResult.NotConfigured
 
     suspend fun verifyPhoneOtp(
         context: Context,
@@ -1422,37 +1428,81 @@ object SupabaseClient : SupabaseTransport {
     override suspend fun sendPhoneOtp(
         context: Context,
         phoneE164: String,
-        createUser: Boolean
+        createUser: Boolean,
+        templateKey: String
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         if (cleanPhone.isBlank()) {
             return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
         }
+        val cleanTemplateKey = templateKey.trim().uppercase()
         return try {
             val payload = JSONObject()
                 .put("phone", cleanPhone)
                 .put("create_user", createUser)
                 .put("channel", "sms")
+                .apply {
+                    if (createUser && cleanTemplateKey.isNotBlank()) {
+                        put("data", JSONObject().put("otp_template_key", cleanTemplateKey))
+                    }
+                }
                 .toString()
                 .toRequestBody(jsonMediaType)
             val req = Request.Builder()
                 .url("${baseUrl()}/auth/v1/otp")
                 .addHeader("apikey", publishableKey())
                 .addHeader("Content-Type", "application/json")
+                .apply {
+                    if (cleanTemplateKey.isNotBlank()) {
+                        addHeader("x-otp-template-key", cleanTemplateKey)
+                    }
+                }
                 .post(payload)
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    Log.e(TAG_AUTH, "sendPhoneOtp HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    Log.e(TAG_AUTH, "sendPhoneOtp HttpError: status=${resp.code}, templateKey=$cleanTemplateKey, detail=${sanitizeAuthBodyForLog(text)}")
                     return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
                 }
-                Log.d(TAG_AUTH, "sendPhoneOtp succeeded via Supabase SMS hook/gateway")
+                Log.d(TAG_AUTH, "sendPhoneOtp succeeded via Supabase SMS hook/gateway (templateKey=${cleanTemplateKey.ifBlank { "default" }})")
                 TransportCallResult.Success(true)
             }
         } catch (e: Exception) {
             Log.e(TAG_AUTH, "sendPhoneOtp NetworkError: ${e.javaClass.simpleName}: ${e.message}")
+            TransportCallResult.NetworkError(e.message ?: "Network error")
+        }
+    }
+
+    override suspend fun fetchMessageTemplates(
+        context: Context,
+        session: SupabaseSession?
+    ): TransportCallResult<String> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val apiKey = publishableKey()
+        val bearer = session?.accessToken?.takeIf { it.isNotBlank() }
+            ?: apiKey.takeIf { it.startsWith("eyJ") }
+        val url = "${baseUrl()}/rest/v1/message_templates?select=*&is_active=eq.true&order=template_key.asc"
+        return try {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .addHeader("apikey", apiKey)
+                .addHeader("Accept", "application/json")
+                .get()
+            if (!bearer.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $bearer")
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    Log.w(TAG_AUTH, "fetchMessageTemplates HttpError: status=${resp.code}, detail=${sanitizeAuthBodyForLog(text)}")
+                    return TransportCallResult.HttpError(resp.code, text, resp.code >= 500 || resp.code == 429)
+                }
+                TransportCallResult.Success(text)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG_AUTH, "fetchMessageTemplates NetworkError: ${e.javaClass.simpleName}: ${e.message}")
             TransportCallResult.NetworkError(e.message ?: "Network error")
         }
     }

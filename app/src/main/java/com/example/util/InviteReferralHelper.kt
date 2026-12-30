@@ -78,6 +78,8 @@ object InviteReferralHelper {
                 Result.failure(IllegalStateException(rendered.errorMessage))
             is MessageRenderResult.ValidationError ->
                 Result.failure(IllegalStateException(rendered.reason))
+            is MessageRenderResult.TemplateUnavailable ->
+                Result.failure(IllegalStateException(rendered.reason))
         }
     }
 
@@ -239,6 +241,7 @@ object InviteReferralHelper {
             is MessageRenderResult.Success -> res.message.body
             is MessageRenderResult.MissingVariables -> res.errorMessage
             is MessageRenderResult.ValidationError -> res.reason
+            is MessageRenderResult.TemplateUnavailable -> res.reason
         }
     }
 
