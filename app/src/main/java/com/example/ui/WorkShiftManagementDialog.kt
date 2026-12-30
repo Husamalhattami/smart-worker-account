@@ -72,6 +72,7 @@ import com.example.util.ShiftDistributionMode
 import com.example.util.WorkScheduleResolver
 import com.example.util.WorkShift
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkShiftsEntryCard(
     title: String = "نظام الورديات",
@@ -100,7 +101,7 @@ fun WorkShiftsEntryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -109,15 +110,22 @@ fun WorkShiftsEntryCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ViewTimeline,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(accentColor.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ViewTimeline,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = title,
@@ -127,31 +135,77 @@ fun WorkShiftsEntryCard(
                         )
                         Text(
                             text = if (visibleShifts.isEmpty()) {
-                                "لم يتم تعريف ورديات بعد (اضغط لإضافة وردياتك)"
+                                "لم يتم تعريف ورديات بعد"
                             } else {
-                                "$activeCount مفعّلة من أصل ${visibleShifts.size} • ${distributionMode.labelAr()}"
+                                "$activeCount مفعّلة من ${visibleShifts.size} • ${distributionMode.labelAr()}"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.textSub
                         )
                     }
                 }
-                Text(
-                    text = if (visibleShifts.isEmpty()) "إعداد" else "إدارة",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = accentColor
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                    onClick = onOpenManage,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (visibleShifts.isEmpty()) "إعداد" else "إدارة",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
+                    }
+                }
             }
             if (visibleShifts.isNotEmpty()) {
-                val previewNames = visibleShifts.take(3).joinToString(" • ") { s ->
-                    "${s.name} (${ShiftCalculator.formatHours(s.durationHours)} س)"
-                } + if (visibleShifts.size > 3) " ..." else ""
-                Text(
-                    text = previewNames,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textMuted
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    visibleShifts.forEach { shift ->
+                        val chipAccent = if (shift.isActive) accentColor else colors.textMuted
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipAccent.copy(alpha = if (shift.isActive) 0.12f else 0.08f),
+                            border = BorderStroke(0.8.dp, chipAccent.copy(alpha = 0.30f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(
+                                            if (shift.isActive) EmeraldGreen else colors.textMuted,
+                                            shape = androidx.compose.foundation.shape.CircleShape
+                                        )
+                                )
+                                Text(
+                                    text = shift.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (shift.isActive) colors.text else colors.textSub,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${ShiftCalculator.formatHours(shift.durationHours)} س",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = chipAccent
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

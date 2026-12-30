@@ -78,8 +78,9 @@ fun AccountTypeOnboardingScreen(
 
             // Hero transparent brand logo with subtle theme-adaptive glow
             com.example.ui.theme.AppOfficialLogo(
-                size = 90.dp,
+                size = 96.dp,
                 showSoftGlow = true,
+                useSubtleContainer = false,
                 contentDescription = "شعار حساب العامل الذكي"
             )
 
@@ -573,7 +574,7 @@ fun EnterpriseHubSection(
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 EnterpriseHubTile(
                     title = "الموظفون",
                     subtitle = "الترقيم والملفات",
@@ -591,26 +592,6 @@ fun EnterpriseHubSection(
                     testTag = "enterprise_hub_company",
                     modifier = Modifier.weight(1f),
                     onClick = onOpenCompanySettings
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EnterpriseHubTile(
-                    title = "الحسابات",
-                    subtitle = "كشوف وتقارير PDF",
-                    icon = Icons.Default.Assessment,
-                    accent = AmberOrange,
-                    testTag = "enterprise_hub_accounts",
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenAccounts
-                )
-                EnterpriseHubTile(
-                    title = "إعدادات النظام",
-                    subtitle = "المظهر والمزامنة",
-                    icon = Icons.Default.Settings,
-                    accent = AccentViolet,
-                    testTag = "enterprise_hub_system",
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenSystemSettings
                 )
             }
         }
@@ -739,32 +720,18 @@ fun CompanySettingsDialog(
                     value = companyName,
                     onValueChange = { companyName = it },
                     label = { Text("اسم الشركة / المؤسسة") },
+                    leadingIcon = { Icon(Icons.Default.Business, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("company_name_input"),
                     singleLine = true
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = workStartTime,
-                        onValueChange = { workStartTime = it },
-                        label = { Text("بداية الدوام") },
-                        placeholder = { Text("08:00") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = workEndTime,
-                        onValueChange = { workEndTime = it },
-                        label = { Text("نهاية الدوام") },
-                        placeholder = { Text("17:00") },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = dailyShiftHours,
                         onValueChange = { dailyShiftHours = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("ساعات الوردية") },
+                        label = { Text("ساعات الدوام") },
+                        leadingIcon = { Icon(Icons.Default.Schedule, contentDescription = null) },
+                        shape = RoundedCornerShape(14.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         singleLine = true
@@ -773,6 +740,8 @@ fun CompanySettingsDialog(
                         value = workDaysPerWeek,
                         onValueChange = { workDaysPerWeek = it.filter { ch -> ch.isDigit() } },
                         label = { Text("أيام العمل/أسبوع") },
+                        leadingIcon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
+                        shape = RoundedCornerShape(14.dp),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         singleLine = true
@@ -782,6 +751,8 @@ fun CompanySettingsDialog(
                     value = phone,
                     onValueChange = { phone = it },
                     label = { Text("هاتف المؤسسة") },
+                    leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
@@ -789,7 +760,9 @@ fun CompanySettingsDialog(
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
-                    label = { Text("البريد الإلكتروني للمؤسسة") },
+                    label = { Text("البريد الإلكتروني للمؤسسة (إن وجد)") },
+                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
@@ -798,13 +771,18 @@ fun CompanySettingsDialog(
                     value = address,
                     onValueChange = { address = it },
                     label = { Text("العنوان") },
+                    leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text("ملاحظات عامة") },
-                    modifier = Modifier.fillMaxWidth()
+                    label = { Text("ملاحظات عامة (إن وجدت)") },
+                    leadingIcon = { Icon(Icons.Default.Notes, contentDescription = null) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 2
                 )
 
                 // --- Local Weekly Work Hours Section (Enterprise scope, strictly local) ---
@@ -887,6 +865,7 @@ fun CompanySettingsDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WeeklyWorkSchedulesEntryCard(
     title: String,
@@ -914,7 +893,7 @@ fun WeeklyWorkSchedulesEntryCard(
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -923,15 +902,22 @@ fun WeeklyWorkSchedulesEntryCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Schedule,
-                        contentDescription = null,
-                        tint = EmeraldGreen,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(EmeraldGreen.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = EmeraldGreen,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = title,
@@ -946,48 +932,58 @@ fun WeeklyWorkSchedulesEntryCard(
                         )
                     }
                 }
-                TextButton(
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = EmeraldGreen.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.35f)),
                     onClick = onEditClick,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text(
-                        text = if (hasConfigured) "تعديل" else "ضبط",
-                        color = EmeraldGreen,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = if (hasConfigured) "تعديل" else "ضبط",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = EmeraldGreen,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
             if (hasConfigured) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     expanded.forEach { day ->
-                        val label = day.name.take(3)
                         val hrsText = if (!day.isActive) "عطلة"
-                        else if (day.hoursPerDay % 1.0 == 0.0) "${day.hoursPerDay.toInt()}س"
-                        else "${day.hoursPerDay}س"
+                        else if (day.hoursPerDay % 1.0 == 0.0) "${day.hoursPerDay.toInt()} س"
+                        else "${day.hoursPerDay} س"
+                        val pillAccent = if (day.isActive) EmeraldGreen else AmberOrange
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (day.isActive) EmeraldGreen.copy(alpha = 0.14f) else AmberOrange.copy(alpha = 0.16f),
-                            modifier = Modifier.weight(1f)
+                            shape = RoundedCornerShape(10.dp),
+                            color = pillAccent.copy(alpha = 0.12f),
+                            border = BorderStroke(0.8.dp, pillAccent.copy(alpha = 0.35f))
                         ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 2.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = day.name,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = colors.text,
-                                    maxLines = 1
+                                    fontWeight = FontWeight.Medium
                                 )
                                 Text(
                                     text = hrsText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (day.isActive) EmeraldGreen else AmberOrange,
-                                    maxLines = 1
+                                    color = pillAccent
                                 )
                             }
                         }

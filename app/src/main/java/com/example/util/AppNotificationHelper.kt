@@ -140,13 +140,25 @@ object AppNotificationHelper {
         if (!canPostNotifications(appCtx)) {
             return Result.success(Unit)
         }
+        val cleanTitle = title.trim()
+        val cleanBody = if (cleanTitle.startsWith("✅") && body.trimStart().startsWith("✅")) {
+            body.trimStart().removePrefix("✅").trimStart()
+        } else if (cleanTitle.startsWith("❌") && body.trimStart().startsWith("❌")) {
+            body.trimStart().removePrefix("❌").trimStart()
+        } else if (cleanTitle.startsWith("⚠️") && body.trimStart().startsWith("⚠️")) {
+            body.trimStart().removePrefix("⚠️").trimStart()
+        } else {
+            body
+        }
         return try {
             val builder = NotificationCompat.Builder(appCtx, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(title)
-                .setContentText(body)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setSmallIcon(R.drawable.app_logo_monochrome)
+                .setColor(0xFF10B981.toInt())
+                .setContentTitle(cleanTitle)
+                .setContentText(cleanBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setAutoCancel(true)
                 .setContentIntent(buildLaunchIntent(appCtx, actionExtra))
             NotificationManagerCompat.from(appCtx).notify(notificationId, builder.build())

@@ -109,6 +109,8 @@ fun CloudAuthDialog(
     initialSignInMode: Boolean = true,
     initialReferralCode: String = "",
     onReferralCodeEntered: (String) -> Unit = {},
+    operationFeedback: OperationFeedbackState? = null,
+    onDismissFeedback: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var isSignInMode by remember(initialSignInMode) { mutableStateOf(initialSignInMode) }
@@ -155,26 +157,35 @@ fun CloudAuthDialog(
             (activeAuthMethod == null && activeAuthAction == "GOOGLE")
         )
 
+    val dialogColors = LocalAppColors.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
                 .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
                 .imePadding()
                 .testTag("cloud_auth_dialog"),
-            shape = AppDesignTokens.ShapeDialog,
-            color = LocalAppColors.current.surface,
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
+            shape = RoundedCornerShape(26.dp),
+            color = dialogColors.surface,
+            tonalElevation = 2.dp,
+            shadowElevation = if (isDark) 0.dp else 10.dp,
+            border = BorderStroke(1.dp, dialogColors.border.copy(alpha = if (isDark) 0.85f else 0.7f))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -183,34 +194,43 @@ fun CloudAuthDialog(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         com.example.ui.theme.AppOfficialLogo(
-                            size = 44.dp,
-                            cornerRadius = 12.dp,
-                            useSubtleContainer = true,
+                            size = 50.dp,
+                            showSoftGlow = true,
+                            useSubtleContainer = false,
                             contentDescription = "شعار حساب العامل الذكي"
                         )
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = if (isSignInMode) "تسجيل الدخول واستعادة الحساب" else "إنشاء وربط حساب جديد",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = if (isSignInMode) "تسجيل الدخول" else "إنشاء حساب جديد",
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
+                                color = dialogColors.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "اختر طريقة التسجيل أو الدخول المناسبة لك",
+                                text = if (isSignInMode) "استعد بياناتك ومزامنتك بأمان" else "اختر طريقة التسجيل المناسبة لك",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textMuted
+                                color = dialogColors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    TextButton(
+                    IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.testTag("cloud_auth_close_button")
                     ) {
-                        Text("إغلاق", color = LocalAppColors.current.textSub)
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "إغلاق",
+                            tint = dialogColors.textSub,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
 
@@ -242,41 +262,61 @@ fun CloudAuthDialog(
                     return@Column
                 }
 
-                // Mode Switcher: Sign Up vs Sign In
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Cohesive Segmented Mode Switcher: Sign Up vs Sign In
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = dialogColors.bg,
+                    border = BorderStroke(1.dp, dialogColors.border.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    FilterChip(
-                        selected = !isSignInMode,
-                        onClick = {
-                            if (!isBusy) {
-                                isSignInMode = false
-                                validationError = null
-                                onClearError()
-                            }
-                        },
-                        label = { Text("إنشاء / ربط حساب") },
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("auth_mode_signup")
-                    )
-                    FilterChip(
-                        selected = isSignInMode,
-                        onClick = {
-                            if (!isBusy) {
-                                isSignInMode = true
-                                validationError = null
-                                onClearError()
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val modeItems = listOf(
+                            Triple(false, "إنشاء / ربط حساب", "auth_mode_signup"),
+                            Triple(true, "لدي حساب مسبق", "auth_mode_signin")
+                        )
+                        modeItems.forEach { (targetSignIn, label, tag) ->
+                            val selected = isSignInMode == targetSignIn
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (selected) {
+                                    if (targetSignIn) EarnedBlue else EmeraldGreen
+                                } else {
+                                    Color.Transparent
+                                },
+                                shadowElevation = if (selected) 2.dp else 0.dp,
+                                onClick = {
+                                    if (!isBusy && isSignInMode != targetSignIn) {
+                                        isSignInMode = targetSignIn
+                                        validationError = null
+                                        onClearError()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag(tag)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) Color.White else dialogColors.textSub,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        },
-                        label = { Text("لدي حساب مسبق") },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("auth_mode_signin")
-                    )
+                        }
+                    }
                 }
 
                 // Compact 3-way segmented method switcher (always visible, zero scroll-jank)
@@ -401,6 +441,7 @@ fun CloudAuthDialog(
                                             onValueChange = { name = it; validationError = null },
                                             label = { Text("الاسم الكامل") },
                                             leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                            shape = RoundedCornerShape(14.dp),
                                             singleLine = true,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -414,6 +455,7 @@ fun CloudAuthDialog(
                                         label = { Text("البريد الإلكتروني") },
                                         placeholder = { Text("name@example.com") },
                                         leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                                        shape = RoundedCornerShape(14.dp),
                                         singleLine = true,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -433,6 +475,7 @@ fun CloudAuthDialog(
                                                 )
                                             }
                                         },
+                                        shape = RoundedCornerShape(14.dp),
                                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                         singleLine = true,
                                         modifier = Modifier
@@ -799,6 +842,11 @@ fun CloudAuthDialog(
                     }
                 }
             }
+        }
+        OperationStatusFeedbackOverlay(
+            feedback = operationFeedback,
+            onDismiss = onDismissFeedback
+        )
         }
     }
 }

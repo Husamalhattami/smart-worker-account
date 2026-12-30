@@ -16,6 +16,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.data.AppDatabase
 import com.example.data.SalarySettings
 import kotlinx.coroutines.CompletableDeferred
@@ -103,8 +104,9 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
         val nameToCall = resolveDisplayName(settings)
 
         val notification = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("تذكير حساب العامل الذكي ⏰")
+            .setSmallIcon(R.drawable.app_logo_monochrome)
+            .setColor(0xFF10B981.toInt())
+            .setContentTitle("تذكير حساب العامل الذكي")
             .setContentText("يا $nameToCall، يرجى تسجيل بيانات يومك (شغل، غياب، أو صرفة)")
             .setStyle(
                 NotificationCompat.BigTextStyle()
@@ -112,6 +114,7 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setSound(soundUri)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
