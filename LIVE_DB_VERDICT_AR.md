@@ -68,6 +68,20 @@
 | دالة `reclaim_stale_otp_requests(interval)` | غير موجودة | **موجودة**، `service_role` فقط |
 | دالة `ensure_profile_for_auth_user(uuid)` | غير موجودة | **موجودة**، `authenticated` + `service_role`، آمنة التكرار |
 | هوك `send_sms_to_gateway_v2` | يعمل بلا استرجاع | **مطابق للحيّ + استرجاع تلقائي** (اختُبر: `success = true`) |
+| دالة `expire_stale_pending_otp_requests(interval)` | غير موجودة | **موجودة** — تُلغي أي طلب `pending` تجاوز 5 دقائق بدل إرسال رمز ميت |
+| دالة `otp_gateway_health()` | غير موجودة | **موجودة** — مؤشر مشترك للتطبيقين: `avg_delivery_seconds = 28`, `templates_active = 3` |
+| فحص تطبيق `Smart-SMS-Gateway` (25,527 سطر Kotlin) | لم يُفحص سابقاً | **فُحص**: العقد متطابق مع القاعدة والوظائف المنشورة، والعطل في الجهاز/الـAPK |
+
+### عقد التطبيقين (مُتحقَّق منه بالقراءة الفعلية)
+
+| العنصر | القيمة الحيّة |
+|---|---|
+| الوظائف المنشورة | `otp-sms-gateway` (v4), `reward-sms-gateway` (v3), `get-subscribers` (v3) |
+| سرّ مصادقة البوابة | `SMS_GATEWAY_TOKEN` موجود، والوظيفة تتحقق منه بـ constant-time |
+| اسم الوظيفة في التطبيق | `DEFAULT_OTP_FUNCTION_NAME = "otp-sms-gateway"` — **مطابق** |
+| حقول التتبع | `attempt_id` و`is_uncertain` و`idempotency_key` موجودة في القاعدة — لكنها **فارغة في كل صفوف الإنتاج** ⇒ الـAPK المثبت أقدم من الكود |
+| RLS على `otp_requests` | 0 سياسات (مقصود) ⇒ المسار الوحيد هو Edge Function، وهذا صحيح |
+| طول رسالة OTP بعد التصيير | 133–164 حرفاً = **2–3 مقاطع UCS-2** ⇒ تكلفة 3× واحتمال فشل أعلى |
 
 ---
 
