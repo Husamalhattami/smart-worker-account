@@ -1,0 +1,155 @@
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>رسالة إلى مطوّر تطبيق إرسال كود التفعيل (SMS Gateway)</title><style>
+:root{--bg:#f6f8fb;--ink:#12202e;--muted:#5d7186;--line:#dbe4ee;--acc:#0f7a52;--acc2:#0b5fbf;--warn:#b45309;--danger:#b91c1c;--card:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Segoe UI",Tahoma,Arial,sans-serif;line-height:1.95;font-size:15.5px}
+.wrap{max-width:900px;margin:auto;padding:0 16px 70px}
+header{background:linear-gradient(135deg,#0f7a52,#0b5fbf);color:#fff;padding:28px 20px;margin-bottom:22px}
+header .wrap{padding-bottom:0}
+header h1{margin:0;font-size:24px}
+header .sub{margin-top:8px;opacity:.94;font-size:13.5px}
+h2{font-size:18px;margin:34px 0 12px;padding-right:12px;border-right:5px solid var(--acc)}
+h3{font-size:15.5px;margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:14px}
+.sum{background:#eef7f2;border:1px solid #bfe3d2;border-radius:14px;padding:16px 18px}
+.warn{background:#fff7ed;border:1px solid #fed7aa;border-radius:14px;padding:14px 18px}
+.danger{background:#fef2f2;border:1px solid #fecaca;border-radius:14px;padding:14px 18px}
+table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}
+th,td{border:1px solid var(--line);padding:9px 10px;vertical-align:top;text-align:right}
+th{background:#eef2f7;font-weight:700}
+tr:nth-child(even) td{background:#fbfcfe}
+code,kbd{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.8px;background:#eef2f7;padding:2px 6px;border-radius:6px;direction:ltr;display:inline-block}
+pre{background:#0f1b26;color:#e6eef7;padding:14px;border-radius:12px;overflow-x:auto;direction:ltr;text-align:left;font-size:13px;line-height:1.7}
+pre.ar{direction:rtl;text-align:right;font-family:inherit;font-size:14.5px}
+.pill{display:inline-block;font-size:11.5px;padding:2px 10px;border-radius:20px;font-weight:700}
+.p0{background:#fee2e2;color:#991b1b}.p1{background:#ffedd5;color:#9a3412}.p2{background:#e0f2fe;color:#075985}
+.ok{background:#dcfce7;color:#166534}.no{background:#f3f4f6;color:#374151}
+ul,ol{padding-right:22px;margin:8px 0}
+li{margin:5px 0}
+.tag{font-size:11.5px;color:var(--muted)}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;text-align:center}
+@media print{body{background:#fff}header{background:#0f7a52 !important;-webkit-print-color-adjust:exact}.card,.sum,.warn,.danger{break-inside:avoid}pre{white-space:pre-wrap}}
+</style></head><body>
+<header><div class="wrap"><h1>رسالة إلى مطوّر تطبيق إرسال كود التفعيل (SMS Gateway)</h1><div class="sub">خلل حرج في تسجيل حالة الإرسال · 7 مهام · مع أدلة من قاعدة البيانات</div></div></header>
+<div class="wrap">
+<div class="sum">
+<h3 style="margin-top:0">خلاصة تنفيذية</h3>
+<p>البوابة <b>سليمة</b> في نقاط جوهرية (تشفير الاعتماد عبر Android Keystore، منع <code>service_role</code>،
+ورفض القوالب المحلية غير المعتمدة). لكن هناك <b>خللاً حرجاً واحداً</b> يجعل كل رسالة تصل تُسجَّل فاشلة،
+وخمس مهام أخرى.</p>
+</div>
+
+<h2>1) الدليل من الإنتاج — الخلل الحرج</h2>
+<div class="danger">
+<p><b>آخر 24 ساعة: 7 طلبات، 7 منها <code>status='failed'</code>، و0 <code>sent</code> — والرسائل وصلت فعلاً إلى الهاتف.</b></p>
+<pre>status       = failed
+retry_count  = 0
+sent_at      = NULL
+sim_info     = "الشريحة الافتراضية"
+is_uncertain = true
+error        = GENERIC_FAILURE — نتيجة غير مؤكدة، أُوقف الإرسال التلقائي</pre>
+<p><b>الأثر على المستخدم:</b> يرى «لم يصل الرمز» فيطلب رمزاً آخر ⇒ رسائل ورموز مكرّرة وتكلفة مضاعفة،
+وربما قفل الحساب بكثرة المحاولات.</p>
+</div>
+
+<h2>2) المهام المطلوبة</h2>
+
+<div class="card">
+<h3>G-0 · إصلاح تسجيل حالة الإرسال <span class="pill p0">عاجل</span></h3>
+<ol>
+<li><b>لا تستخدم <code>SmsManager.getDefault()</code>.</b> احصل على الشريحة المفعّلة صراحةً من
+<code>SubscriptionManager.getActiveSubscriptionInfoList()</code> ثم
+<code>SmsManager.createForSubscriptionId(subId)</code>. لا شريحة مفعّلة ⇒ لا ترسل، وأعد الطلب <code>pending</code>.</li>
+<li><b>فحص قبل الإرسال:</b> <code>TelephonyManager.simState == SIM_STATE_READY</code> و<code>networkOperator</code> غير فارغ.</li>
+<li><b>تسوية مع إذن التسليم:</b> إذا وصل <code>ACTION_SMS_DELIVERED</code> لنفس <code>attempt_id</code> بعد تسجيل الفشل
+⇒ <b>حدّث الصف إلى <code>sent</code> واملأ <code>sent_at</code></b>. حالياً يبقى <code>failed</code> للأبد.</li>
+<li>لا تعتبر <code>GENERIC_FAILURE</code> نهائياً قبل انتهاء مهلة التسليم؛ صنّفه <code>uncertain</code> فقط.</li>
+</ol>
+<p><b>معيار القبول:</b> 5 رسائل على جهاز بشريحتين ⇒ <code>sent</code> و<code>sent_at</code> غير فارغ في 5/5، وصفر <code>failed</code> لرسالة واصلة.</p>
+</div>
+
+<div class="card">
+<h3>G-1 · احذف DDL المضمَّن في التطبيق <span class="pill p0">عاجل</span></h3>
+<p><b>الملف:</b> <code>ui/GatewayViewModel.kt:582–617</code> — الثابت <code>SUPABASE_SQL_SCHEMA</code>.</p>
+<p><b>ثلاث مشكلات:</b></p>
+<ol>
+<li>يُنشئ <code>otp_requests</code> <b>بدون</b> <code>template_key</code> و<code>template_version</code> ⇒ مخطط منحرف عن الحقيقي.</li>
+<li><b>لا يوجد <code>ENABLE ROW LEVEL SECURITY</code></b> فيه. من ينفّذه على مشروع جديد يحصل على جدول بلا RLS،
+وفي Supabase يُمنح <code>anon</code> صلاحيات افتراضية ⇒ <b>تسريب كل الأرقام والرموز</b>.</li>
+<li>تطبيق عميل لا يجوز أن يصدر DDL — العقد مملوك للقاعدة.</li>
+</ol>
+<p><b>المطلوب:</b> احذف الثابت وكل مسار ينفّذه. مرجع المخطط مكانه <code>docs/schema.sql</code> مع RLS والسياسات.</p>
+<p><b>معيار القبول:</b> <code>grep -rn "CREATE TABLE" app/src/main</code> ⇒ لا نتائج.</p>
+</div>
+
+<div class="card">
+<h3>G-2 · الالتزام بالقالب القادم من القاعدة <span class="pill p1">مهم</span></h3>
+<p><b>الملف:</b> <code>sms/OtpGatewayEngine.kt:725–745, 799</code></p>
+<p>السلوك الحالي صحيح (رفض الإرسال عند غياب <code>template_key</code> معتمد) — أبقِه وطبّقه على رسائل المكافآت أيضاً.</p>
+<p><b>إضافة مطلوبة:</b> عند النجاح اكتب مع الصف: <code>template_key</code> و<code>template_version</code> و<code>attempt_id</code> و<code>provider_message_id</code>.</p>
+<p><b>معيار القبول:</b> صف OTP ناجح يحتوي <code>template_key='OTP_ACTIVATION'</code> و<code>status='sent'</code> و<code>attempt_id</code> غير فارغ.</p>
+</div>
+
+<div class="card">
+<h3>G-3 · لا تُظهر أخطاء الخادم للمستخدم <span class="pill p1">مهم</span></h3>
+<p>رسائل مثل <code>PGRST202</code> و<code>42501</code> تظهر في الواجهة وتكشف بنية القاعدة.
+سجّلها منظّفة في <code>Log</code>، واعرض للمستخدم نصاً عربياً عاماً + زر إعادة المحاولة.</p>
+</div>
+
+<div class="card">
+<h3>G-4 · موثوقية التسليم في وضع Doze <span class="pill p1">مهم</span></h3>
+<p><b>الملف:</b> <code>service/OtpGatewayService.kt:125</code> و<code>:377</code></p>
+<ul>
+<li>أبقِ <code>startForeground</code> بنوع <code>dataSync</code> وإشعار دائم واضح.</li>
+<li><code>WakeLock</code> بمدة محدودة أثناء الإرسال فقط، وتحرير في <code>finally</code>.</li>
+<li>شاشة تطلب إعفاء التطبيق من تحسين البطارية.</li>
+<li>اعرض <code>public.otp_gateway_health()</code> كل دقيقة (<code>pending</code> / <code>stuck_processing</code>).</li>
+</ul>
+</div>
+
+<div class="card">
+<h3>G-5 · لا تُضعف تخزين الاعتماد <span class="pill p2">حماية</span></h3>
+<p>التشفير الحالي صحيح: <code>AndroidKeyStore</code> + <code>AES/GCM</code>، و<code>SharedPreferences</code> يحوي النص المشفّر وIV فقط.
+<b>لا تستبدله</b> بتخزين صريح ولا تُضف نسخاً احتياطية له. عند فشل Keystore: امسح القيمة واطلب إدخال المفتاح من جديد.</p>
+</div>
+
+<div class="card">
+<h3>G-6 · الرسالة تبقى مقطعاً واحداً <span class="pill p2">تكلفة</span></h3>
+<p>القوالب الحالية: 60/60/62 وحدة من 70. لا تُلحق توقيعاً ولا سطراً إضافياً بنص OTP — أي إضافة تكسر المقطع الواحد وتضاعف التكلفة.</p>
+</div>
+
+<h2>3) ممنوعات</h2>
+<div class="danger"><ul>
+<li>❌ <code>CREATE TABLE</code> / <code>ALTER TABLE</code> من التطبيق.</li>
+<li>❌ <code>service_role</code> داخل التطبيق أو في <code>BuildConfig</code>.</li>
+<li>❌ قوالب محلية تُستخدم للإرسال.</li>
+<li>❌ تعطيل RLS أو إنشاء سياسات من التطبيق.</li>
+<li>❌ تغيير تصميم الواجهة أو عقد القاعدة.</li>
+</ul></div>
+
+<h2>4) خارج نطاقك</h2>
+<div class="card"><ul>
+<li><code>allowBackup</code> · FileProvider · <code>ensure_current_profile</code> · دالة القوالب المحلية ⇒ <b>تطبيق حساب العامل الذكي</b>.</li>
+<li>تدوير مفاتيح OAuth · <code>sms_otp_exp</code> · تدقيق المصادقة ⇒ <b>لوحة Supabase</b>.</li>
+</ul></div>
+
+<h2>5) معايير القبول النهائية</h2>
+<div class="card">
+<ol>
+<li><code>grep -rn "CREATE TABLE" app/src/main</code> ⇒ لا نتائج.</li>
+<li>طلب OTP حقيقي ⇒ رسالة واحدة ≤ 70 وحدة، نصها من القاعدة.</li>
+<li>الصف: <code>status='sent'</code> · <code>template_key</code> · <code>attempt_id</code> غير فارغ · <code>sent_at</code> غير فارغ.</li>
+<li>بعد 10 دقائق: <code>otp_code=''</code> (تنظيف تلقائي من الخادم).</li>
+<li><code>otp_gateway_health()</code> ⇒ <code>pending=0, processing=0, stuck_processing=0</code>.</li>
+<li>تصغير التطبيق/قفل الشاشة لا يُفقد الطلب (اختبار Doze على جهاز حقيقي).</li>
+</ol>
+</div>
+
+<h2>6) النص المعتمد حالياً (من القاعدة)</h2>
+<pre class="ar">🔐 حساب العامل الذكي: رمز التفعيل {OTP_CODE} — لا تشاركه مع أحد.
+📲 حساب العامل الذكي: رمز التوثيق {OTP_CODE} — لا تشاركه مع أحد.
+🔑 حساب العامل الذكي: استعادة كلمة المرور {OTP_CODE} — لمرة واحدة.</pre>
+
+<footer>أُعدّ هذا التقرير من فحص فعلي لكود التطبيق وقاعدة البيانات · 2026-12-30 · القاعدة: uhltmyilhsjusssvughr</footer>
+</div></body></html>
