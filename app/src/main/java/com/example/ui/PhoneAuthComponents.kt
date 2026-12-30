@@ -789,7 +789,7 @@ private fun CountryDialCodeSelector(
 }
 
 @Composable
-private fun YemenPhoneNineDigitField(
+internal fun YemenPhoneNineDigitField(
     localDigits: String,
     dialCode: String,
     enabled: Boolean,
@@ -854,7 +854,7 @@ private fun YemenPhoneNineDigitField(
 }
 
 @Composable
-private fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
+internal fun DetectedCarrierBanner(carrier: YemenTelecomCarrier) {
     Surface(
         color = EarnedBlue.copy(alpha = 0.08f),
         shape = RoundedCornerShape(12.dp),
@@ -1505,6 +1505,7 @@ fun PasswordRecoverySection(
 @Composable
 fun PhoneLinkingSection(
     currentPhone: String,
+    isPhoneVerified: Boolean = false,
     phoneLinkState: PhoneLinkUiState,
     isBusy: Boolean,
     errorMessage: String?,
@@ -1554,11 +1555,41 @@ fun PhoneLinkingSection(
             }
 
             if (currentPhone.isNotBlank()) {
-                PhoneWithCarrierBadge(
-                    rawPhone = currentPhone,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    textColor = EmeraldGreen
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    PhoneWithCarrierBadge(
+                        rawPhone = currentPhone,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        textColor = if (isPhoneVerified) EmeraldGreen else LocalAppColors.current.text
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isPhoneVerified) EmeraldGreen.copy(alpha = 0.14f) else CrimsonRed.copy(alpha = 0.12f),
+                        modifier = Modifier.testTag("account_phone_verified_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPhoneVerified) Icons.Default.Verified else Icons.Default.WarningAmber,
+                                contentDescription = if (isPhoneVerified) "رقم هاتف موثق" else "غير موثق",
+                                tint = if (isPhoneVerified) EmeraldGreen else CrimsonRed,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isPhoneVerified) "موثق ✓" else "غير موثق",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isPhoneVerified) EmeraldGreen else CrimsonRed
+                            )
+                        }
+                    }
+                }
             }
 
             when (phoneLinkState.step) {
@@ -1566,7 +1597,7 @@ fun PhoneLinkingSection(
                     OutlinedButton(
                         onClick = {
                             localError = null
-                            onStartPhoneLink(currentPhone)
+                            onStartPhoneLink(if (isPhoneVerified) "" else currentPhone)
                         },
                         enabled = !isBusy,
                         modifier = Modifier
@@ -1577,7 +1608,11 @@ fun PhoneLinkingSection(
                         Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp), tint = EmeraldGreen)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (currentPhone.isBlank()) "ربط وتوثيق رقم هاتف يمني عبر SMS" else "تغيير / إعادة توثيق رقم الهاتف عبر SMS",
+                            text = if (currentPhone.isBlank() || !isPhoneVerified) {
+                                "ربط وتوثيق رقم هاتف يمني عبر SMS"
+                            } else {
+                                "تغيير رقم الهاتف (يتطلب رمز SMS جديد)"
+                            },
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen
                         )
@@ -1748,7 +1783,7 @@ fun PhoneLinkingSection(
 }
 
 @Composable
-private fun PhoneAuthErrorBanner(message: String?) {
+internal fun PhoneAuthErrorBanner(message: String?) {
     if (message.isNullOrBlank()) return
     Surface(
         color = CrimsonRed.copy(alpha = 0.14f),

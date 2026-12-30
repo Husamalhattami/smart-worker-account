@@ -1273,6 +1273,25 @@ object SyncManager {
                 AppErrorFormatter.withCode("يرجى تسجيل الدخول بحسابك السحابي أولاً قبل ربط رقم الهاتف.", "AUTH-LINK-NOT-AUTH")
             )
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
+        if (!cleanPhone.matches(Regex("^\\+967(70|71|73|77|78)[0-9]{7}$"))) {
+            return PhoneOtpSendResult.Error(
+                AppErrorFormatter.withCode(
+                    "يُقبل فقط رقم هاتف يمني صحيح بمفتاح الدولة +967 (9 أرقام تبدأ بـ 70/71/73/77/78).",
+                    "AUTH-YEMEN-PHONE-ONLY"
+                )
+            )
+        }
+        val currentAcc = ensureInitializedOffline(context)
+        val currentNorm = SupabaseClient.normalizeDigitsAndStripBidi(currentAcc.phone).replace(Regex("[^0-9]"), "")
+        val newNorm = cleanPhone.replace(Regex("[^0-9]"), "")
+        if (currentAcc.phoneVerified && currentNorm.isNotBlank() && currentNorm == newNorm) {
+            return PhoneOtpSendResult.Error(
+                AppErrorFormatter.withCode(
+                    "هذا الرقم موثق ومرتبط بحسابك حالياً بالفعل.",
+                    "AUTH-PHONE-SAME-AS-CURRENT"
+                )
+            )
+        }
         return when (val res = transport.sendLinkPhoneOtp(context, session, cleanPhone)) {
             is TransportCallResult.Success -> {
                 pendingPhoneLinkState = PendingPhoneLinkState(
@@ -1284,8 +1303,9 @@ object SyncManager {
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
-                val isPhoneExists = (res.code == 422 || res.code == 400) &&
+                val isPhoneExists = (res.code == 422 || res.code == 400 || res.code == 409) &&
                     (res.message.contains("phone_exists", ignoreCase = true) ||
+                        res.message.contains("PHONE_ALREADY_USED", ignoreCase = true) ||
                         res.message.contains("already", ignoreCase = true))
                 if (!isPhoneExists) {
                     return PhoneOtpSendResult.Error(
@@ -1296,16 +1316,29 @@ object SyncManager {
                         )
                     )
                 }
-                // Fallback: Phone already has a separate auth.users record — create a one-time server challenge
-                // tied to the caller's Email/Google profile, then prove ownership of the phone via SMS OTP.
+                if (res.message.contains("PHONE_ALREADY_USED", ignoreCase = true)) {
+                    return PhoneOtpSendResult.Error(
+                        AppErrorFormatter.withCode(
+                            "رقم الهاتف هذا مستخدم وموثق في حساب آخر. يرجى استخدام رقم يمني آخر أو تسجيل الدخول بالحساب المرتبط به.",
+                            "AUTH-PHONE-ALREADY-USED"
+                        )
+                    )
+                }
+                // Fallback: Phone may be an orphaned unverified auth.users record — ask server RPC to validate
+                // uniqueness against all verified profiles before sending any SMS OTP.
                 val challengeRes = transport.createPhoneLinkChallenge(context, session, cleanPhone)
                 val challengeSecret = when (challengeRes) {
                     is TransportCallResult.Success -> challengeRes.data
                     is TransportCallResult.HttpError -> {
+                        val isDup = challengeRes.message.contains("PHONE_ALREADY_USED", ignoreCase = true)
                         return PhoneOtpSendResult.Error(
                             AppErrorFormatter.withCode(
-                                "تعذر بدء ربط رقم الهاتف المسجل مسبقاً: ${friendlyAuthError(challengeRes.message)}",
-                                AppErrorFormatter.httpCode("AUTH-LINK-CHALLENGE", challengeRes.code, challengeRes.message),
+                                if (isDup) {
+                                    "رقم الهاتف هذا مستخدم وموثق في حساب آخر. يرجى استخدام رقم يمني آخر أو تسجيل الدخول بالحساب المرتبط به."
+                                } else {
+                                    "تعذر بدء ربط رقم الهاتف المسجل مسبقاً: ${friendlyAuthError(challengeRes.message)}"
+                                },
+                                if (isDup) "AUTH-PHONE-ALREADY-USED" else AppErrorFormatter.httpCode("AUTH-LINK-CHALLENGE", challengeRes.code, challengeRes.message),
                                 replaceExisting = true
                             )
                         )
@@ -1383,6 +1416,14 @@ object SyncManager {
         }
         val cleanPhone = SupabaseClient.normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
         val cleanOtp = SupabaseClient.normalizeDigitsAndStripBidi(otpCode).replace(Regex("[^0-9]"), "")
+        if (!cleanPhone.matches(Regex("^\\+967(70|71|73|77|78)[0-9]{7}$"))) {
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode(
+                    "يُقبل فقط رقم هاتف يمني صحيح بمفتاح الدولة +967.",
+                    "AUTH-YEMEN-PHONE-ONLY"
+                )
+            )
+        }
         val pending = pendingPhoneLinkState
         val dao = db(context).syncDao()
 
@@ -1423,10 +1464,21 @@ object SyncManager {
             )
             return@withLock when (completeRes) {
                 is TransportCallResult.Success -> {
+                    if (!completeRes.data.phoneVerified) {
+                        SupabaseClient.saveSession(context, pending.previousSession)
+                        return@withLock AuthActionResult.Error(
+                            AppErrorFormatter.withCode(
+                                "لم يؤكد الخادم توثيق رقم الهاتف بعد. يرجى إعادة المحاولة.",
+                                "AUTH-LINK-UNCONFIRMED"
+                            )
+                        )
+                    }
                     pendingPhoneLinkState = null
                     val updatedLocal = account0.copy(
                         supabaseUserId = phoneSession.userId,
-                        phone = cleanPhone,
+                        phone = completeRes.data.phone.ifBlank { cleanPhone },
+                        phoneVerified = true,
+                        phoneVerifiedAt = completeRes.data.phoneVerifiedAt ?: wallClockProvider(),
                         contactInfo = account0.email.ifBlank { cleanPhone },
                         isAuthenticatedUser = true,
                         accountLinked = true
@@ -1463,6 +1515,7 @@ object SyncManager {
             }
         }
 
+        val previousSessionForRestore = pending?.previousSession ?: SupabaseClient.getSavedSession(context)
         val verifiedSession = when (val verifyRes = transport.verifyPhoneChangeOtp(context, cleanPhone, cleanOtp)) {
             is TransportCallResult.Success -> verifyRes.data
             is TransportCallResult.HttpError -> {
@@ -1489,33 +1542,60 @@ object SyncManager {
             }
         }
 
-        pendingPhoneLinkState = null
-        val updatedLocal = account0.copy(
-            supabaseUserId = verifiedSession.userId,
-            phone = cleanPhone,
-            contactInfo = account0.email.ifBlank { cleanPhone },
-            isAuthenticatedUser = true,
-            accountLinked = true
-        )
-        var syncWarning: String? = null
-        var finalAcc = when (val rpcRes = transport.linkCurrentAuthPhoneIdentity(context, verifiedSession)) {
-            is TransportCallResult.Success -> applyServerStatus(context, dao, updatedLocal, rpcRes.data, verifiedSession)
+        // لا يُعتمد الرقم محلياً ولا يُستبدل الرقم القديم إلا بعد تأكيد الخادم الصريح (phone_verified = true)
+        val rpcRes = transport.linkCurrentAuthPhoneIdentity(context, verifiedSession)
+        return@withLock when (rpcRes) {
+            is TransportCallResult.Success -> {
+                if (!rpcRes.data.phoneVerified) {
+                    previousSessionForRestore?.let { SupabaseClient.saveSession(context, it) }
+                    AuthActionResult.Error(
+                        AppErrorFormatter.withCode(
+                            "لم يؤكد الخادم توثيق رقم الهاتف بعد. يرجى المحاولة مرة أخرى.",
+                            "AUTH-LINK-UNCONFIRMED"
+                        )
+                    )
+                } else {
+                    pendingPhoneLinkState = null
+                    val updatedLocal = account0.copy(
+                        supabaseUserId = verifiedSession.userId,
+                        phone = rpcRes.data.phone.ifBlank { cleanPhone },
+                        phoneVerified = true,
+                        phoneVerifiedAt = rpcRes.data.phoneVerifiedAt ?: wallClockProvider(),
+                        contactInfo = account0.email.ifBlank { cleanPhone },
+                        isAuthenticatedUser = true,
+                        accountLinked = true
+                    )
+                    var finalAcc = applyServerStatus(context, dao, updatedLocal, rpcRes.data, verifiedSession)
+                    finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, verifiedSession)
+                    AuthActionResult.Success(account = finalAcc)
+                }
+            }
             is TransportCallResult.HttpError -> {
-                syncWarning = AppErrorFormatter.withCode(
-                    "تم توثيق رقم الهاتف في Auth لكن تعذر تحديث جدول profiles (HTTP ${rpcRes.code}).",
-                    AppErrorFormatter.httpCode("AUTH-LINK-RPC", rpcRes.code, rpcRes.message)
+                previousSessionForRestore?.let { SupabaseClient.saveSession(context, it) }
+                AuthActionResult.Error(
+                    AppErrorFormatter.withCode(
+                        friendlyAuthError(rpcRes.message),
+                        AppErrorFormatter.httpCode("AUTH-LINK-RPC", rpcRes.code, rpcRes.message),
+                        replaceExisting = true
+                    )
                 )
-                upsertSealedAccount(context, dao, updatedLocal)
-                updatedLocal
             }
             is TransportCallResult.NetworkError -> {
-                upsertSealedAccount(context, dao, updatedLocal)
-                updatedLocal
+                previousSessionForRestore?.let { SupabaseClient.saveSession(context, it) }
+                AuthActionResult.Error(
+                    AppErrorFormatter.withCode(
+                        "تعذر تأكيد توثيق الرقم من الخادم بسبب الاتصال: ${rpcRes.message}",
+                        AppErrorFormatter.networkCode("AUTH-LINK-RPC", rpcRes.message)
+                    )
+                )
             }
-            TransportCallResult.NotConfigured -> updatedLocal
+            TransportCallResult.NotConfigured -> {
+                previousSessionForRestore?.let { SupabaseClient.saveSession(context, it) }
+                AuthActionResult.Error(
+                    AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة", "AUTH-CFG-MISSING")
+                )
+            }
         }
-        finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, verifiedSession)
-        AuthActionResult.Success(account = finalAcc, cloudSyncWarning = syncWarning)
     }
 
     suspend fun sendEmailPasswordReset(
@@ -1761,6 +1841,8 @@ object SyncManager {
         val updatedLocal = baseAcc.copy(
             displayName = cleanName.ifBlank { baseAcc.displayName },
             phone = cleanPhone,
+            phoneVerified = false,
+            phoneVerifiedAt = null,
             contactInfo = cleanPhone,
             supabaseUserId = finalSession.userId,
             isAuthenticatedUser = true,
@@ -1880,14 +1962,16 @@ object SyncManager {
                     dao.clearAllSyncQueue()
                 }
                 val resolvedPhone = if (emailOrPhone.contains("@")) {
-                    baseAcc.phone
+                    ""
                 } else {
-                    phoneExtracted.ifBlank { phoneField }.ifBlank { baseAcc.phone }
+                    phoneExtracted.ifBlank { phoneField }
                 }
                 val updatedLocal = baseAcc.copy(
                     displayName = cleanName,
                     email = if (emailOrPhone.contains("@")) emailField else "",
                     phone = resolvedPhone,
+                    phoneVerified = false,
+                    phoneVerifiedAt = null,
                     contactInfo = if (emailOrPhone.contains("@")) emailField else resolvedPhone,
                     supabaseUserId = authRes.data.userId,
                     isAuthenticatedUser = true,
@@ -2471,6 +2555,9 @@ object SyncManager {
             supabaseUserId = session.userId,
             displayName = resolvedName,
             email = resolvedEmail,
+            phone = if (baseAcc.phoneVerified) baseAcc.phone else "",
+            phoneVerified = false,
+            phoneVerifiedAt = null,
             contactInfo = resolvedEmail.ifBlank { baseAcc.contactInfo },
             isAuthenticatedUser = true,
             isAdmin = false,
@@ -2973,6 +3060,7 @@ object SyncManager {
     }
 
     suspend fun signOutCloudAccount(context: Context): LocalAccountEntity {
+        clearPendingPhoneLinkState()
         transport.clearSession(context)
         if (transport === SupabaseClient) {
             GoogleSignInHelper.clearCredentialState(context)
@@ -2983,6 +3071,9 @@ object SyncManager {
         val dao = db(context).syncDao()
         val updated = current.copy(
             supabaseUserId = null,
+            phone = "",
+            phoneVerified = false,
+            phoneVerifiedAt = null,
             isAuthenticatedUser = false,
             isAdmin = false
         )
@@ -4388,7 +4479,9 @@ object SyncManager {
             localUserId = server.localUserId.ifBlank { current.localUserId },
             supabaseUserId = session.userId,
             displayName = cleanServerName.ifBlank { com.example.util.InviteReferralHelper.cleanDisplayName(current.displayName) },
-            phone = server.phone.ifBlank { current.phone },
+            phone = if (server.phoneVerified) server.phone else server.phone.ifBlank { "" },
+            phoneVerified = server.phoneVerified,
+            phoneVerifiedAt = if (server.phoneVerified) server.phoneVerifiedAt else null,
             email = server.email.ifBlank { current.email }.ifBlank { sessionRealEmail },
             accountStatus = server.accountStatus,
             trialStartedAt = if (server.trialStartedAt > 0L) server.trialStartedAt else current.trialStartedAt,
@@ -4570,8 +4663,12 @@ object SyncManager {
             combined.contains("user_not_found", ignoreCase = true) ||
                 combined.contains("User not found", ignoreCase = true) ->
                 "لم يتم العثور على حساب مسجل بهذا الرقم أو البريد الإلكتروني." to "AUTH-USER-NOT-FOUND"
+            combined.contains("PHONE_ALREADY_USED", ignoreCase = true) ->
+                "رقم الهاتف هذا مستخدم وموثق في حساب آخر. يرجى استخدام رقم يمني آخر أو تسجيل الدخول بالحساب المرتبط به." to "AUTH-PHONE-ALREADY-USED"
+            combined.contains("INVALID_YEMEN_PHONE", ignoreCase = true) ->
+                "يُقبل فقط رقم هاتف يمني صحيح بمفتاح الدولة +967 (9 أرقام تبدأ بـ 70/71/73/77/78)." to "AUTH-YEMEN-PHONE-ONLY"
             combined.contains("phone_exists", ignoreCase = true) ->
-                "رقم الهاتف مسجل مسبقاً. يمكنك تسجيل الدخول أو ربطه بحسابك عبر رمز التحقق SMS." to "AUTH-PHONE-EXISTS"
+                "رقم الهاتف هذا مسجل مسبقاً في حساب آخر. يرجى استخدام رقم يمني آخر أو تسجيل الدخول بالحساب المرتبط به." to "AUTH-PHONE-EXISTS"
             combined.contains("Invalid or expired link challenge", ignoreCase = true) ||
                 combined.contains("Confirmed phone does not match challenge", ignoreCase = true) ->
                 "انتهت صلاحية جلسة الربط أو لم يطابق الرقم؛ يرجى إعادة إرسال رمز التحقق." to "AUTH-LINK-CHALLENGE-EXPIRED"
@@ -4678,15 +4775,14 @@ object SyncManager {
         val current = ensureInitializedOffline(context)
         val dao = db(context).syncDao()
         val emailVal = if (contactInfo.contains("@")) contactInfo.trim().lowercase() else current.email
-        val phoneVal = if (!contactInfo.contains("@")) contactInfo.trim() else current.phone
+        // لا يُسمح بتغيير رقم الهاتف عبر تحديث الملف الشخصي العام — التغيير فقط عبر توثيق OTP!
         upsertSealedAccount(
             context,
             dao,
             current.copy(
                 displayName = displayName.trim(),
-                contactInfo = contactInfo.trim(),
-                email = emailVal,
-                phone = phoneVal
+                contactInfo = emailVal.ifBlank { current.phone.ifBlank { current.contactInfo } },
+                email = emailVal
             )
         )
         enqueueInternal(
@@ -4696,7 +4792,6 @@ object SyncManager {
             localKey = current.localUserId,
             payload = JSONObject()
                 .put("display_name", displayName.trim())
-                .put("phone", phoneVal)
                 .put("email", emailVal)
                 .toString()
         )

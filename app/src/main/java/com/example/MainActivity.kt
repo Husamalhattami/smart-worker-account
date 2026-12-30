@@ -7,8 +7,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.example.ui.LaunchSplashOverlay
 import com.example.ui.SalaryApp
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.SalaryViewModel
@@ -29,8 +36,17 @@ class MainActivity : FragmentActivity() {
                 "SYSTEM" -> systemInDark
                 else -> systemInDark
             }
+            var showSplash by rememberSaveable { mutableStateOf(true) }
             MyApplicationTheme(darkTheme = isDark) {
-                SalaryApp(viewModel)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SalaryApp(viewModel)
+                    if (showSplash) {
+                        LaunchSplashOverlay(
+                            isDark = isDark,
+                            onFinished = { showSplash = false }
+                        )
+                    }
+                }
             }
         }
         

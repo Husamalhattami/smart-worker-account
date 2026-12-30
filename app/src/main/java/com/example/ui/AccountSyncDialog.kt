@@ -444,7 +444,7 @@ fun AccountSyncDialog(
                                         )
                                     } else {
                                         Text(
-                                            text = "غير مرتبط بعد (يمكنك ربط رقم يمني +967 لتسهيل الدخول).",
+                                            text = "غير مرتبط بعد (مطلوب رقم يمني +967 موثق عبر SMS).",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textMuted
                                         )
@@ -455,6 +455,7 @@ fun AccountSyncDialog(
                             if (account.isAuthenticatedUser) {
                                 PhoneLinkingSection(
                                     currentPhone = linkedPhone,
+                                    isPhoneVerified = account.phoneVerified,
                                     phoneLinkState = phoneLinkState,
                                     isBusy = isPhoneLinkBusy,
                                     errorMessage = phoneLinkError,

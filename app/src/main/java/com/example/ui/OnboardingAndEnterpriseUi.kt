@@ -53,7 +53,9 @@ fun AccountTypeOnboardingScreen(
     onOpenBackupRestore: (() -> Unit)? = null
 ) {
     val colors = LocalAppColors.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
     val isEnterpriseSelected = selectedTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)
+    val primaryAccent = if (isEnterpriseSelected) EarnedBlue else EmeraldGreen
 
     Box(
         modifier = Modifier
@@ -66,78 +68,113 @@ fun AccountTypeOnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 560.dp)
+                .widthIn(max = 540.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
+            // Hero transparent brand logo with subtle theme-adaptive glow
             com.example.ui.theme.AppOfficialLogo(
-                size = 84.dp,
-                isCircle = true,
+                size = 90.dp,
+                showSoftGlow = true,
                 contentDescription = "شعار حساب العامل الذكي"
             )
 
-            Text(
-                text = "حساب العامل الذكي",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.text,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "اختر نوع حسابك للبدء بتجربة مجانية مباشرة أو تسجيل الدخول لحفظ ومزامنة بياناتك.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSub,
-                textAlign = TextAlign.Center
-            )
-
-            // Account Type Cards
-            AccountTypeOptionCard(
-                title = "حساب فردي (فرد)",
-                subtitle = "إدارة راتب ومصروفات وكشف حساب عامل واحد بواجهة بسيطة وواضحة.",
-                badgeText = "حتى ${trialPolicy.individualMaxWorkers} موظف في التجربة",
-                icon = Icons.Default.Person,
-                accentColor = EmeraldGreen,
-                selected = !isEnterpriseSelected,
-                enabled = !isTierLocked || !isEnterpriseSelected,
-                testTag = "onboarding_tier_individual",
-                onClick = { if (!isTierLocked || !isEnterpriseSelected) onSelectTier(AccountTier.INDIVIDUAL) }
-            )
-
-            AccountTypeOptionCard(
-                title = "حساب مؤسسة (مؤسسة)",
-                subtitle = "إدارة عدة موظفين برقم وظيفي مستقل، إعدادات الشركة، الحسابات، والتقارير.",
-                badgeText = "حتى ${trialPolicy.enterpriseMaxWorkers} موظفين في التجربة",
-                icon = Icons.Default.Business,
-                accentColor = EarnedBlue,
-                selected = isEnterpriseSelected,
-                enabled = !isTierLocked || isEnterpriseSelected,
-                testTag = "onboarding_tier_enterprise",
-                onClick = { if (!isTierLocked || isEnterpriseSelected) onSelectTier(AccountTier.ENTERPRISE) }
-            )
-            if (isTierLocked) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
                 Text(
-                    text = "🔒 تم تثبيت نوع الحساب بعد بدء التجربة المجانية لمنع تجاوز الحدود.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AmberOrange,
+                    text = "حساب العامل الذكي",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.text,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "اختر نوع حسابك للبدء بتجربة مجانية مباشرة أو سجّل دخولك لمزامنة بياناتك بأمان.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSub,
                     textAlign = TextAlign.Center
                 )
             }
 
-            // Trial Policy Summary Chip
+            Spacer(modifier = Modifier.height(2.dp))
+
+            // Account Type Selection Cards
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AccountTypeOptionCard(
+                    title = "حساب فردي",
+                    subtitle = "لإدارة راتب ومصروفات وكشف حساب عامل واحد بسهولة ووضوح.",
+                    badgeText = "حتى ${trialPolicy.individualMaxWorkers} موظف",
+                    icon = Icons.Default.Person,
+                    accentColor = EmeraldGreen,
+                    selected = !isEnterpriseSelected,
+                    enabled = !isTierLocked || !isEnterpriseSelected,
+                    isDark = isDark,
+                    testTag = "onboarding_tier_individual",
+                    onClick = { if (!isTierLocked || !isEnterpriseSelected) onSelectTier(AccountTier.INDIVIDUAL) }
+                )
+
+                AccountTypeOptionCard(
+                    title = "حساب مؤسسة",
+                    subtitle = "لإدارة عدة موظفين بأرقام وظيفية مستقلة وإعدادات الشركة والتقارير.",
+                    badgeText = "حتى ${trialPolicy.enterpriseMaxWorkers} موظفين",
+                    icon = Icons.Default.Business,
+                    accentColor = EarnedBlue,
+                    selected = isEnterpriseSelected,
+                    enabled = !isTierLocked || isEnterpriseSelected,
+                    isDark = isDark,
+                    testTag = "onboarding_tier_enterprise",
+                    onClick = { if (!isTierLocked || isEnterpriseSelected) onSelectTier(AccountTier.ENTERPRISE) }
+                )
+            }
+
+            if (isTierLocked) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberOrange.copy(alpha = if (isDark) 0.14f else 0.10f),
+                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = AmberOrange,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "تم تثبيت نوع الحساب بعد بدء التجربة المجانية لمنع تجاوز الحدود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isDark) AmberOrange else colors.text
+                        )
+                    }
+                }
+            }
+
+            // Compact Trial Info Pill
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(14.dp),
+                color = if (isDark) EarnedBlue.copy(alpha = 0.10f) else EarnedBlue.copy(alpha = 0.06f),
+                border = BorderStroke(1.dp, EarnedBlue.copy(alpha = if (isDark) 0.25f else 0.16f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Info,
@@ -146,26 +183,31 @@ fun AccountTypeOnboardingScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "التجربة المجانية: ${trialPolicy.trialDurationDays} أيام أو ${trialPolicy.trialOperationsLimit} عملية، ويمكنك الترقية في أي وقت مع الاحتفاظ بجميع بياناتك.",
+                        text = "التجربة المجانية: ${trialPolicy.trialDurationDays} أيام أو ${trialPolicy.trialOperationsLimit} عملية، ويمكنك الترقية لاحقاً دون فقدان بياناتك.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSub
                     )
                 }
             }
 
+            Spacer(modifier = Modifier.height(2.dp))
+
+            // Primary CTA
             Button(
                 onClick = { onStartFreeTrial(selectedTier) },
-                colors = ButtonDefaults.buttonColors(containerColor = if (isEnterpriseSelected) EarnedBlue else EmeraldGreen),
-                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
+                shape = RoundedCornerShape(16.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 54.dp)
                     .testTag("start_free_trial_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
-                    tint = Color.White
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
@@ -176,13 +218,15 @@ fun AccountTypeOnboardingScreen(
                 )
             }
 
+            // Secondary Cloud Auth Action
             OutlinedButton(
                 onClick = { onOpenAuth(selectedTier) },
                 border = BorderStroke(1.dp, colors.border),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("onboarding_sign_in_button")
             ) {
                 Icon(
@@ -199,51 +243,75 @@ fun AccountTypeOnboardingScreen(
                 )
             }
 
-            if (onOpenEmployees != null) {
-                OutlinedButton(
-                    onClick = onOpenEmployees,
-                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.55f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("onboarding_employees_button")
+            // Compact Utility Row (Employees + Local Backup Restore)
+            if (onOpenEmployees != null || onOpenBackupRestore != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Groups,
-                        contentDescription = "الموظفين",
-                        tint = EarnedBlue,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "الموظفين",
-                        color = EarnedBlue,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (onOpenEmployees != null) {
+                        OutlinedButton(
+                            onClick = onOpenEmployees,
+                            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.35f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = EarnedBlue.copy(alpha = if (isDark) 0.10f else 0.05f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("onboarding_employees_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = "الموظفين",
+                                tint = EarnedBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "الموظفين",
+                                color = EarnedBlue,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (onOpenBackupRestore != null) {
+                        OutlinedButton(
+                            onClick = onOpenBackupRestore,
+                            border = BorderStroke(1.dp, colors.border),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("onboarding_restore_backup_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Restore,
+                                contentDescription = null,
+                                tint = colors.textSub,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "استعادة نسخة",
+                                color = colors.textSub,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
 
-            if (onOpenBackupRestore != null) {
-                TextButton(
-                    onClick = onOpenBackupRestore,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("onboarding_restore_backup_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Restore,
-                        contentDescription = null,
-                        tint = colors.textSub,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "استعادة نسخة احتياطية سابقة",
-                        color = colors.textSub
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }
@@ -257,14 +325,24 @@ private fun AccountTypeOptionCard(
     accentColor: Color,
     selected: Boolean,
     enabled: Boolean = true,
+    isDark: Boolean = true,
     testTag: String,
     onClick: () -> Unit
 ) {
     val colors = LocalAppColors.current
+    val bgTint = if (selected) {
+        accentColor.copy(alpha = if (isDark) 0.12f else 0.08f)
+    } else {
+        colors.surface
+    }
+    val borderColor = if (selected) accentColor else colors.border
+    val borderWidth = if (selected) 1.75.dp else 1.dp
+
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) accentColor.copy(alpha = 0.10f) else colors.surface,
-        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) accentColor else colors.border),
+        shape = RoundedCornerShape(20.dp),
+        color = bgTint,
+        border = BorderStroke(borderWidth, borderColor),
+        shadowElevation = if (selected && !isDark) 2.dp else 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag)
@@ -273,48 +351,82 @@ private fun AccountTypeOptionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .background(accentColor.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+                    .size(50.dp)
+                    .background(
+                        accentColor.copy(alpha = if (selected) 0.20f else 0.12f),
+                        RoundedCornerShape(14.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(imageVector = icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(26.dp))
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.text
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(26.dp)
                 )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accentColor.copy(alpha = if (isDark) 0.18f else 0.12f)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSub
                 )
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = accentColor.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            }
+
+            // Sleek circular selection indicator
+            Box(
+                modifier = Modifier.size(26.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "محدد",
+                        tint = accentColor,
+                        modifier = Modifier.size(26.dp)
                     )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(22.dp),
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        border = BorderStroke(1.5.dp, colors.textMuted.copy(alpha = 0.6f))
+                    ) {}
                 }
             }
-            RadioButton(
-                selected = selected,
-                onClick = onClick,
-                colors = RadioButtonDefaults.colors(selectedColor = accentColor)
-            )
         }
     }
 }

@@ -14,6 +14,8 @@ data class LocalAccountEntity(
     val contactInfo: String = "",
     val email: String = "",
     val phone: String = "",
+    val phoneVerified: Boolean = false,
+    val phoneVerifiedAt: Long? = null,
     val accountStatus: String = AccountStatus.TRIAL,
     val trialStartedAt: Long,
     val trialEndsAt: Long = 0L,

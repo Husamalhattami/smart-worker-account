@@ -105,8 +105,9 @@ fun themedTimePickerDialog(
 }
 
 /**
- * Displays the single official "حساب العامل الذكي" app logo (`R.drawable.app_icon_foreground`)
- * uniformly across login, onboarding, lock screen, navigation menu, and brand dialogs.
+ * Displays the single official "حساب العامل الذكي" transparent logo mark
+ * (`app_logo_mark_dark.png` on dark themes, `app_logo_mark_light.png` on light themes)
+ * uniformly across splash, onboarding, lock screen, top bar, navigation menu, and dialogs.
  */
 @Composable
 fun AppOfficialLogo(
@@ -114,22 +115,63 @@ fun AppOfficialLogo(
     size: Dp = 72.dp,
     isCircle: Boolean = false,
     cornerRadius: Dp = 18.dp,
+    showSoftGlow: Boolean = false,
+    useSubtleContainer: Boolean = false,
     contentDescription: String = "شعار حساب العامل الذكي"
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val logoRes = if (isDark) R.drawable.app_logo_mark_dark else R.drawable.app_logo_mark_light
     val shape = if (isCircle) CircleShape else RoundedCornerShape(cornerRadius)
-    Surface(
+
+    androidx.compose.foundation.layout.Box(
         modifier = modifier.size(size),
-        shape = shape,
-        border = BorderStroke(1.5.dp, EmeraldGreen.copy(alpha = 0.35f)),
-        shadowElevation = 4.dp
+        contentAlignment = androidx.compose.ui.Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.app_icon_foreground),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(shape)
-        )
+        if (showSoftGlow) {
+            val glowColor = if (isDark) EmeraldGreen.copy(alpha = 0.22f) else EarnedBlue.copy(alpha = 0.14f)
+            androidx.compose.foundation.Canvas(modifier = Modifier.size(size * 1.45f)) {
+                drawCircle(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        colors = listOf(glowColor, androidx.compose.ui.graphics.Color.Transparent)
+                    )
+                )
+            }
+        }
+        if (useSubtleContainer) {
+            val containerColor = if (isDark) {
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f)
+            } else {
+                EarnedBlue.copy(alpha = 0.06f)
+            }
+            val borderColor = if (isDark) {
+                EmeraldGreen.copy(alpha = 0.25f)
+            } else {
+                EarnedBlue.copy(alpha = 0.16f)
+            }
+            Surface(
+                modifier = Modifier.size(size),
+                shape = shape,
+                color = containerColor,
+                border = BorderStroke(1.dp, borderColor)
+            ) {
+                androidx.compose.foundation.layout.Box(
+                    contentAlignment = androidx.compose.ui.Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = logoRes),
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(size * 0.72f)
+                    )
+                }
+            }
+        } else {
+            Image(
+                painter = painterResource(id = logoRes),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size)
+            )
+        }
     }
 }

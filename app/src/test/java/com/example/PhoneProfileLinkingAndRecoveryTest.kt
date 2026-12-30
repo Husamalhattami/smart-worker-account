@@ -339,6 +339,8 @@ class PhoneProfileLinkingAndRecoveryTest {
                         displayName = "حسام",
                         email = "admin@example.com",
                         phone = linkedPhoneOnServer,
+                        phoneVerified = true,
+                        phoneVerifiedAt = nowMs,
                         accountStatus = "ACTIVE",
                         canWrite = true,
                         isAdmin = true,
@@ -394,6 +396,8 @@ class PhoneProfileLinkingAndRecoveryTest {
                         displayName = "حسام",
                         email = "admin@example.com",
                         phone = linkedPhoneOnServer,
+                        phoneVerified = true,
+                        phoneVerifiedAt = nowMs,
                         accountStatus = "ACTIVE",
                         canWrite = true,
                         isAdmin = true,
@@ -416,6 +420,8 @@ class PhoneProfileLinkingAndRecoveryTest {
                     displayName = "حسام",
                     email = "admin@example.com",
                     phone = linkedPhoneOnServer,
+                    phoneVerified = linkedPhoneOnServer.isNotBlank(),
+                    phoneVerifiedAt = if (linkedPhoneOnServer.isNotBlank()) nowMs else null,
                     accountStatus = "ACTIVE",
                     canWrite = true,
                     isAdmin = true,
@@ -443,9 +449,9 @@ class PhoneProfileLinkingAndRecoveryTest {
         failChallengeRpc = true
         activeSession = emailSession
         SupabaseClient.saveSession(context, emailSession)
-        val sendChallenge = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
+        val sendChallenge = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967711223344")
         assertTrue(sendChallenge is SyncManager.PhoneOtpSendResult.Sent)
-        val failComplete = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967770315173", "654321")
+        val failComplete = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967711223344", "654321")
         assertTrue(failComplete is AuthActionResult.Error)
         assertEquals(
             "On challenge failure, original email session userId must be restored",
@@ -455,9 +461,9 @@ class PhoneProfileLinkingAndRecoveryTest {
 
         // Scenario C: 422 phone_exists challenge fallback succeeds and links both UIDs!
         failChallengeRpc = false
-        val sendChallengeOk = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967770315173")
+        val sendChallengeOk = SyncManager.startAuthenticatedPhoneLinkOtp(context, "+967711223344")
         assertTrue(sendChallengeOk is SyncManager.PhoneOtpSendResult.Sent)
-        val okChallenge = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967770315173", "654321")
+        val okChallenge = SyncManager.verifyAndCompletePhoneLinkOtp(context, "+967711223344", "654321")
         assertTrue("422 challenge link must succeed: $okChallenge", okChallenge is AuthActionResult.Success)
         assertTrue(SyncManager.getKnownLinkedAuthUserIds(context).containsAll(listOf(emailUid, existingPhoneUid)))
     }

@@ -475,11 +475,41 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         LocalIsDarkTheme provides isDark,
         LocalLayoutDirection provides layoutDirection
     ) {
+    val currentLocalAccount = localAccountState
+    val requiresMandatoryPhoneLink = currentLocalAccount != null &&
+        currentLocalAccount.isAuthenticatedUser &&
+        !currentLocalAccount.phoneVerified
+
+    LaunchedEffect(requiresMandatoryPhoneLink) {
+        if (requiresMandatoryPhoneLink) {
+            showCloudAuthDialog = false
+            showAccountSyncDialog = false
+        }
+    }
+
     if (appSecurityState.isEnabled && !isAppUnlocked) {
         AppLockScreen(
             onVerifyPin = { entered -> viewModel.verifyAppPin(entered) },
             biometricEnabled = appSecurityState.isBiometricEnabled,
             onUnlockSuccess = { isAppUnlocked = true }
+        )
+    } else if (requiresMandatoryPhoneLink && currentLocalAccount != null) {
+        MandatoryPhoneLinkScreen(
+            account = currentLocalAccount,
+            phoneLinkState = phoneLinkState,
+            isBusy = cloudAuthBusy && activeAuthMethod == "PHONE_LINK",
+            errorMessage = cloudAuthError,
+            onStartPhoneLink = { initialPhone -> viewModel.startPhoneLinkFlow(initialPhone) },
+            onUpdatePhoneDigits = { raw -> viewModel.updatePhoneLinkDigits(raw) },
+            onSendPhoneLinkOtp = { viewModel.sendPhoneLinkOtp() },
+            onConfirmPhoneLinkOtp = { otp -> viewModel.confirmPhoneLinkOtp(otp) },
+            onEditPhoneNumber = {
+                viewModel.startPhoneLinkFlow(phoneLinkState.localDigits)
+            },
+            onSignOut = {
+                viewModel.resetPhoneLinkFlow()
+                viewModel.signOutCloudAccount()
+            }
         )
     } else if (settingsState == null && activeUser != null) {
         Box(
@@ -589,32 +619,34 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         topBar = {
             TopAppBar(
                 title = {
-                    Column(verticalArrangement = Arrangement.Center) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AccountBalanceWallet,
-                                contentDescription = null,
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(26.dp)
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        com.example.ui.theme.AppOfficialLogo(
+                            size = 34.dp,
+                            contentDescription = "شعار حساب العامل الذكي"
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
                                 text = "حساب العامل الذكي",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
+                                color = LocalAppColors.current.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val empName = if (!activeUser.isNullOrBlank()) activeUser?.trim() else settingsState?.employeeName?.trim()
+                            val greetingText = if (!empName.isNullOrEmpty()) "مرحباً بك $empName" else "مرحباً بك"
+                            Text(
+                                text = greetingText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = EmeraldGreen,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        val empName = if (!activeUser.isNullOrBlank()) activeUser?.trim() else settingsState?.employeeName?.trim()
-                        val greetingText = if (!empName.isNullOrEmpty()) "مرحباً بك $empName" else "مرحباً بك"
-                        Text(
-                            text = greetingText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = EmeraldGreen
-                        )
                     }
                 },
                 actions = {
@@ -2260,7 +2292,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         )
     }
 
-    if (showCloudAuthDialog) {
+    if (showCloudAuthDialog && !requiresMandatoryPhoneLink) {
         CloudAuthDialog(
             account = localAccountState,
             isBusy = cloudAuthBusy,
@@ -7410,8 +7442,8 @@ fun AppLockScreen(
                 .padding(32.dp)
         ) {
             com.example.ui.theme.AppOfficialLogo(
-                size = 84.dp,
-                isCircle = true,
+                size = 86.dp,
+                showSoftGlow = true,
                 contentDescription = "شعار حساب العامل الذكي"
             )
 
@@ -9325,21 +9357,25 @@ fun WelcomeLoginScreen(
         )
     }
 
+    val colors = LocalAppColors.current
+    val isDark = LocalIsDarkTheme.current
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LocalAppColors.current.bg)
+            .background(colors.bg)
             .statusBarsPadding()
             .navigationBarsPadding(),
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (onBackToHub != null) {
                 Row(
@@ -9366,29 +9402,45 @@ fun WelcomeLoginScreen(
                     }
                 }
             } else {
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
-            
-            // Official unified app logo
+
+            // Hero transparent theme-adaptive brand mark
             com.example.ui.theme.AppOfficialLogo(
                 size = 84.dp,
-                isCircle = true,
+                showSoftGlow = true,
                 contentDescription = "شعار حساب العامل الذكي"
             )
-            
-            Text(
-                text = "مرحباً بك في حساب العامل الذكي 👋",
-                style = MaterialTheme.typography.headlineSmall,
-                color = LocalAppColors.current.text,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) {
+                Text(
+                    text = "مرحباً بك في حساب العامل الذكي",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.text,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = if (registeredUsers.isEmpty()) {
+                        "أعدّ بياناتك الآن للبدء في متابعة راتبك وحساباتك بدقة."
+                    } else {
+                        "اختر حساباً مسجلاً أو أضف حساب عامل جديد."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSub,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             if (cloudAccount?.isAuthenticatedUser == true) {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = EmeraldGreen.copy(alpha = 0.10f),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = EmeraldGreen.copy(alpha = if (isDark) 0.12f else 0.08f),
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("welcome_signed_in_card")
@@ -9406,7 +9458,7 @@ fun WelcomeLoginScreen(
                                 text = "متصل بالسحابة: ${cloudAccount.email.ifBlank { cloudAccount.displayName.ifBlank { cloudAccount.contactInfo } }}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
+                                color = colors.text
                             )
                         }
                         if (cloudAccount.isAdmin && onOpenAdminDashboard != null) {
@@ -9441,35 +9493,63 @@ fun WelcomeLoginScreen(
                         }
                     }
                 }
-            } else if (onOpenCloudAuth != null) {
-                OutlinedButton(
-                    onClick = onOpenCloudAuth,
-                    border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("welcome_cloud_auth_button")
+            } else if (onOpenCloudAuth != null || onOpenLocalBackupRestore != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.CloudSync, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("استعادة حساب سحابي / تسجيل الدخول", color = EarnedBlue, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            if (onOpenLocalBackupRestore != null) {
-                OutlinedButton(
-                    onClick = onOpenLocalBackupRestore,
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.65f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("welcome_local_backup_restore_button")
-                ) {
-                    Icon(Icons.Default.RestorePage, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("استعادة نسخة احتياطية من الهاتف", color = EmeraldGreen, fontWeight = FontWeight.SemiBold)
+                    if (onOpenCloudAuth != null) {
+                        OutlinedButton(
+                            onClick = onOpenCloudAuth,
+                            border = BorderStroke(1.dp, EarnedBlue.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = EarnedBlue.copy(alpha = if (isDark) 0.10f else 0.05f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("welcome_cloud_auth_button")
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, tint = EarnedBlue, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "تسجيل الدخول",
+                                color = EarnedBlue,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (onOpenLocalBackupRestore != null) {
+                        OutlinedButton(
+                            onClick = onOpenLocalBackupRestore,
+                            border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = EmeraldGreen.copy(alpha = if (isDark) 0.10f else 0.05f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("welcome_local_backup_restore_button")
+                        ) {
+                            Icon(Icons.Default.RestorePage, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "استعادة نسخة",
+                                color = EmeraldGreen,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -9477,9 +9557,9 @@ fun WelcomeLoginScreen(
             if (registeredUsers.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.4f))
+                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.35f))
                 ) {
                     Column(
                         modifier = Modifier
@@ -9493,20 +9573,20 @@ fun WelcomeLoginScreen(
                         ) {
                             Icon(imageVector = Icons.Default.Group, contentDescription = null, tint = EmeraldGreen)
                             Text(
-                                text = "حسابات العمال المسجلة (اختر عامل للدخول):",
+                                text = "حسابات العمال المسجلة:",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
+                                color = colors.text
                             )
                         }
 
-                        HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+                        HorizontalDivider(color = colors.border, thickness = 1.dp)
 
                         registeredUsers.forEach { user ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(LocalAppColors.current.bg, RoundedCornerShape(12.dp))
+                                    .background(colors.bg, RoundedCornerShape(12.dp))
                                     .clickable { onLogin(user, rememberChoice) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -9522,7 +9602,7 @@ fun WelcomeLoginScreen(
                                         text = user,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = LocalAppColors.current.text
+                                        color = colors.text
                                     )
                                 }
 
@@ -9533,7 +9613,7 @@ fun WelcomeLoginScreen(
                                         shape = RoundedCornerShape(10.dp),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
-                                        Text("دخول الحساب", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                        Text("دخول", color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                                     }
 
                                     IconButton(onClick = { onDeleteUser(user) }) {
@@ -9543,17 +9623,17 @@ fun WelcomeLoginScreen(
                             }
                         }
 
-                        HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+                        HorizontalDivider(color = colors.border, thickness = 1.dp)
 
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { rememberChoice = !rememberChoice },
                             colors = CardDefaults.cardColors(
-                                containerColor = if (rememberChoice) EmeraldGreen.copy(alpha = 0.12f) else LocalAppColors.current.bg
+                                containerColor = if (rememberChoice) EmeraldGreen.copy(alpha = 0.12f) else colors.bg
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (rememberChoice) EmeraldGreen else LocalAppColors.current.border)
+                            border = BorderStroke(1.dp, if (rememberChoice) EmeraldGreen else colors.border)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -9562,6 +9642,21 @@ fun WelcomeLoginScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "تحديد كحساب دائم (الدخول به دائماً)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.text
+                                    )
+                                    Text(
+                                        text = if (rememberChoice)
+                                            "سيتم فتح الحساب المختار تلقائياً في كل مرة تفتح فيها التطبيق."
+                                            else "ستظهر هذه القائمة لاختيار الحساب في كل مرة.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (rememberChoice) EmeraldGreen else colors.textMuted
+                                    )
+                                }
                                 Switch(
                                     checked = rememberChoice,
                                     onCheckedChange = { rememberChoice = it },
@@ -9570,21 +9665,6 @@ fun WelcomeLoginScreen(
                                         checkedTrackColor = EmeraldGreen
                                     )
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "تحديد كحساب دائم (الدخول به دائماً)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = LocalAppColors.current.text
-                                    )
-                                    Text(
-                                        text = if (rememberChoice)
-                                            "سيتم فتح الحساب المختار تلقائياً في كل مرة تفتح فيها التطبيق دون إظهار هذه القائمة."
-                                            else "ستظهر هذه القائمة لاختيار الحساب في كل مرة تفتح فيها التطبيق.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (rememberChoice) EmeraldGreen else LocalAppColors.current.textMuted
-                                    )
-                                }
                             }
                         }
 
@@ -9597,373 +9677,735 @@ fun WelcomeLoginScreen(
                             ) {
                                 Icon(imageVector = Icons.Default.Print, contentDescription = null, tint = Color.White)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("📄 طباعة كشف أرصدة جميع العمال (PDF)", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("طباعة كشف أرصدة جميع العمال (PDF)", color = Color.White, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
 
-            Text(
-                text = if (registeredUsers.isEmpty()) "الرجاء إدخال بيانات العامل لإعداد الحساب والبدء." else "أو إضافة حساب عامل جديد:",
-                style = MaterialTheme.typography.bodyMedium,
-                color = LocalAppColors.current.textSub,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 8.dp)
-            )
-
-            // Form Card
-            Card(
+            // Main Setup Form Card
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-                shape = RoundedCornerShape(20.dp)
+                color = colors.surface,
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, colors.border.copy(alpha = if (isDark) 0.7f else 0.9f)),
+                shadowElevation = if (isDark) 0.dp else 2.dp
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // User Name
-                    Text(
-                        text = "اسم المستخدم:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
-                    )
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        placeholder = { Text("مثلاً: حسام الحطامي", color = LocalAppColors.current.textMuted) },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("onboarding_name_input"),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = EmeraldGreen,
-                            unfocusedBorderColor = LocalAppColors.current.border,
-                            focusedTextColor = LocalAppColors.current.text,
-                            unfocusedTextColor = LocalAppColors.current.text
-                        )
-                    )
-                    
-                    // Work Mode Selector
-                    Text(
-                        text = "نظام حساب العامل:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = workMode == "MONTHLY",
-                            onClick = { workMode = "MONTHLY" },
-                            label = { Text("📅 راتب شهري", fontWeight = if (workMode == "MONTHLY") FontWeight.Bold else FontWeight.Normal) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = EarnedBlue,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                        )
-                        FilterChip(
-                            selected = workMode == "PIECE",
-                            onClick = { workMode = "PIECE" },
-                            label = { Text("🧵 بالقطعة / الإنتاج", fontWeight = if (workMode == "PIECE") FontWeight.Bold else FontWeight.Normal) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = EmeraldGreen,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    // Section 1: Worker Name
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = EmeraldGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "اسم المستخدم",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                        }
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            placeholder = { Text("مثلاً: حسام الحطامي", color = colors.textMuted) },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_name_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = EmeraldGreen,
+                                unfocusedBorderColor = colors.border,
+                                focusedContainerColor = colors.bg.copy(alpha = 0.45f),
+                                unfocusedContainerColor = colors.bg.copy(alpha = 0.30f),
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text
+                            )
                         )
                     }
 
-                    if (workMode == "PIECE") {
-                        Text(
-                            text = "إضافة أصناف وأسعار القطع (اختياري الآن أو من الإعدادات لاحقاً):",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalAppColors.current.textSub
-                        )
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.45f), thickness = 1.dp)
+
+                    // Section 2: Work Mode Segmented Switch
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            OutlinedTextField(
-                                value = piecePriceInput,
-                                onValueChange = { piecePriceInput = it },
-                                placeholder = { Text("السعر", color = LocalAppColors.current.textMuted) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
-                                singleLine = true,
-                                modifier = Modifier.weight(0.9f)
+                            Icon(
+                                imageVector = Icons.Default.WorkOutline,
+                                contentDescription = null,
+                                tint = EarnedBlue,
+                                modifier = Modifier.size(18.dp)
                             )
-                            OutlinedTextField(
-                                value = pieceNameInput,
-                                onValueChange = { pieceNameInput = it },
-                                placeholder = { Text("اسم القطعة (مثال: ثوب)", color = LocalAppColors.current.textMuted) },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(color = LocalAppColors.current.text),
-                                singleLine = true,
-                                modifier = Modifier.weight(1.3f)
+                            Text(
+                                text = "نظام حساب العامل",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
                             )
-                            IconButton(
-                                onClick = {
-                                    val pPrice = piecePriceInput.toDoubleOrNull() ?: 0.0
-                                    if (pieceNameInput.isNotBlank() && pPrice > 0.0) {
-                                        initialPieces.add(pieceNameInput.trim() to pPrice)
-                                        pieceNameInput = ""
-                                        piecePriceInput = ""
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(EmeraldGreen, RoundedCornerShape(10.dp))
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "إضافة قطعة", tint = Color.White)
-                            }
                         }
-                        initialPieces.forEachIndexed { idx, (pName, pPrice) ->
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.bg,
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(EmeraldGreen.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                IconButton(
-                                    onClick = { initialPieces.removeAt(idx) }
+                                val monthlySelected = workMode == "MONTHLY"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (monthlySelected) EarnedBlue else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clickable { workMode = "MONTHLY" }
                                 ) {
-                                    Icon(Icons.Default.Delete, contentDescription = "حذف", tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CalendarMonth,
+                                            contentDescription = null,
+                                            tint = if (monthlySelected) Color.White else colors.textSub,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "راتب شهري",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (monthlySelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (monthlySelected) Color.White else colors.textSub,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
+
+                                val pieceSelected = workMode == "PIECE"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (pieceSelected) EmeraldGreen else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clickable { workMode = "PIECE" }
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Inventory2,
+                                            contentDescription = null,
+                                            tint = if (pieceSelected) Color.White else colors.textSub,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "بالقطعة / الإنتاج",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (pieceSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (pieceSelected) Color.White else colors.textSub,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (workMode == "PIECE") {
+                            // Spacious, clean Piece-Work setup container
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = EmeraldGreen.copy(alpha = if (isDark) 0.08f else 0.05f),
+                                border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = if (isDark) 0.28f else 0.22f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "أصناف وأسعار القطع",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.text
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = EmeraldGreen.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "اختياري",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = EmeraldGreen,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Text(
+                                        text = "يمكنك إضافة الأصناف الآن أو تعديلها لاحقاً من الإعدادات.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textMuted
+                                    )
+
+                                    OutlinedTextField(
+                                        value = pieceNameInput,
+                                        onValueChange = { pieceNameInput = it },
+                                        label = { Text("اسم القطعة") },
+                                        placeholder = { Text("مثال: ثوب، قميص، بدلة...", color = colors.textMuted) },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = EmeraldGreen,
+                                            unfocusedBorderColor = colors.border,
+                                            focusedContainerColor = colors.surface,
+                                            unfocusedContainerColor = colors.surface,
+                                            focusedTextColor = colors.text,
+                                            unfocusedTextColor = colors.text
+                                        )
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = piecePriceInput,
+                                            onValueChange = { piecePriceInput = it },
+                                            label = { Text("السعر") },
+                                            placeholder = { Text("0", color = colors.textMuted) },
+                                            suffix = {
+                                                Text(
+                                                    text = currencyInput.split(" ").firstOrNull().orEmpty(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textMuted
+                                                )
+                                            },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = EmeraldGreen,
+                                                unfocusedBorderColor = colors.border,
+                                                focusedContainerColor = colors.surface,
+                                                unfocusedContainerColor = colors.surface,
+                                                focusedTextColor = colors.text,
+                                                unfocusedTextColor = colors.text
+                                            )
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val pPrice = piecePriceInput.toDoubleOrNull() ?: 0.0
+                                                if (pieceNameInput.isNotBlank() && pPrice > 0.0) {
+                                                    initialPieces.add(pieceNameInput.trim() to pPrice)
+                                                    pieceNameInput = ""
+                                                    piecePriceInput = ""
+                                                } else {
+                                                    Toast.makeText(context, "أدخل اسم القطعة وسعراً صحيحاً", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                            modifier = Modifier
+                                                .padding(top = 6.dp)
+                                                .heightIn(min = 52.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "إضافة قطعة",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "إضافة",
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    if (initialPieces.isNotEmpty()) {
+                                        HorizontalDivider(color = EmeraldGreen.copy(alpha = 0.2f), thickness = 1.dp)
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            initialPieces.forEachIndexed { idx, (pName, pPrice) ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = colors.surface,
+                                                    border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.25f)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = pName,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = colors.text
+                                                            )
+                                                            val formattedPrice = if (pPrice % 1.0 == 0.0) {
+                                                                pPrice.toInt().toString()
+                                                            } else {
+                                                                pPrice.toString()
+                                                            }
+                                                            Text(
+                                                                text = "$formattedPrice $currencyInput",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = EmeraldGreen
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = { initialPieces.removeAt(idx) }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Delete,
+                                                                contentDescription = "حذف",
+                                                                tint = CrimsonRed,
+                                                                modifier = Modifier.size(20.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Monthly Salary Input
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "$pName — ${pPrice.toInt()} $currencyInput",
+                                    text = "الراتب الشهري الأساسي",
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LocalAppColors.current.text
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textSub
+                                )
+                                OutlinedTextField(
+                                    value = salaryInput,
+                                    onValueChange = { salaryInput = it },
+                                    placeholder = { Text("أدخل الراتب الشهري", color = colors.textMuted) },
+                                    suffix = {
+                                        Text(
+                                            text = currencyInput,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = EmeraldGreen,
+                                        unfocusedBorderColor = colors.border,
+                                        focusedContainerColor = colors.bg.copy(alpha = 0.45f),
+                                        unfocusedContainerColor = colors.bg.copy(alpha = 0.30f),
+                                        focusedTextColor = colors.text,
+                                        unfocusedTextColor = colors.text
+                                    )
                                 )
                             }
                         }
-                    } else {
-                        // Monthly Salary
-                        Text(
-                            text = "الراتب الشهري الأساسي:",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalAppColors.current.textSub
-                        )
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.45f), thickness = 1.dp)
+
+                    // Section 3: Currency Selector (Clean Symmetrical 3-Column Grid)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = null,
+                                tint = EmeraldGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "العملة الرئيسية",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                        }
+
                         OutlinedTextField(
-                            value = salaryInput,
-                            onValueChange = { salaryInput = it },
-                            placeholder = { Text("ادخل الراتب الشهري", color = LocalAppColors.current.textMuted) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
+                            value = currencyInput,
+                            onValueChange = { currencyInput = it },
+                            placeholder = { Text("مثلاً: ريال يمني", color = colors.textMuted) },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = EmeraldGreen,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedTextColor = LocalAppColors.current.text,
-                                unfocusedTextColor = LocalAppColors.current.text
+                                unfocusedBorderColor = colors.border,
+                                focusedContainerColor = colors.bg.copy(alpha = 0.45f),
+                                unfocusedContainerColor = colors.bg.copy(alpha = 0.30f),
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text
                             )
                         )
-                    }
-                    
-                    // Currency
-                    Text(
-                        text = "اختر العملة الرئيسية:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
-                    )
-                    OutlinedTextField(
-                        value = currencyInput,
-                        onValueChange = { currencyInput = it },
-                        placeholder = { Text("مثلاً: ريال يمني", color = LocalAppColors.current.textMuted) },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = EmeraldGreen,
-                            unfocusedBorderColor = LocalAppColors.current.border,
-                            focusedTextColor = LocalAppColors.current.text,
-                            unfocusedTextColor = LocalAppColors.current.text
+
+                        // Symmetrical 4 × 3 Currency Grid (equal width & height, zero chaotic wrapping)
+                        val popularCurrenciesGrid = listOf(
+                            listOf("🇾🇪" to "ريال يمني", "🇸🇦" to "ريال سعودي", "💵" to "دولار أمريكي"),
+                            listOf("🇦🇪" to "درهم إماراتي", "🇪🇬" to "جنيه مصري", "🇰🇼" to "دينار كويتي"),
+                            listOf("🇶🇦" to "ريال قطري", "🇴🇲" to "ريال عماني", "🇧🇭" to "دينار بحريني"),
+                            listOf("🇪🇺" to "يورو", "🇯🇴" to "دينار أردني", "🇮🇶" to "دينار عراقي")
                         )
-                    )
 
-                    // Popular Currencies Choice Chips
-                    val popularCurrenciesList = listOf(
-                        "ريال يمني 🇾🇪",
-                        "ريال سعودي 🇸🇦",
-                        "دولار أمريكي 💵",
-                        "درهم إماراتي 🇦🇪",
-                        "جنيه مصري 🇪🇬",
-                        "دينار كويتي 🇰🇼",
-                        "ريال قطري 🇶🇦",
-                        "ريال عماني 🇴🇲",
-                        "دينار بحريني 🇧🇭",
-                        "يورو 🇪🇺",
-                        "دينار أردني 🇯🇴",
-                        "دينار عراقي 🇮🇶"
-                    )
-
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        popularCurrenciesList.forEach { currItem ->
-                            val cleanCurr = currItem.split(" ")[0]
-                            val isSelected = currencyInput.trim() == currItem.trim() || currencyInput.trim() == cleanCurr
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { currencyInput = cleanCurr },
-                                label = { Text(currItem, style = MaterialTheme.typography.bodySmall) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = EmeraldGreen,
-                                    selectedLabelColor = Color.White
-                                )
-                            )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            popularCurrenciesGrid.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { (flag, name) ->
+                                        val isSelected = currencyInput.trim() == name ||
+                                            currencyInput.trim() == "$name $flag" ||
+                                            currencyInput.trim() == "$flag $name"
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) {
+                                                EmeraldGreen.copy(alpha = if (isDark) 0.18f else 0.12f)
+                                            } else {
+                                                colors.bg.copy(alpha = if (isDark) 0.65f else 0.75f)
+                                            },
+                                            border = BorderStroke(
+                                                width = if (isSelected) 1.5.dp else 1.dp,
+                                                color = if (isSelected) EmeraldGreen else colors.border.copy(alpha = 0.65f)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 52.dp)
+                                                .clickable { currencyInput = name }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 4.dp, vertical = 7.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
+                                            ) {
+                                                Text(
+                                                    text = flag,
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
+                                                Text(
+                                                    text = name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) EmeraldGreen else colors.text,
+                                                    textAlign = TextAlign.Center,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // Opening Balance / Previous Balance
-                    Text(
-                        text = "رصيد سابق / حساب افتتاحي (حالة الرصيد القديم):",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = isOpeningBalanceCredit,
-                            onClick = { isOpeningBalanceCredit = true },
-                            label = { Text("له دائن (+)", fontWeight = if (isOpeningBalanceCredit) FontWeight.Bold else FontWeight.Normal) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = EmeraldGreen,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = !isOpeningBalanceCredit,
-                            onClick = { isOpeningBalanceCredit = false },
-                            label = { Text("عليه سلف/مدين (-)", fontWeight = if (!isOpeningBalanceCredit) FontWeight.Bold else FontWeight.Normal) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = CrimsonRed,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f)
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.45f), thickness = 1.dp)
+
+                    // Section 4: Opening Balance
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = if (isOpeningBalanceCredit) EmeraldGreen else CrimsonRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "رصيد سابق / حساب افتتاحي",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.text
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.bg,
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isOpeningBalanceCredit) EmeraldGreen else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clickable { isOpeningBalanceCredit = true }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "له دائن (+)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isOpeningBalanceCredit) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isOpeningBalanceCredit) Color.White else colors.textSub
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (!isOpeningBalanceCredit) CrimsonRed else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clickable { isOpeningBalanceCredit = false }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "عليه سلف (-)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (!isOpeningBalanceCredit) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (!isOpeningBalanceCredit) Color.White else colors.textSub
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = openingBalanceInput,
+                            onValueChange = { openingBalanceInput = it },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            placeholder = { Text("مثلاً: 50000 أو 0 إذا لا يوجد", color = colors.textMuted) },
+                            suffix = {
+                                Text(
+                                    text = currencyInput,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.text),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = if (isOpeningBalanceCredit) EmeraldGreen else CrimsonRed,
+                                unfocusedBorderColor = colors.border,
+                                focusedContainerColor = colors.bg.copy(alpha = 0.45f),
+                                unfocusedContainerColor = colors.bg.copy(alpha = 0.30f),
+                                focusedTextColor = colors.text,
+                                unfocusedTextColor = colors.text
+                            )
                         )
                     }
-                    OutlinedTextField(
-                        value = openingBalanceInput,
-                        onValueChange = { openingBalanceInput = it },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        placeholder = { Text("مثلاً: 50000 أو 0 إذا لا يوجد", color = LocalAppColors.current.textMuted) },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = LocalAppColors.current.text),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = if (isOpeningBalanceCredit) EmeraldGreen else CrimsonRed,
-                            unfocusedBorderColor = LocalAppColors.current.border,
-                            focusedTextColor = LocalAppColors.current.text,
-                            unfocusedTextColor = LocalAppColors.current.text
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.45f), thickness = 1.dp)
+
+                    // Section 5: Work Start Date
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "تاريخ بدء العمل",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.text
                         )
-                    )
-                    
-                    // Work Start Date
-                    Text(
-                        text = "تاريخ بدء العمل في هذا الشهر:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalAppColors.current.textSub
-                    )
-                    Button(
-                        onClick = { showDatePicker = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.text.copy(alpha = 0.05f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.bg.copy(alpha = if (isDark) 0.65f else 0.75f),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable { showDatePicker = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CalendarToday,
+                                        contentDescription = null,
+                                        tint = EmeraldGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = sdf.format(Date(selectedDateInMillis)),
+                                        color = colors.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = "تغيير",
+                                    color = EmeraldGreen,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.45f), thickness = 1.dp)
+
+                    // Section 6: Daily Reminder (Proper RTL: label at Start/Right, Switch at End/Left)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CalendarToday,
-                                contentDescription = null,
-                                tint = EmeraldGreen
-                            )
-                            Text(
-                                text = sdf.format(Date(selectedDateInMillis)),
-                                color = LocalAppColors.current.text,
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-                    
-                    // Daily reminder checkbox and time
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Switch(
-                            checked = dailyReminderEnabled,
-                            onCheckedChange = { dailyReminderEnabled = it },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = EmeraldGreen,
-                                checkedTrackColor = EmeraldGreen.copy(alpha = 0.3f)
-                            )
-                        )
-                        Text(
-                            text = "تفعيل التنبيه الصوتي اليومي لعدم النسيان",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LocalAppColors.current.text,
-                            textAlign = TextAlign.Right
-                        )
-                    }
-                    
-                    if (dailyReminderEnabled) {
-                        Button(
-                            onClick = { timePickerDialog.show() },
-                            colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.text.copy(alpha = 0.05f)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.AccessTime,
+                                    imageVector = Icons.Default.NotificationsActive,
                                     contentDescription = null,
-                                    tint = EmeraldGreen
+                                    tint = if (dailyReminderEnabled) EmeraldGreen else colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                val timeText = String.format(Locale.US, "%02d:%02d %s", 
+                                Text(
+                                    text = "تفعيل التنبيه الصوتي اليومي",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.text
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = dailyReminderEnabled,
+                                onCheckedChange = { dailyReminderEnabled = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = EmeraldGreen
+                                )
+                            )
+                        }
+
+                        if (dailyReminderEnabled) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.bg.copy(alpha = if (isDark) 0.65f else 0.75f),
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .clickable { timePickerDialog.show() }
+                            ) {
+                                val timeText = String.format(
+                                    Locale.US,
+                                    "%02d:%02d %s",
                                     if (dailyReminderHour % 12 == 0) 12 else dailyReminderHour % 12,
                                     dailyReminderMinute,
                                     if (dailyReminderHour < 12) "ص" else "م"
                                 )
-                                Text(
-                                    text = "وقت التنبيه: $timeText",
-                                    color = LocalAppColors.current.text,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccessTime,
+                                            contentDescription = null,
+                                            tint = EmeraldGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "وقت التنبيه: $timeText",
+                                            color = colors.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Text(
+                                        text = "تعديل",
+                                        color = EmeraldGreen,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-            
-            Spacer(modifier = Modifier.height(12.dp))
-            
-            // Save & Start Button
+
+            // Save & Start Primary CTA
             Button(
                 onClick = {
                     if (nameInput.trim().isBlank()) {
@@ -9995,20 +10437,28 @@ fun WelcomeLoginScreen(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
                 shape = RoundedCornerShape(16.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .heightIn(min = 54.dp)
                     .testTag("onboarding_save_button")
             ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "حفظ والبدء في التطبيق 🚀",
+                    text = "حفظ والبدء في التطبيق",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
             }
-            
-            Spacer(modifier = Modifier.height(20.dp))
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
     
@@ -10176,8 +10626,9 @@ fun MainMenuDialog(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 com.example.ui.theme.AppOfficialLogo(
-                                    size = 46.dp,
-                                    cornerRadius = 14.dp,
+                                    size = 44.dp,
+                                    cornerRadius = 12.dp,
+                                    useSubtleContainer = true,
                                     contentDescription = "شعار حساب العامل الذكي"
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -10800,6 +11251,7 @@ fun DeveloperInfoDialog(
                     com.example.ui.theme.AppOfficialLogo(
                         size = 44.dp,
                         cornerRadius = 12.dp,
+                        useSubtleContainer = true,
                         contentDescription = "شعار حساب العامل الذكي"
                     )
                     Text(

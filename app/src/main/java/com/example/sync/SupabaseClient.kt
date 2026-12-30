@@ -70,6 +70,9 @@ data class ServerAccountStatus(
     val localUserId: String = "",
     val displayName: String = "",
     val phone: String = "",
+    val phoneVerified: Boolean = false,
+    val phoneVerifiedAt: Long? = null,
+    val requiresPhoneVerification: Boolean = false,
     val email: String = "",
     val accountStatus: String = AccountStatus.TRIAL,
     val canWrite: Boolean = true,
@@ -1610,8 +1613,12 @@ object SupabaseClient : SupabaseTransport {
     ): TransportCallResult<Boolean> {
         if (!isConfigured()) return TransportCallResult.NotConfigured
         val cleanPhone = normalizeDigitsAndStripBidi(phoneE164).replace(" ", "")
-        if (cleanPhone.isBlank()) {
-            return TransportCallResult.HttpError(400, "INVALID_PHONE_FORMAT: يرجى إدخال رقم هاتف صحيح", false)
+        if (!cleanPhone.matches(Regex("^\\+967(70|71|73|77|78)[0-9]{7}$"))) {
+            return TransportCallResult.HttpError(
+                400,
+                "INVALID_YEMEN_PHONE: يُقبل فقط رقم هاتف يمني صحيح بمفتاح الدولة +967",
+                false
+            )
         }
         return try {
             val payload = JSONObject()
@@ -2286,6 +2293,9 @@ object SupabaseClient : SupabaseTransport {
             localUserId = obj.optString("local_user_id", ""),
             displayName = obj.optString("display_name", ""),
             phone = obj.optString("phone", ""),
+            phoneVerified = obj.optBoolean("phone_verified", false),
+            phoneVerifiedAt = parseIsoOrEpochMs(obj.opt("phone_verified_at")),
+            requiresPhoneVerification = obj.optBoolean("requires_phone_verification", !obj.optBoolean("phone_verified", false)),
             email = obj.optString("email", ""),
             accountStatus = obj.optString("account_status", AccountStatus.TRIAL),
             canWrite = obj.optBoolean("can_write", true),

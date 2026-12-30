@@ -1515,6 +1515,16 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val phoneE164 = PhoneCountryAndCarrierHelper.toE164YemenPhone(current.localDigits)
+        val accNow = localAccountState.value
+        val curNorm = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(accNow?.phone.orEmpty())
+        val newNorm = PhoneCountryAndCarrierHelper.normalizeAsciiDigits(phoneE164)
+        if (accNow?.phoneVerified == true && curNorm.isNotBlank() && curNorm == newNorm) {
+            _cloudAuthError.value = AppErrorFormatter.withCode(
+                "هذا الرقم موثق ومرتبط بحسابك حالياً بالفعل. أدخل رقماً يمنياً جديداً لتغييره.",
+                "AUTH-PHONE-SAME-AS-CURRENT"
+            )
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _activeAuthMethod.value = "PHONE_LINK"
             _cloudAuthBusy.value = true

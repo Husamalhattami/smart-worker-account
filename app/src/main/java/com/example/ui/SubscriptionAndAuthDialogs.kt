@@ -189,6 +189,7 @@ fun CloudAuthDialog(
                         com.example.ui.theme.AppOfficialLogo(
                             size = 44.dp,
                             cornerRadius = 12.dp,
+                            useSubtleContainer = true,
                             contentDescription = "شعار حساب العامل الذكي"
                         )
                         Column {
