@@ -1,7 +1,7 @@
 import base64, io, os, re, sys
 
 BASE = '/home/user/smart-worker-account'
-parts = ['01-head.html','02-body.html','03-core.js.html','04-home.js.html','05-dialogs.js.html','06-lock.js.html']
+parts = ['01-head.html','02-body.html','03-core.js.html','04-home.js.html','05-dialogs.js.html','07-scenarios.js.html','06-lock.js.html']
 out = []
 for p in parts:
     with io.open(os.path.join(BASE,'simulation','parts',p), encoding='utf-8') as f:

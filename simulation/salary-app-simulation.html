@@ -757,13 +757,16 @@ function calc(w, nowMs){
   const now = nowMs || Date.now();
   const startDay = SOS(w.startWorkDate);
   const todayDay = SOS(now);
-  const elapsedDays = Math.max(0, Math.floor((todayDay - startDay)/DAY) + 1);
+  /* مثل effectiveCutoffEndMs: الإيقاف المؤقت يقطع نهاية الفترة عند لحظة الإيقاف */
+  const endMs = (w.stopWorkDate && w.stopWorkDate < now) ? w.stopWorkDate : now;
+  const endMid = SOS(endMs);
+  const elapsedDays = Math.max(0, Math.floor((endMid - startDay)/DAY) + 1);
   const isPiece = w.workMode === 'PIECE';
   const leaves = (w.leaves||[]).filter(l=>!l.deleted);
   /* مطابق للمحرّك: بداية الفترة هي وقت بدء العمل نفسه (لا منتصف الليل)
      حتى لا تُحسب عمليات اليوم مرتين بعد الإقفال */
   const periodStart = w.startWorkDate;
-  const txs = (w.transactions||[]).filter(t=>!t.deleted && t.timestamp >= periodStart && t.timestamp <= now
+  const txs = (w.transactions||[]).filter(t=>!t.deleted && t.timestamp >= periodStart && t.timestamp <= endMs
               && t.type!=='SETTLEMENT' && t.type!=='OPENING_BALANCE');
 
   let priorGross=0, todayGross=0, leaveDays=0;
@@ -776,7 +779,7 @@ function calc(w, nowMs){
       else if(d === todayDay) todayGross += rate;
     }
   }
-  const curRate = dailyRateFor(todayDay, w);
+  const curRate = dailyRateFor(endMid < todayDay ? endMid : todayDay, w);
 
   // absences
   let priorAbsDed=0, todayAbsDed=0, absenceEquiv = Number(w.priorAbsence||0);
@@ -1003,6 +1006,18 @@ function welcomeCard(){
   '</div>';
 }
 
+function expiredBanner(){
+  if(typeof canWrite === 'function' && canWrite()) return '';
+  return '<div class="banner red">'+
+    '<div class="bic">'+ic('lock')+'</div>'+
+    '<div style="flex:1 1 auto;min-width:0">'+
+      '<div class="bt">انتهى الاشتراك — التطبيق للقراءة فقط</div>'+
+      '<div class="bs">بياناتك محفوظة بالكامل ولا تُحذف. جدّد الاشتراك للعودة إلى الإضافة والتعديل.</div>'+
+    '</div>'+
+    '<button class="btn sm red" onclick="App.openSubscription()">تجديد</button>'+
+  '</div>';
+}
+
 function leaveBanner(){
   const w = W();
   const active = (w.leaves||[]).find(l=>!l.deleted && SOS(l.from)<=SOS(Date.now()) && (l.open || SOS(l.to)>=SOS(Date.now())));
@@ -1183,20 +1198,34 @@ function render(){
   $('#greeting').textContent = w.name ? ('مرحباً بك '+w.name) : 'مرحباً بك';
   $('#adminBadge').classList.toggle('hidden', !S.app.admin);
   $('#screen').innerHTML =
-    guestBanner() + enterpriseHub() + welcomeCard() + leaveBanner() + pauseBanner() +
+    expiredBanner() + guestBanner() + enterpriseHub() + welcomeCard() + leaveBanner() + pauseBanner() +
     balanceCard(m) + statsSection(m) + voiceSection() + quickActions() + feed() + reportActions();
 }
 
 /* ---- home actions ---- */
 App.quickSpend = ()=>{
+  if(typeof canWrite === 'function' && !canWrite()){ App.guardWrite(); return; }
   const amt = Number(W().standardSpending||0);
   if(!(amt>0)){ App.openAddTx('SPENDING'); return; }
   App.addTx('SPENDING', amt, {note:'صرفة اليوم'});
   opFeedback(true,'تم تسجيل الصرفة', money(amt)+' '+CUR()+' — خُصمت من رصيدك وتظهر في السجل.');
 };
 App.togglePause = ()=>{
-  W().isWorkPaused = !W().isWorkPaused; save(); quietRender();
-  toast(W().isWorkPaused?'تم إيقاف احتساب العمل':'تم استئناف احتساب العمل','ok');
+  const w = W(), now = Date.now();
+  if(!w.isWorkPaused){
+    w.isWorkPaused = true;
+    w.stopWorkDate = now;          // يُقطع التراكم عند لحظة الإيقاف
+  } else {
+    const pauseStart = w.stopWorkDate;
+    if(pauseStart && now > pauseStart){
+      w.startWorkDate = w.startWorkDate + (now - pauseStart); // أيام التوقف لا تُحتسب
+      w.salaryHistory.forEach(h=>{ h.effectiveStartDate = h.effectiveStartDate + (now - pauseStart); });
+    }
+    w.isWorkPaused = false;
+    w.stopWorkDate = null;
+  }
+  save(); quietRender();
+  toast(w.isWorkPaused?'تم إيقاف احتساب العمل والتراكم اليومي':'تم استئناف احتساب العمل','ok');
 };
 App.voice = ()=>{
   openModal({sheet:true, icon:'mic', iconColor:C.red, title:'الإدخال الصوتي', subtitle:'قل جملتك، أو اكتبها هنا',
@@ -1288,6 +1317,7 @@ App.openMenu = ()=>{
       item('star',C.amber,'معلومات المطور','التواصل مع مطور التطبيق للدعم والمقترحات','App.openDeveloper()')+
     '</div>'+
     '<div class="menu-group"><div class="gt">المحاكاة</div>'+
+      item('users',C.blue,'حساب وهمي — السيناريوهات','بدّل الحالة: فردي، قطعة، منشأة، منتهي، إجازة…','App.openScenarios()')+
       item('pieces',C.violet,'خريطة الشاشات — كل الواجهات','٢٥ واجهة تعمل فعلياً: اضغط أي واحدة للانتقال إليها','App.openScreenMap()')+
       item('refresh',C.slate,'إعادة تعيين بيانات المحاكاة','حذف كل تعديلاتك والعودة لبيانات العرض الافتراضية','App.confirmReset()')+
     '</div>'+
@@ -1979,10 +2009,194 @@ document.addEventListener('DOMContentLoaded', ()=>{
   $('#btnMenu').onclick = ()=>App.openMenu();
   $('#btnWorkers').onclick = ()=>App.openWorkers();
   $('#btnPdf').onclick = ()=>App.openPdf(false);
-  $('#fabAdd').onclick = ()=>App.openAddTx('SPENDING');
+  $('#fabAdd').onclick = ()=>{
+    if(typeof canWrite === 'function' && !canWrite()){ App.guardWrite(); return; }
+    App.openAddTx('SPENDING');
+  };
   document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeModal(); });
   initLock();
 });
+</script>
+
+<script>
+/* =====================================================================
+   الحساب الوهمي — سيناريوهات جاهزة
+   كل سيناريو يبني بيانات وهمية كاملة (عمال + عمليات + سجلات) بلا أي اتصال
+   بأي حساب حقيقي، كي تُجرّب كل حالة في التطبيق فوراً.
+   ===================================================================== */
+
+/* مولّد أرقام ثابت (نفس النتيجة كل مرة) */
+function rng(seed){
+  let s = seed || 1;
+  return ()=>{ s = (s*1103515245 + 12345) % 2147483648; return s / 2147483648; };
+}
+
+function fakeTx(type, amount, ts, extra){
+  return Object.assign({
+    id: uid('t'), type, amount, timestamp: ts, note:'',
+    pieceName:null, pieceQuantity:0, pieceUnitPrice:0,
+    withSpending:true, deleted:false, uuid: uid('u')
+  }, extra||{});
+}
+
+/* يبني عامل وهمي مع تاريخ عمليات واقعي */
+function fakeWorker(cfg){
+  const w = newWorker(cfg.name, cfg.salary);
+  const r = rng(cfg.seed || 7);
+  const days = cfg.days || 45;
+  const start = SOS(Date.now()) - (days-1)*DAY + 9*3600000;
+  w.startWorkDate = start;
+  w.employeeNumber = cfg.number || 0;
+  w.currency = cfg.currency || 'ريال يمني';
+  w.standardSpending = cfg.spending || 2000;
+  w.openingBalance = cfg.opening || 0;
+  w.workMode = cfg.mode || 'MONTHLY';
+  w.tier = cfg.tier || 'INDIVIDUAL';
+  w.isWorkPaused = !!cfg.paused;
+  w.pieces = cfg.pieces || [];
+  w.salaryHistory = [{id:uid('h'), dailyRate:(cfg.salary||150000)/30, monthlySalary:cfg.salary||150000,
+                      effectiveStartDate:start, createdAt:Date.now(), deleted:false}];
+
+  const txs = [];
+  for(let d=0; d<days; d++){
+    const day = SOS(Date.now()) - (days-1-d)*DAY;
+    if(day > Date.now()) continue;
+    const at = h => day + h*3600000;
+    if(cfg.mode === 'PIECE'){
+      // إنتاج شبه يومي بكميات متفاوتة
+      if(r() < 0.86){
+        const p = w.pieces[Math.floor(r()*w.pieces.length)] || {name:'قطعة', price:300};
+        const qty = 4 + Math.floor(r()*14);
+        txs.push(fakeTx('PIECE_WORK', qty*p.price, at(10), {pieceName:p.name, pieceQuantity:qty, pieceUnitPrice:p.price}));
+      }
+    }
+    // صرفة يومية
+    if(r() < 0.82) txs.push(fakeTx('SPENDING', w.standardSpending + (r()<0.25?500:0), at(13), {note: r()<0.3?'صرفة السوق':''}));
+    // غياب أحياناً
+    if(cfg.mode !== 'PIECE' && r() < 0.09) txs.push(fakeTx('ABSENCE', 8, at(8)));
+    // سلفة كل ~١٠ أيام
+    if(r() < 0.11) txs.push(fakeTx('DRAW', 5000 + Math.floor(r()*4)*5000, at(17), {note:'سلفة'}));
+    // إيداع نادر
+    if(r() < 0.05) txs.push(fakeTx('DEPOSIT', 20000 + Math.floor(r()*4)*10000, at(18), {note:'دفعة للحساب'}));
+  }
+  w.transactions = txs.sort((a,b)=>b.timestamp-a.timestamp);
+  if(cfg.leave){ w.leaves = [cfg.leave]; }
+  return w;
+}
+
+const PIECES = [
+  {id:uid('p'), name:'قميص',   price:350},
+  {id:uid('p'), name:'بنطلون', price:500},
+  {id:uid('p'), name:'جاكيت',  price:900}
+];
+
+function scenarioState(key){
+  const base = seed();                     // يحافظ على شكل الإعدادات الافتراضي
+  base.theme = S ? S.theme : 'dark';
+  base.app.language = S ? S.app.language : 'ar';
+  const now = Date.now();
+
+  if(key === 'piece'){
+    const w = fakeWorker({name:'سالم بن صالح', salary:180000, days:52, mode:'PIECE', pieces:PIECES, number:104, seed:21, spending:1500});
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'PREMIUM_M', trialDays:14, plan:'M', activatedAt: now-6*DAY};
+  }
+  else if(key === 'company'){
+    const c1 = fakeWorker({name:'حسام الحطامي', salary:150000, days:60, number:101, seed:11, tier:'ENTERPRISE', spending:2000, opening:5000});
+    const c2 = fakeWorker({name:'أحمد سالم', salary:120000, days:40, number:102, seed:33, tier:'ENTERPRISE', spending:1500});
+    const c3 = fakeWorker({name:'عبدالله باوزير', salary:200000, days:75, number:103, seed:47, tier:'ENTERPRISE', spending:2500, opening:-3000});
+    [c1,c2,c3].forEach(x=>{ x.company = {name:'مؤسسة النور للمقاولات', address:'المكلا - حضرموت', phone:'+967 712 345 678'}; });
+    base.workers = [c1,c2,c3]; base.activeId = c1.id;
+    base.app.sub = {tier:'PREMIUM_Y', trialDays:14, plan:'Y', activatedAt: now-40*DAY};
+    base.app.admin = true;
+  }
+  else if(key === 'expired'){
+    const w = fakeWorker({name:'حسام الحطامي', salary:150000, days:35, number:101, seed:11, opening:5000});
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'EXPIRED', trialDays:14, plan:null, activatedAt: now-45*DAY};
+  }
+  else if(key === 'premium'){
+    const w = fakeWorker({name:'حسام الحطامي', salary:150000, days:45, number:101, seed:11, opening:5000});
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'PREMIUM_Y', trialDays:14, plan:'Y', activatedAt: now-10*DAY};
+  }
+  else if(key === 'leave'){
+    const w = fakeWorker({name:'حسام الحطامي', salary:150000, days:30, number:101, seed:11, opening:5000});
+    w.leaves = [{id:uid('l'), from: SOS(now)-4*DAY, to:null, open:true, reason:'سفر خارج المحافظة', deleted:false}];
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'PREMIUM_M', trialDays:14, plan:'M', activatedAt: now-3*DAY};
+  }
+  else if(key === 'paused'){
+    const w = fakeWorker({name:'حسام الحطامي', salary:150000, days:26, number:101, seed:11, opening:5000});
+    w.isWorkPaused = true;
+    w.stopWorkDate = now - 3*86400000;   // متوقف منذ ثلاثة أيام: لا تراكم بعدها
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'TRIAL', trialDays:14, plan:null, activatedAt:null};
+  }
+  else if(key === 'dense'){
+    const w = fakeWorker({name:'حسام الحطامي', salary:300000, days:120, number:101, seed:5, spending:3500, opening:12000});
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'PREMIUM_Y', trialDays:14, plan:'Y', activatedAt: now-100*DAY};
+    base.app.cloud = {signedIn:true, email:'owner@example.com', name:'حسام', lastSync: now-3600000, pending:3, autoBackup:true};
+  }
+  else { /* individual — الافتراضي الغني */
+    const w = fakeWorker({name:'حسام الحطامي', salary:150000, days:30, number:101, seed:11, opening:5000});
+    w.transactions.unshift(fakeTx('PIECE_WORK', 3500, SOS(now)-2*DAY+11*3600000, {pieceName:'قميص', pieceQuantity:10, pieceUnitPrice:350}));
+    w.pieces = PIECES.slice(0,2);
+    base.workers = [w]; base.activeId = w.id;
+    base.app.sub = {tier:'TRIAL', trialDays:14, plan:null, activatedAt:null};
+  }
+  return base;
+}
+
+App.applyScenario = (key)=>{
+  const keepTheme = S ? S.theme : 'dark';
+  S = scenarioState(key);
+  S.theme = keepTheme;
+  document.documentElement.setAttribute('data-theme', keepTheme);
+  save(); closeModal(); render();
+  const names = {individual:'حساب فردي غني', piece:'عامل بالقطعة', company:'منشأة بثلاثة عمال',
+    expired:'تجربة منتهية — قراءة فقط', premium:'اشتراك سنوي نشط', leave:'إجازة جارية',
+    paused:'احتساب متوقف', dense:'أربعة أشهر من البيانات'};
+  opFeedback(true,'تم تحميل السيناريو', names[key] + ' — كل الشاشات تستخدم هذه البيانات الآن.');
+};
+
+App.openScenarios = ()=>{
+  const rows = [
+    ['individual','حساب فردي غني','٣٠ يوماً من الصرفات والسلف والإيداعات','users',C.blue],
+    ['piece','عامل بالقطعة','إنتاج يومي بثلاثة أصناف وتقرير إنتاج','cut',C.green],
+    ['company','منشأة بثلاثة عمال','مركز المنشأة + كشف أرصدة العمال','bank',C.violet],
+    ['expired','تجربة منتهية (قراءة فقط)','لمعرفة ما يراه المستخدم بعد انتهاء الاشتراك','lock',C.red],
+    ['premium','اشتراك سنوي نشط','كل المزايا بلا قيود ولا إعلانات','premium',C.amber],
+    ['leave','إجازة جارية','بانر الإجازة وإيقاف المستحقات','beach',C.warm],
+    ['paused','احتساب متوقف','بانر الإيقاف المؤقت وزر الاستئناف','alert',C.slate],
+    ['dense','أربعة أشهر بيانات','حجم كبير لاختبار السجل والأداء','chart',C.cyan]
+  ];
+  const body = rows.map(([k,t,s,icon,col])=>
+    '<button class="menu-item" onclick="App.applyScenario(\''+k+'\')" style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;margin-bottom:8px">'+
+      '<div class="ic" style="background:'+col+'22;color:'+col+'">'+ic(icon,col,19)+'</div>'+
+      '<div class="mt"><b>'+t+'</b><span>'+s+'</span></div>'+
+      '<div class="chev">'+ic('chevron',null,16)+'</div></button>').join('')+
+    '<div class="small">كل السيناريوهات بيانات وهمية بالكامل ومحفوظة محلياً — لا تُلمس أي بيانات حقيقية.</div>';
+  openModal({title:'حساب وهمي — سيناريوهات جاهزة', icon:'users', iconColor:C.violet,
+    subtitle:'اختر حالة فيُعاد بناء كل الشاشات عليها', body:body});
+};
+
+/* ---- القراءة فقط بعد انتهاء الاشتراك ---- */
+function canWrite(){ return S.app.sub.tier !== 'EXPIRED'; }
+
+App.guardWrite = ()=>{
+  if(canWrite()) return true;
+  App.openSubscription();
+  toast('انتهى الاشتراك — التطبيق للقراءة فقط','err');
+  return false;
+};
+
+const _addTxRaw = App.addTx;
+App.addTx = (type, amount, opts)=>{
+  if(!canWrite()){ App.guardWrite(); return null; }
+  return _addTxRaw(type, amount, opts);
+};
 </script>
 
 <script>

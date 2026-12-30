@@ -33,6 +33,18 @@ function welcomeCard(){
   '</div>';
 }
 
+function expiredBanner(){
+  if(typeof canWrite === 'function' && canWrite()) return '';
+  return '<div class="banner red">'+
+    '<div class="bic">'+ic('lock')+'</div>'+
+    '<div style="flex:1 1 auto;min-width:0">'+
+      '<div class="bt">انتهى الاشتراك — التطبيق للقراءة فقط</div>'+
+      '<div class="bs">بياناتك محفوظة بالكامل ولا تُحذف. جدّد الاشتراك للعودة إلى الإضافة والتعديل.</div>'+
+    '</div>'+
+    '<button class="btn sm red" onclick="App.openSubscription()">تجديد</button>'+
+  '</div>';
+}
+
 function leaveBanner(){
   const w = W();
   const active = (w.leaves||[]).find(l=>!l.deleted && SOS(l.from)<=SOS(Date.now()) && (l.open || SOS(l.to)>=SOS(Date.now())));
@@ -213,20 +225,34 @@ function render(){
   $('#greeting').textContent = w.name ? ('مرحباً بك '+w.name) : 'مرحباً بك';
   $('#adminBadge').classList.toggle('hidden', !S.app.admin);
   $('#screen').innerHTML =
-    guestBanner() + enterpriseHub() + welcomeCard() + leaveBanner() + pauseBanner() +
+    expiredBanner() + guestBanner() + enterpriseHub() + welcomeCard() + leaveBanner() + pauseBanner() +
     balanceCard(m) + statsSection(m) + voiceSection() + quickActions() + feed() + reportActions();
 }
 
 /* ---- home actions ---- */
 App.quickSpend = ()=>{
+  if(typeof canWrite === 'function' && !canWrite()){ App.guardWrite(); return; }
   const amt = Number(W().standardSpending||0);
   if(!(amt>0)){ App.openAddTx('SPENDING'); return; }
   App.addTx('SPENDING', amt, {note:'صرفة اليوم'});
   opFeedback(true,'تم تسجيل الصرفة', money(amt)+' '+CUR()+' — خُصمت من رصيدك وتظهر في السجل.');
 };
 App.togglePause = ()=>{
-  W().isWorkPaused = !W().isWorkPaused; save(); quietRender();
-  toast(W().isWorkPaused?'تم إيقاف احتساب العمل':'تم استئناف احتساب العمل','ok');
+  const w = W(), now = Date.now();
+  if(!w.isWorkPaused){
+    w.isWorkPaused = true;
+    w.stopWorkDate = now;          // يُقطع التراكم عند لحظة الإيقاف
+  } else {
+    const pauseStart = w.stopWorkDate;
+    if(pauseStart && now > pauseStart){
+      w.startWorkDate = w.startWorkDate + (now - pauseStart); // أيام التوقف لا تُحتسب
+      w.salaryHistory.forEach(h=>{ h.effectiveStartDate = h.effectiveStartDate + (now - pauseStart); });
+    }
+    w.isWorkPaused = false;
+    w.stopWorkDate = null;
+  }
+  save(); quietRender();
+  toast(w.isWorkPaused?'تم إيقاف احتساب العمل والتراكم اليومي':'تم استئناف احتساب العمل','ok');
 };
 App.voice = ()=>{
   openModal({sheet:true, icon:'mic', iconColor:C.red, title:'الإدخال الصوتي', subtitle:'قل جملتك، أو اكتبها هنا',

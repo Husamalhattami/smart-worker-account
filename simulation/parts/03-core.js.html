@@ -207,13 +207,16 @@ function calc(w, nowMs){
   const now = nowMs || Date.now();
   const startDay = SOS(w.startWorkDate);
   const todayDay = SOS(now);
-  const elapsedDays = Math.max(0, Math.floor((todayDay - startDay)/DAY) + 1);
+  /* مثل effectiveCutoffEndMs: الإيقاف المؤقت يقطع نهاية الفترة عند لحظة الإيقاف */
+  const endMs = (w.stopWorkDate && w.stopWorkDate < now) ? w.stopWorkDate : now;
+  const endMid = SOS(endMs);
+  const elapsedDays = Math.max(0, Math.floor((endMid - startDay)/DAY) + 1);
   const isPiece = w.workMode === 'PIECE';
   const leaves = (w.leaves||[]).filter(l=>!l.deleted);
   /* مطابق للمحرّك: بداية الفترة هي وقت بدء العمل نفسه (لا منتصف الليل)
      حتى لا تُحسب عمليات اليوم مرتين بعد الإقفال */
   const periodStart = w.startWorkDate;
-  const txs = (w.transactions||[]).filter(t=>!t.deleted && t.timestamp >= periodStart && t.timestamp <= now
+  const txs = (w.transactions||[]).filter(t=>!t.deleted && t.timestamp >= periodStart && t.timestamp <= endMs
               && t.type!=='SETTLEMENT' && t.type!=='OPENING_BALANCE');
 
   let priorGross=0, todayGross=0, leaveDays=0;
@@ -226,7 +229,7 @@ function calc(w, nowMs){
       else if(d === todayDay) todayGross += rate;
     }
   }
-  const curRate = dailyRateFor(todayDay, w);
+  const curRate = dailyRateFor(endMid < todayDay ? endMid : todayDay, w);
 
   // absences
   let priorAbsDed=0, todayAbsDed=0, absenceEquiv = Number(w.priorAbsence||0);

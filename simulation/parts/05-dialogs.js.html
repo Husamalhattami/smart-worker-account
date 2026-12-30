@@ -32,6 +32,7 @@ App.openMenu = ()=>{
       item('star',C.amber,'معلومات المطور','التواصل مع مطور التطبيق للدعم والمقترحات','App.openDeveloper()')+
     '</div>'+
     '<div class="menu-group"><div class="gt">المحاكاة</div>'+
+      item('users',C.blue,'حساب وهمي — السيناريوهات','بدّل الحالة: فردي، قطعة، منشأة، منتهي، إجازة…','App.openScenarios()')+
       item('pieces',C.violet,'خريطة الشاشات — كل الواجهات','٢٥ واجهة تعمل فعلياً: اضغط أي واحدة للانتقال إليها','App.openScreenMap()')+
       item('refresh',C.slate,'إعادة تعيين بيانات المحاكاة','حذف كل تعديلاتك والعودة لبيانات العرض الافتراضية','App.confirmReset()')+
     '</div>'+
@@ -723,7 +724,10 @@ document.addEventListener('DOMContentLoaded', ()=>{
   $('#btnMenu').onclick = ()=>App.openMenu();
   $('#btnWorkers').onclick = ()=>App.openWorkers();
   $('#btnPdf').onclick = ()=>App.openPdf(false);
-  $('#fabAdd').onclick = ()=>App.openAddTx('SPENDING');
+  $('#fabAdd').onclick = ()=>{
+    if(typeof canWrite === 'function' && !canWrite()){ App.guardWrite(); return; }
+    App.openAddTx('SPENDING');
+  };
   document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeModal(); });
   initLock();
 });
