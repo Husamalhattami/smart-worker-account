@@ -24,12 +24,20 @@
   .badge{font-size:10px;padding:2px 7px;border-radius:20px;background:#20313f;color:var(--muted)}
   .badge.sms{background:#173f2e;color:#7ec8a4}
   footer{color:var(--muted);font-size:12px;text-align:center;padding:24px 12px 40px}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  .bar button{background:var(--acc);color:#05130d;font-weight:700;padding:10px 16px}
+  .bar button.alt{background:#20313f;color:var(--ink);font-weight:600}
 </style>
 </head>
 <body>
 <header>
   <h1>القوالب الـ29 — تطبيق حساب العامل الذكي</h1>
   <p>الإصدار v4 · اضغط «نسخ» لنقل نص أي قالب. الرموز <code>{LIKE_THIS}</code> تُستبدل تلقائياً عند الإرسال.</p>
+  <div class="bar">
+    <button id="dl-txt">⬇️ تحميل كل النصوص (TXT)</button>
+    <button id="dl-json" class="alt">⬇️ تحميل نسخة JSON</button>
+    <button id="dl-html" class="alt">⬇️ تحميل هذه الصفحة</button>
+  </div>
 </header>
 <main id="list"></main>
 <footer>المصدر: public.message_templates — القاعدة هي المرجع الوحيد</footer>
@@ -94,6 +102,40 @@ T.forEach(([cat,label,items])=>{
     c.appendChild(top); c.appendChild(pre); list.appendChild(c);
   });
 });
+
+function saveFile(name, content, mime){
+  const blob = new Blob([content], {type: mime + ';charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+}
+function asText(){
+  let out = 'قوالب تطبيق حساب العامل الذكي — الإصدار v4\n';
+  out += 'العدد: ' + T.reduce((n,c)=>n+c[2].length,0) + ' قالب\n';
+  out += '='.repeat(52) + '\n\n';
+  T.forEach(([cat,label,items])=>{
+    out += '## ' + label + '\n\n';
+    items.forEach(([key,ch,body])=>{
+      out += '[' + key + ']  (' + ch + ')\n' + body + '\n';
+      out += '-'.repeat(52) + '\n';
+    });
+    out += '\n';
+  });
+  return out;
+}
+document.getElementById('dl-txt').onclick = () =>
+  saveFile('templates-v4.txt', asText(), 'text/plain');
+document.getElementById('dl-json').onclick = () => {
+  const arr = [];
+  T.forEach(([cat,label,items])=>items.forEach(([key,ch,body])=>
+    arr.push({category:cat, template_key:key, channel:ch, body_template:body})));
+  saveFile('templates-v4.json', JSON.stringify(arr,null,2), 'application/json');
+};
+document.getElementById('dl-html').onclick = async () => {
+  const html = document.documentElement.outerHTML;
+  saveFile('templates-viewer.html', html, 'text/html');
+};
 </script>
 </body>
 </html>
