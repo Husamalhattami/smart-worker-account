@@ -362,12 +362,13 @@ class DatabaseMigrationAuditTest {
                 SyncDatabase.MIGRATION_2_3,
                 SyncDatabase.MIGRATION_3_4,
                 SyncDatabase.MIGRATION_4_5,
-                SyncDatabase.MIGRATION_5_6
+                SyncDatabase.MIGRATION_5_6,
+                SyncDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()
 
-        assertEquals(6, upgraded.openHelper.readableDatabase.version)
+        assertEquals(7, upgraded.openHelper.readableDatabase.version)
 
         val acc = upgraded.syncDao().getAccountDirect()!!
         assertEquals("sb-v5-uid", acc.supabaseUserId)
@@ -423,8 +424,8 @@ class DatabaseMigrationAuditTest {
 
         upgraded.close()
         SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { assertIntegrityOk(it) }
-        val schema6Hash = loadSchemaJson("com.example.sync.SyncDatabase", 6).getJSONObject("database").getString("identityHash")
-        assertEquals(schema6Hash, readIdentityHash(dbFile))
+        val schema7Hash = loadSchemaJson("com.example.sync.SyncDatabase", 7).getJSONObject("database").getString("identityHash")
+        assertEquals(schema7Hash, readIdentityHash(dbFile))
     }
 
     @Test
@@ -433,9 +434,9 @@ class DatabaseMigrationAuditTest {
         assertEquals(21, appSchema21.getInt("version"))
         assertEquals(9, appSchema21.getJSONArray("entities").length())
 
-        val syncSchema6 = loadSchemaJson("com.example.sync.SyncDatabase", 6).getJSONObject("database")
-        assertEquals(6, syncSchema6.getInt("version"))
-        assertEquals(5, syncSchema6.getJSONArray("entities").length())
+        val syncSchema7 = loadSchemaJson("com.example.sync.SyncDatabase", 7).getJSONObject("database")
+        assertEquals(7, syncSchema7.getInt("version"))
+        assertEquals(5, syncSchema7.getJSONArray("entities").length())
 
         val appDbName = "audit_fresh_app_v21.db"
         val appDb = Room.databaseBuilder(context, AppDatabase::class.java, appDbName)
@@ -446,20 +447,21 @@ class DatabaseMigrationAuditTest {
         appDb.close()
         assertEquals(appSchema21.getString("identityHash"), readIdentityHash(context.getDatabasePath(appDbName)))
 
-        val syncDbName = "audit_fresh_sync_v6.db"
+        val syncDbName = "audit_fresh_sync_v7.db"
         val syncDb = Room.databaseBuilder(context, SyncDatabase::class.java, syncDbName)
             .addMigrations(
                 SyncDatabase.MIGRATION_1_2,
                 SyncDatabase.MIGRATION_2_3,
                 SyncDatabase.MIGRATION_3_4,
                 SyncDatabase.MIGRATION_4_5,
-                SyncDatabase.MIGRATION_5_6
+                SyncDatabase.MIGRATION_5_6,
+                SyncDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()
-        assertEquals(6, syncDb.openHelper.readableDatabase.version)
+        assertEquals(7, syncDb.openHelper.readableDatabase.version)
         syncDb.close()
-        assertEquals(syncSchema6.getString("identityHash"), readIdentityHash(context.getDatabasePath(syncDbName)))
+        assertEquals(syncSchema7.getString("identityHash"), readIdentityHash(context.getDatabasePath(syncDbName)))
     }
 
     @Test
@@ -487,14 +489,17 @@ class DatabaseMigrationAuditTest {
                 SyncDatabase.MIGRATION_2_3,
                 SyncDatabase.MIGRATION_3_4,
                 SyncDatabase.MIGRATION_4_5,
-                SyncDatabase.MIGRATION_5_6
+                SyncDatabase.MIGRATION_5_6,
+                SyncDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()
         val rawSync = syncDb.openHelper.writableDatabase
         SyncDatabase.MIGRATION_5_6.migrate(rawSync)
         SyncDatabase.MIGRATION_5_6.migrate(rawSync)
-        assertEquals(6, rawSync.version)
+        SyncDatabase.MIGRATION_6_7.migrate(rawSync)
+        SyncDatabase.MIGRATION_6_7.migrate(rawSync)
+        assertEquals(7, rawSync.version)
         syncDb.close()
     }
 

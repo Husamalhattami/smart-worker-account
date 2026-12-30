@@ -645,6 +645,8 @@ class SmartWorkerFeaturePackTest {
         // 2. Account Sync invite card & cleaned display name
         composeRule.runOnUiThread { showMode.value = "SYNC" }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account_sync_tab_referrals").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("user_invite_code_card").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(referrerCode, substring = true).assertIsDisplayed()
 

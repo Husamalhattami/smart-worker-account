@@ -232,14 +232,11 @@ class ComprehensiveAuditAndRedesignTest {
         composeRule.onNodeWithText("@phone.smartworker.app", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("cloud_profile_contact_input").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("account_sync_tab_sync").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("sync_backup_guide_toggle").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("المزامنة السحابية:", substring = true).assertIsDisplayed()
-
-        // Manual review policy shown — NO fixed +30 days reward text
-        composeRule.onNodeWithTag("user_invite_code_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("+30 يوم", substring = true).assertDoesNotExist()
-        composeRule.onNodeWithText(InviteReferralHelper.REWARD_VALUE_LABEL, substring = true).assertIsDisplayed()
 
         // Restore requires confirmation before invoking callback
         composeRule.onNodeWithTag("restore_cloud_backup_storage_button").performScrollTo().performClick()
@@ -248,6 +245,13 @@ class ComprehensiveAuditAndRedesignTest {
         composeRule.onNodeWithTag("confirm_cloud_restore_dialog_button").performClick()
         composeRule.waitForIdle()
         assertEquals(1, restoreCalls)
+
+        // Manual review policy shown — NO fixed +30 days reward text
+        composeRule.onNodeWithTag("account_sync_tab_referrals").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("user_invite_code_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("+30 يوم", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText(InviteReferralHelper.REWARD_VALUE_LABEL, substring = true).assertIsDisplayed()
     }
 
     @Test

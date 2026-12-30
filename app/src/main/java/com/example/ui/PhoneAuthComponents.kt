@@ -1582,7 +1582,7 @@ fun PhoneLinkingSection(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (isPhoneVerified) "موثق ✓" else "غير موثق",
+                                text = if (isPhoneVerified) "موثق" else "غير موثق",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (isPhoneVerified) EmeraldGreen else CrimsonRed
@@ -1600,6 +1600,7 @@ fun PhoneLinkingSection(
                             onStartPhoneLink(if (isPhoneVerified) "" else currentPhone)
                         },
                         enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -1609,12 +1610,14 @@ fun PhoneLinkingSection(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (currentPhone.isBlank() || !isPhoneVerified) {
-                                "ربط وتوثيق رقم هاتف يمني عبر SMS"
+                                "توثيق رقم هاتف يمني (SMS)"
                             } else {
-                                "تغيير رقم الهاتف (يتطلب رمز SMS جديد)"
+                                "تغيير رقم الهاتف عبر SMS"
                             },
                             fontWeight = FontWeight.Bold,
-                            color = EmeraldGreen
+                            color = EmeraldGreen,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.BuildConfig
 import com.example.backup.*
 import com.example.data.*
@@ -496,6 +497,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val db = AppDatabase.getDatabaseForUser(getApplication(), activeUser.value)
                 val settingsNow = repository.getSalarySettingsDirect() ?: SalarySettings()
+                if (SalaryCalculationEngine.startOfDayMs(cutoffDateMs) < SalaryCalculationEngine.startOfDayMs(settingsNow.startWorkDate)) {
+                    val msg = "تاريخ الإقفال لا يمكن أن يسبق تاريخ بداية الفترة الحالية."
+                    _userNotice.tryEmit("🔒 $msg")
+                    onResult?.invoke(false, msg)
+                    return@launch
+                }
                 val txList = repository.getAllTransactionsDirect()
                 val histories = repository.getAllSalaryHistoriesDirect()
                 val leaves = repository.getAllLeavesDirect()
@@ -540,7 +547,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         it.timestamp <= plan.effectiveCutoffMs &&
                         it.type != "SETTLEMENT" &&
                         it.type != "OPENING_BALANCE" &&
-                        !(it.type == "ABSENCE" && !it.withSpending)
+                        !(it.type == "ABSENCE" && !it.withSpending && !shiftSnaps.containsKey(it.clientUuid))
                 }
                 val spendingTotal = activePeriodTxs.filter { it.type == "SPENDING" }.sumOf { it.amount }
                 val drawTotal = activePeriodTxs.filter { it.type == "DRAW" }.sumOf { it.amount }
@@ -581,39 +588,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     workMode = settingsNow.workMode
                 )
 
-                val insertedRowId = db.accountClosureDao().insertIfAbsent(closure.toEntity())
-                if (insertedRowId <= 0L) {
-                    val msg = com.example.util.AccountClosureGuard.DUPLICATE_CLOSURE_MESSAGE_AR
-                    _userNotice.tryEmit("🔒 $msg")
-                    onResult?.invoke(false, msg)
-                    return@launch
-                }
-
-                // One-time pre-closure OPENING_BALANCE audit baseline (belongs to CLOSED period, never double-counted).
-                // Deterministic UUID prevents duplicates; enqueued BEFORE closure barrier (id < closure.id).
-                plan.openingBaselineTxToInsert?.let { baseline ->
-                    val baselineUuid = com.example.util.AccountClosureGuard.deterministicOpeningBaselineUuid(
-                        accountScope = closureScope,
-                        workerKey = workerKey,
-                        periodStartMidnightMs = plan.priorStartMidnightMs
-                    )
-                    if (txList.none { it.clientUuid == baselineUuid }) {
-                        val baselineLocked = baseline.copy(
-                            clientUuid = baselineUuid,
-                            lockedClosureUuid = closureUuid
-                        )
-                        repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
-                        if (isCloudBound) {
-                            SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineLocked, countUsage = false)
-                        }
-                    }
-                }
-
-                // Local optimistic SETTLEMENT uses the exact same UUID as close_uuid;
-                // Do NOT enqueue SETTLEMENT or rolled-over WORKER settings separately to process_sync_batch
-                // because live close_worker_period creates SETTLEMENT and rolls balance/start_work_date atomically.
-                repository.insertTransaction(settlementTx, allowInternalClosureSettlement = true)
-
+                var baselineToEnqueue: Transaction? = null
                 val rolledSettings = settingsNow.copy(
                     openingBalance = plan.settlementAmount,
                     startWorkDate = plan.nextPeriodStartMs,
@@ -625,9 +600,50 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     updatedAt = now,
                     syncState = if (isCloudBound) "SYNCED" else "LOCAL_ONLY"
                 )
-                repository.insertOrUpdateSalarySettings(rolledSettings)
+
+                val committed = db.withTransaction {
+                    val insertedRowId = db.accountClosureDao().insertIfAbsent(closure.toEntity())
+                    if (insertedRowId <= 0L) {
+                        return@withTransaction false
+                    }
+
+                    // One-time pre-closure OPENING_BALANCE audit baseline (belongs to CLOSED period, never double-counted).
+                    // Deterministic UUID prevents duplicates; enqueued BEFORE closure barrier (id < closure.id).
+                    plan.openingBaselineTxToInsert?.let { baseline ->
+                        val baselineUuid = com.example.util.AccountClosureGuard.deterministicOpeningBaselineUuid(
+                            accountScope = closureScope,
+                            workerKey = workerKey,
+                            periodStartMidnightMs = plan.priorStartMidnightMs
+                        )
+                        if (txList.none { it.clientUuid == baselineUuid }) {
+                            val baselineLocked = baseline.copy(
+                                clientUuid = baselineUuid,
+                                lockedClosureUuid = closureUuid
+                            )
+                            repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
+                            baselineToEnqueue = baselineLocked
+                        }
+                    }
+
+                    // Local optimistic SETTLEMENT uses the exact same UUID as close_uuid;
+                    // Do NOT enqueue SETTLEMENT or rolled-over WORKER settings separately to process_sync_batch
+                    // because live close_worker_period creates SETTLEMENT and rolls balance/start_work_date atomically.
+                    repository.insertTransaction(settlementTx, allowInternalClosureSettlement = true)
+                    repository.insertOrUpdateSalarySettings(rolledSettings)
+                    true
+                }
+
+                if (!committed) {
+                    val msg = com.example.util.AccountClosureGuard.DUPLICATE_CLOSURE_MESSAGE_AR
+                    _userNotice.tryEmit("🔒 $msg")
+                    onResult?.invoke(false, msg)
+                    return@launch
+                }
 
                 if (isCloudBound) {
+                    baselineToEnqueue?.let { baselineLocked ->
+                        SyncManager.enqueueTransaction(getApplication(), activeUser.value, baselineLocked, countUsage = false)
+                    }
                     SyncManager.enqueueAccountClosure(
                         context = getApplication(),
                         user = activeUser.value,
@@ -4034,6 +4050,9 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
         val now = System.currentTimeMillis()
         repair.updatedSettlements.forEach { updatedTx ->
+            if (!com.example.util.AccountClosureGuard.canMutateTransaction(updatedTx, null, lockedClosures).isAllowed) {
+                return@forEach
+            }
             val syncedTx = updatedTx.copy(updatedAt = now, syncState = "PENDING")
             repo.insertTransaction(syncedTx)
             SyncManager.enqueueTransaction(getApplication(), activeUser.value, syncedTx)
@@ -4295,50 +4314,163 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 kotlin.math.abs(resolvedSalary - current.monthlySalary) > 0.01 &&
                 startDate == current.startWorkDate && hasPriorDaysOrTx
             ) {
-                val leaves = repository.getAllLeavesDirect()
-                val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
-                var effectiveHistories = historiesList
-                if (effectiveHistories.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }) {
-                    val prevHist = SalaryHistory(
-                        monthlySalary = current.monthlySalary,
-                        dailyRate = MoneyUtils.roundMoney2(current.monthlySalary / 30.0),
-                        effectiveStartDate = startMidnight,
-                        note = "الراتب قبل التعديل"
+                val existingClosures = repository.getAllClosuresDirect().map { com.example.util.AccountClosure.fromEntity(it) }
+                val effectiveCutoffMs = SalaryCalculationEngine.endOfDayMs(nowMs)
+                val latestLockedCutoffMs = com.example.util.AccountClosureGuard.latestClosedCutoffMs(existingClosures)
+                val isTodayAlreadyLocked = latestLockedCutoffMs != null && effectiveCutoffMs <= latestLockedCutoffMs
+                val hasSameOrLaterSettlement = txList.any {
+                    !it.isDeleted && it.type == "SETTLEMENT" && SalaryCalculationEngine.endOfDayMs(it.timestamp) >= effectiveCutoffMs
+                }
+
+                if (!isTodayAlreadyLocked && !hasSameOrLaterSettlement) {
+                    val leaves = repository.getAllLeavesDirect()
+                    val schedules = currentWorkSchedules()
+                    val shiftSnaps = currentShiftSnapshots(activeUser.value)
+                    val startMidnight = SalaryCalculationEngine.startOfDayMs(current.startWorkDate)
+                    var effectiveHistories = historiesList
+                    if (effectiveHistories.none { !it.isDeleted && SalaryCalculationEngine.startOfDayMs(it.effectiveStartDate) <= startMidnight }) {
+                        val prevHist = SalaryHistory(
+                            monthlySalary = current.monthlySalary,
+                            dailyRate = MoneyUtils.roundMoney2(current.monthlySalary / 30.0),
+                            effectiveStartDate = startMidnight,
+                            note = "الراتب قبل التعديل"
+                        )
+                        repository.insertSalaryHistory(prevHist)
+                        SyncManager.enqueueSalaryHistory(getApplication(), targetWorkerForSync, prevHist)
+                        effectiveHistories = effectiveHistories + prevHist
+                    }
+
+                    val plan = SalaryCalculationEngine.computeSettlementPlan(
+                        settings = current,
+                        txList = txList,
+                        salaryHistories = effectiveHistories,
+                        leaves = leaves,
+                        cutOffDateMs = nowMs,
+                        weeklySchedules = schedules,
+                        shiftSnapshots = shiftSnaps
                     )
-                    repository.insertSalaryHistory(prevHist)
-                    SyncManager.enqueueSalaryHistory(getApplication(), targetWorkerForSync, prevHist)
-                    effectiveHistories = effectiveHistories + prevHist
+                    val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
+                        settings = current,
+                        txList = txList,
+                        salaryHistories = effectiveHistories,
+                        leaves = leaves,
+                        cutoffDateMs = nowMs,
+                        nowMs = plan.effectiveCutoffMs,
+                        weeklySchedules = schedules,
+                        shiftSnapshots = shiftSnaps
+                    )
+
+                    val cloudAcc = localAccountState.value
+                    val isCloudBound = SyncManager.isCloudIdentityConfirmedForClosures(cloudAcc)
+                    val closureScope = if (isCloudBound) {
+                        cloudAcc!!.localUserId.trim()
+                    } else {
+                        SyncManager.localGuestClosureScope(getApplication())
+                    }
+                    val closureUuid = com.example.util.AccountClosureGuard.deterministicClosureUuid(
+                        accountScope = closureScope,
+                        workerKey = oldActiveKey.ifBlank { "default" },
+                        periodStartMs = plan.priorStartMidnightMs,
+                        periodEndMs = plan.effectiveCutoffMs
+                    )
+                    val activePeriodTxs = txList.filter {
+                        !it.isDeleted &&
+                            it.timestamp >= plan.priorStartMidnightMs &&
+                            it.timestamp <= plan.effectiveCutoffMs &&
+                            it.type != "SETTLEMENT" &&
+                            it.type != "OPENING_BALANCE" &&
+                            !(it.type == "ABSENCE" && !it.withSpending && !shiftSnaps.containsKey(it.clientUuid))
+                    }
+                    val spendingTotal = activePeriodTxs.filter { it.type == "SPENDING" }.sumOf { it.amount }
+                    val drawTotal = activePeriodTxs.filter { it.type == "DRAW" }.sumOf { it.amount }
+                    val depositTotal = activePeriodTxs.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
+                    val closureNote = "تصفية وإقفال حساب وتعديل الراتب إلى ${formatReportAmount(resolvedSalary)} (الراتب السابق: ${formatReportAmount(current.monthlySalary)})"
+
+                    val settlementTx = Transaction(
+                        type = "SETTLEMENT",
+                        amount = plan.settlementAmount,
+                        timestamp = plan.effectiveCutoffMs,
+                        voiceText = "🔒 $closureNote",
+                        clientUuid = closureUuid,
+                        updatedAt = nowMs,
+                        syncState = if (isCloudBound) "PENDING" else "SYNCED",
+                        lockedClosureUuid = closureUuid
+                    )
+                    val closure = com.example.util.AccountClosure(
+                        clientUuid = closureUuid,
+                        workerKey = oldActiveKey.ifBlank { "default" },
+                        periodStartMs = plan.priorStartMidnightMs,
+                        periodEndMs = plan.effectiveCutoffMs,
+                        netBalanceCarriedForward = plan.settlementAmount,
+                        earnedTotal = breakdown.totalEarned,
+                        spendingTotal = spendingTotal,
+                        drawTotal = drawTotal,
+                        depositTotal = depositTotal,
+                        absenceDeductionTotal = maxOf(0.0, breakdown.totalDeductions - spendingTotal - drawTotal),
+                        settlementTxUuid = closureUuid,
+                        note = closureNote,
+                        closedByUserId = closureScope,
+                        closedAtMs = nowMs,
+                        updatedAt = nowMs,
+                        syncState = if (isCloudBound) "PENDING" else com.example.util.AccountClosureGuard.SYNC_STATE_LOCAL_ONLY,
+                        isLocked = true,
+                        openingBalance = current.openingBalance,
+                        currency = current.currency,
+                        workMode = current.workMode
+                    )
+
+                    val db = AppDatabase.getDatabaseForUser(getApplication(), activeUser.value)
+                    var baselineToEnqueue: Transaction? = null
+                    val committed = db.withTransaction {
+                        val insertedRowId = db.accountClosureDao().insertIfAbsent(closure.toEntity())
+                        if (insertedRowId <= 0L) {
+                            return@withTransaction false
+                        }
+                        plan.openingBaselineTxToInsert?.let { baselineTx ->
+                            val baselineUuid = com.example.util.AccountClosureGuard.deterministicOpeningBaselineUuid(
+                                accountScope = closureScope,
+                                workerKey = oldActiveKey.ifBlank { "default" },
+                                periodStartMidnightMs = plan.priorStartMidnightMs
+                            )
+                            if (txList.none { it.clientUuid == baselineUuid }) {
+                                val baselineLocked = baselineTx.copy(
+                                    clientUuid = baselineUuid,
+                                    lockedClosureUuid = closureUuid
+                                )
+                                repository.insertTransaction(baselineLocked, allowInternalClosureSettlement = true)
+                                baselineToEnqueue = baselineLocked
+                            }
+                        }
+                        repository.insertTransaction(settlementTx, allowInternalClosureSettlement = true)
+                        true
+                    }
+
+                    if (committed) {
+                        if (isCloudBound) {
+                            baselineToEnqueue?.let { baselineLocked ->
+                                SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, baselineLocked, countUsage = false)
+                            }
+                            SyncManager.enqueueAccountClosure(
+                                context = getApplication(),
+                                user = activeUser.value,
+                                closure = closure,
+                                isLocalOnly = false
+                            )
+                        }
+                        finalOpeningBalance = plan.settlementAmount
+                        finalStartDate = plan.nextPeriodStartMs
+                        finalPriorAbsences = 0
+                        finalPriorSpendings = 0.0
+                        finalPriorDraws = 0.0
+                    } else {
+                        finalOpeningBalance = current.openingBalance
+                        finalStartDate = current.startWorkDate
+                    }
+                } else {
+                    // Already closed or settled through today: do NOT create a duplicate/overlapping settlement
+                    finalOpeningBalance = current.openingBalance
+                    finalStartDate = current.startWorkDate
                 }
-
-                val plan = SalaryCalculationEngine.computeSettlementPlan(
-                    settings = current,
-                    txList = txList,
-                    salaryHistories = effectiveHistories,
-                    leaves = leaves,
-                    cutOffDateMs = nowMs,
-                    weeklySchedules = currentWorkSchedules(),
-                    shiftSnapshots = currentShiftSnapshots()
-                )
-                plan.openingBaselineTxToInsert?.let { baselineTx ->
-                    repository.insertTransaction(baselineTx)
-                    SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, baselineTx)
-                }
-
-                finalOpeningBalance = plan.settlementAmount
-                finalStartDate = plan.nextPeriodStartMs
-
-                val settlementTx = Transaction(
-                    type = "SETTLEMENT",
-                    amount = plan.settlementAmount,
-                    timestamp = plan.effectiveCutoffMs,
-                    voiceText = "🔒 تصفية وإقفال حساب وتعديل الراتب إلى ${formatReportAmount(resolvedSalary)} (الراتب السابق: ${formatReportAmount(current.monthlySalary)})"
-                )
-                repository.insertTransaction(settlementTx)
-                SyncManager.enqueueTransaction(getApplication(), targetWorkerForSync, settlementTx)
-
-                finalPriorAbsences = 0
-                finalPriorSpendings = 0.0
-                finalPriorDraws = 0.0
             }
 
             val globalPrefsNow = com.example.util.AppPreferencesStore.load(getApplication<Application>())

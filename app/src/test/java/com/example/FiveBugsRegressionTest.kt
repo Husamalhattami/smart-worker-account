@@ -405,6 +405,8 @@ class FiveBugsRegressionTest {
         }
 
         // AccountSyncDialog: single restore_cloud_backup_storage_button, NO recover_cloud_accounts_button
+        composeRule.onNodeWithTag("account_sync_tab_sync").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("restore_cloud_backup_storage_button").performScrollTo().assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithTag("recover_cloud_accounts_button").fetchSemanticsNodes().size)
 

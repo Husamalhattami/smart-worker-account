@@ -63,6 +63,8 @@ class UiPolishAndSyncStatesTest {
                 onDismiss = {}
             )
         }
+        composeRule.onNodeWithTag("account_sync_tab_sync").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("sync_status_banner").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("فشل المزامنة: انقطاع الإنترنت").assertIsDisplayed()
         composeRule.onNodeWithText("تبقى 2 عملية محفوظة محلياً ولن تُفقد.").assertIsDisplayed()
@@ -84,14 +86,18 @@ class UiPolishAndSyncStatesTest {
                 onDismiss = {}
             )
         }
-        composeRule.onNodeWithText("تمت المزامنة بنجاح (4 عملية)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("بريد إضافي مرتبط").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("secondary@example.com").assertIsDisplayed()
         assertEquals(
             "Default SIM selector card must be removed from AccountSyncDialog",
             0,
             composeRule.onAllNodesWithTag("sim_slot_selector_card").fetchSemanticsNodes().size
         )
-        composeRule.onNodeWithText("بريد إضافي مرتبط").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("secondary@example.com").assertIsDisplayed()
+        composeRule.onNodeWithTag("account_sync_tab_sync").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("تمت المزامنة بنجاح (4 عملية)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("account_sync_tab_referrals").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("copy_invite_code_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("share_invite_code_button").assertIsDisplayed()
     }

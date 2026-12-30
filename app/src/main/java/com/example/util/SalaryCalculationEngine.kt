@@ -350,7 +350,7 @@ object SalaryCalculationEngine {
         )
         val cutoffMidnightMs = startOfDayMs(effectiveCutoffEnd)
 
-        val openingTx = activeTxsAll.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeTxsAll.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val priorSettlement = activeTxsAll
             .filter { it.type == "SETTLEMENT" && it.timestamp <= effectiveCutoffEnd }
             .maxByOrNull { it.timestamp }
@@ -499,6 +499,30 @@ object SalaryCalculationEngine {
         val startMidnightMs = startOfDayMs(settings.startWorkDate)
         val cutoffMidnightMs = startOfDayMs(cutOffDateMs)
 
+        // Guard against duplicate carry-forward if settings.startWorkDate was stale/unrolled relative to an existing SETTLEMENT
+        val priorSettlement = activeTxsAll
+            .filter { it.type == "SETTLEMENT" && it.timestamp <= effectiveCutoffMs }
+            .maxByOrNull { it.timestamp }
+        val priorSettlementDayMs = priorSettlement?.let { startOfDayMs(it.timestamp) }
+        val usePriorSettlementBaseline = priorSettlement != null && priorSettlementDayMs != null && startMidnightMs <= priorSettlementDayMs
+        val effectiveStartMidnightMs = if (usePriorSettlementBaseline) {
+            Calendar.getInstance().apply {
+                timeInMillis = priorSettlementDayMs!!
+                add(Calendar.DAY_OF_YEAR, 1)
+            }.timeInMillis
+        } else {
+            startMidnightMs
+        }
+        val txPeriodStartMs = if (usePriorSettlementBaseline && priorSettlement!!.timestamp < endOfDayMs(priorSettlementDayMs!!)) {
+            priorSettlement.timestamp + 1L
+        } else {
+            effectiveStartMidnightMs
+        }
+        val effectiveOpeningBalance = if (usePriorSettlementBaseline) priorSettlement!!.amount else settings.openingBalance
+        val effectivePriorAbsences = if (usePriorSettlementBaseline) 0 else settings.priorAbsenceCount
+        val effectivePriorSpendings = if (usePriorSettlementBaseline) 0.0 else settings.priorSpendingsAmount
+        val effectivePriorDraws = if (usePriorSettlementBaseline) 0.0 else settings.priorDrawsAmount
+
         // Persist pre-settlement opening baseline when settling for the first time without an OPENING_BALANCE tx
         val hasBaselineTx = activeTxsAll.any { it.type == "OPENING_BALANCE" || it.type == "SETTLEMENT" }
         val openingBaselineTx = if (!hasBaselineTx) {
@@ -511,7 +535,7 @@ object SalaryCalculationEngine {
         } else null
 
         val activeTxList = activeTxsAll.filter {
-            it.timestamp >= startMidnightMs &&
+            it.timestamp >= txPeriodStartMs &&
                 it.timestamp <= effectiveCutoffMs &&
                 it.type != "SETTLEMENT" &&
                 it.type != "OPENING_BALANCE" &&
@@ -524,7 +548,7 @@ object SalaryCalculationEngine {
         if (settings.workMode == "PIECE") {
             totalEarnedSalary = activeTxList.filter { it.type == "PIECE_WORK" }.sumOf { it.amount }
         } else {
-            val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
+            val calcCal = Calendar.getInstance().apply { timeInMillis = effectiveStartMidnightMs }
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
                 val dayMs = calcCal.timeInMillis
                 if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
@@ -548,34 +572,35 @@ object SalaryCalculationEngine {
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
             }
 
-            if (settings.priorAbsenceCount > 0) {
+            if (effectivePriorAbsences > 0) {
                 val currentDailyRate = resolveDailyRateForDay(cutoffMidnightMs, settings, activeHistories)
-                absenceDeduction += settings.priorAbsenceCount * currentDailyRate
+                absenceDeduction += effectivePriorAbsences * currentDailyRate
             }
         }
 
-        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + settings.priorSpendingsAmount
-        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + settings.priorDrawsAmount
+        val totalSpendings = activeTxList.filter { it.type == "SPENDING" }.sumOf { it.amount } + effectivePriorSpendings
+        val totalDraws = activeTxList.filter { it.type == "DRAW" }.sumOf { it.amount } + effectivePriorDraws
         val totalDeposits = activeTxList.filter { it.type == "DEPOSIT" }.sumOf { it.amount }
 
         val netEarnedAfterAbsence = maxOf(0.0, totalEarnedSalary - absenceDeduction)
         val netSettlementBalance = if (settings.isSpendingDeductedFromSalary) {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalSpendings - totalDraws
+            effectiveOpeningBalance + netEarnedAfterAbsence + totalDeposits - totalSpendings - totalDraws
         } else {
-            settings.openingBalance + netEarnedAfterAbsence + totalDeposits - totalDraws
+            effectiveOpeningBalance + netEarnedAfterAbsence + totalDeposits - totalDraws
         }
 
-        val nextPeriodStartMs = Calendar.getInstance().apply {
+        val nextDayAfterCutoffMs = Calendar.getInstance().apply {
             timeInMillis = cutoffMidnightMs
             add(Calendar.DAY_OF_YEAR, 1)
         }.timeInMillis
+        val nextPeriodStartMs = maxOf(effectiveStartMidnightMs, nextDayAfterCutoffMs)
 
         return SettlementComputation(
             effectiveCutoffMs = effectiveCutoffMs,
             nextPeriodStartMs = nextPeriodStartMs,
             openingBaselineTxToInsert = openingBaselineTx,
             settlementAmount = MoneyUtils.roundMoney2(netSettlementBalance),
-            priorStartMidnightMs = startMidnightMs
+            priorStartMidnightMs = effectiveStartMidnightMs
         )
     }
 
@@ -603,7 +628,7 @@ object SalaryCalculationEngine {
 
         val activeLeaves = leaves.filter { !it.isDeleted }
         val activeHistories = salaryHistories.filter { !it.isDeleted }
-        val openingTx = activeAll.firstOrNull { it.type == "OPENING_BALANCE" }
+        val openingTx = activeAll.filter { it.type == "OPENING_BALANCE" }.minByOrNull { it.timestamp }
         val firstSettlementMs = settlementTxs.first().timestamp
 
         val initialOpening = openingTx?.amount ?: 0.0
@@ -620,6 +645,7 @@ object SalaryCalculationEngine {
 
         var prevOpening = initialOpening
         var prevStartMs = initialStartMs
+        var prevSettlementEndMs: Long? = null
 
         val updatedSettlements = mutableListOf<Transaction>()
         var finalSettlementNet = initialOpening
@@ -629,6 +655,9 @@ object SalaryCalculationEngine {
         for (sTx in settlementTxs) {
             val sCutoffMs = sTx.timestamp
             val isLockedSettlement = !sTx.lockedClosureUuid.isNullOrBlank() ||
+                lockedClosures.any {
+                    it.isLocked && (it.clientUuid == sTx.clientUuid || it.settlementTxUuid == sTx.clientUuid)
+                } ||
                 (latestLockedCutoffMs != null && sCutoffMs <= latestLockedCutoffMs)
 
             val cutoffMidnightMs = startOfDayMs(sCutoffMs)
@@ -636,6 +665,7 @@ object SalaryCalculationEngine {
                 // Phase 8 immutability: NEVER recalculate or alter a settlement inside a closed period
                 finalSettlementNet = sTx.amount
                 prevOpening = sTx.amount
+                prevSettlementEndMs = sCutoffMs
                 prevStartMs = Calendar.getInstance().apply {
                     timeInMillis = cutoffMidnightMs
                     add(Calendar.DAY_OF_YEAR, 1)
@@ -647,9 +677,14 @@ object SalaryCalculationEngine {
 
             latestSettlementWasLocked = false
             val startMidnightMs = startOfDayMs(prevStartMs)
+            val txStartMs = if (prevSettlementEndMs != null && prevSettlementEndMs!! < endOfDayMs(prevSettlementEndMs!!)) {
+                prevSettlementEndMs!! + 1L
+            } else {
+                startMidnightMs
+            }
 
             val activeTxList = activeAll.filter {
-                it.timestamp >= startMidnightMs &&
+                it.timestamp >= txStartMs &&
                     it.timestamp <= sCutoffMs &&
                     it.type != "SETTLEMENT" &&
                     it.type != "OPENING_BALANCE" &&
@@ -715,6 +750,7 @@ object SalaryCalculationEngine {
 
             finalSettlementNet = calculatedNetBalance
             prevOpening = calculatedNetBalance
+            prevSettlementEndMs = sCutoffMs
             prevStartMs = Calendar.getInstance().apply {
                 timeInMillis = cutoffMidnightMs
                 add(Calendar.DAY_OF_YEAR, 1)

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudQueue
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -107,6 +110,11 @@ fun AccountSyncDialog(
         } else {
             ""
         }
+    }
+    var selectedTab by remember { mutableStateOf(0) } // 0=الحساب, 1=المزامنة, 2=الدعوات
+    val tabScrollState = rememberScrollState()
+    LaunchedEffect(selectedTab) {
+        tabScrollState.scrollTo(0)
     }
     var inviteCopied by remember { mutableStateOf(false) }
     var inviteShareError by remember { mutableStateOf<String?>(null) }
@@ -199,8 +207,7 @@ fun AccountSyncDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Header
@@ -223,13 +230,13 @@ fun AccountSyncDialog(
                                 contentDescription = "حالة الاتصال بالسحابة",
                                 tint = statusColor,
                                 modifier = Modifier
-                                    .padding(10.dp)
-                                    .size(24.dp)
+                                    .padding(9.dp)
+                                    .size(22.dp)
                             )
                         }
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
-                                text = "الحساب والمزامنة السحابية",
+                                text = "الحساب والمزامنة",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.text
@@ -240,22 +247,92 @@ fun AccountSyncDialog(
                                     account?.accountLinked == true -> "مرتبط بالسحابة (يعمل بدون إنترنت)"
                                     else -> "وضع محلي على الجهاز فقط"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor
                             )
                         }
                     }
-                    TextButton(
+                    IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("account_sync_close_button")
+                        modifier = Modifier.testTag("account_sync_close_button")
                     ) {
-                        Text("إغلاق", color = colors.textSub, fontWeight = FontWeight.SemiBold)
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "إغلاق",
+                            tint = colors.textSub,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
 
-                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                // Segmented 3-Tab Switcher
+                val tabs = listOf(
+                    Triple(0, "الحساب", "account_sync_tab_account"),
+                    Triple(1, "المزامنة", "account_sync_tab_sync"),
+                    Triple(2, "الدعوات", "account_sync_tab_referrals")
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.bg,
+                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tabs.forEach { (idx, label, tag) ->
+                            val isSelected = selectedTab == idx
+                            Surface(
+                                onClick = { selectedTab = idx },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) colors.surface else Color.Transparent,
+                                shadowElevation = if (isSelected) 2.dp else 0.dp,
+                                border = if (isSelected) BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag(tag)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) colors.text else colors.textMuted,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (idx == 1 && pendingCount > 0) {
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(AmberOrange, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Scrollable Tab Body
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(tabScrollState),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                if (selectedTab == 0) {
 
                 // SECTION 1: Subscription & Account Status Summary
                 Surface(
@@ -414,45 +491,8 @@ fun AccountSyncDialog(
                                 }
                             }
 
-                            HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(
-                                    Icons.Default.PhoneAndroid,
-                                    contentDescription = "رقم الهاتف المرتبط",
-                                    tint = if (linkedPhone.isNotBlank()) EmeraldGreen else colors.textMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "رقم الهاتف المرتبط",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textMuted
-                                    )
-                                    if (linkedPhone.isNotBlank()) {
-                                        PhoneWithCarrierBadge(
-                                            rawPhone = linkedPhone,
-                                            textStyle = MaterialTheme.typography.bodySmall,
-                                            textColor = colors.text
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "غير مرتبط بعد (مطلوب رقم يمني +967 موثق عبر SMS).",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.textMuted
-                                        )
-                                    }
-                                }
-                            }
-
                             if (account.isAuthenticatedUser) {
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
                                 PhoneLinkingSection(
                                     currentPhone = linkedPhone,
                                     isPhoneVerified = account.phoneVerified,
@@ -465,6 +505,43 @@ fun AccountSyncDialog(
                                     onConfirmPhoneLinkOtp = onConfirmPhoneLinkOtp,
                                     onCancelPhoneLink = onCancelPhoneLink
                                 )
+                            } else {
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        Icons.Default.PhoneAndroid,
+                                        contentDescription = "رقم الهاتف المرتبط",
+                                        tint = if (linkedPhone.isNotBlank()) EmeraldGreen else colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "رقم الهاتف المرتبط",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textMuted
+                                        )
+                                        if (linkedPhone.isNotBlank()) {
+                                            PhoneWithCarrierBadge(
+                                                rawPhone = linkedPhone,
+                                                textStyle = MaterialTheme.typography.bodySmall,
+                                                textColor = colors.text
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "غير مرتبط بعد (مطلوب رقم يمني +967 موثق عبر SMS).",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.textMuted
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
@@ -507,6 +584,82 @@ fun AccountSyncDialog(
                     }
                 }
 
+                // Account Management Actions (shown in Tab 0: الحساب)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenAuth,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_auth_from_sync_button")
+                    ) {
+                        Icon(Icons.Default.LockPerson, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = onOpenPlans,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_plans_from_sync_button")
+                    ) {
+                        Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "الباقات والاشتراك",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (account?.isAdmin == true && account.isAuthenticatedUser) {
+                    Button(
+                        onClick = onOpenAdminDashboard,
+                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("account_sync_admin_dashboard_button")
+                    ) {
+                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("فتح لوحة إدارة النظام", fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+
+                if (account?.isAuthenticatedUser == true) {
+                    OutlinedButton(
+                        onClick = { showSignOutConfirm = true },
+                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.6f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("sign_out_cloud_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                } // End Tab 0
+
+                if (selectedTab == 1) {
                 // SECTION 3: Cloud Sync & Backup (Clear, Non-Technical)
                 SectionCard(
                     title = "المزامنة والنسخ الاحتياطي",
@@ -760,6 +913,54 @@ fun AccountSyncDialog(
                     }
                 }
 
+                // Collapsible Technical Details (in Sync tab)
+                if (account != null) {
+                    TextButton(
+                        onClick = { showTechDetails = !showTechDetails },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .heightIn(min = 48.dp)
+                            .testTag("account_tech_details_toggle")
+                    ) {
+                        Text(
+                            text = if (showTechDetails) "إخفاء التفاصيل التقنية" else "تفاصيل تقنية للدعم الفني",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted
+                        )
+                    }
+                    AnimatedVisibility(visible = showTechDetails) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "إصدار التطبيق: ${account.appVersion.ifBlank { "غير معروف" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = "مرجع الجهاز: ${account.deviceId.take(12)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                                Text(
+                                    text = "مرجع الحساب: ${account.localUserId.take(12)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+                } // End Tab 1
+
+                if (selectedTab == 2) {
                 // SECTION 4: Referrals & Rewards (Clear Rules & Attribution)
                 run {
                     Surface(
@@ -959,125 +1160,8 @@ fun AccountSyncDialog(
                     }
                 }
 
-                // SECTION 5: Account Management Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onOpenAuth,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("open_auth_from_sync_button")
-                    ) {
-                        Icon(Icons.Default.LockPerson, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (account?.isAuthenticatedUser == true) "تبديل الحساب" else "تسجيل الدخول",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    FilledTonalButton(
-                        onClick = onOpenPlans,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("open_plans_from_sync_button")
-                    ) {
-                        Icon(Icons.Default.WorkspacePremium, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "الباقات والاشتراك",
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (account?.isAdmin == true && account.isAuthenticatedUser) {
-                    Button(
-                        onClick = onOpenAdminDashboard,
-                        colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("account_sync_admin_dashboard_button")
-                    ) {
-                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("فتح لوحة إدارة النظام", fontWeight = FontWeight.Bold, color = Color.White)
-                    }
-                }
-
-                if (account?.isAuthenticatedUser == true) {
-                    OutlinedButton(
-                        onClick = { showSignOutConfirm = true },
-                        border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("sign_out_cloud_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = CrimsonRed, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("تسجيل الخروج من الحساب السحابي", color = CrimsonRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-
-                // Collapsible Technical Details (hidden by default for clean user UX)
-                if (account != null) {
-                    TextButton(
-                        onClick = { showTechDetails = !showTechDetails },
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .heightIn(min = 48.dp)
-                            .testTag("account_tech_details_toggle")
-                    ) {
-                        Text(
-                            text = if (showTechDetails) "إخفاء التفاصيل التقنية" else "تفاصيل تقنية للدعم الفني",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted
-                        )
-                    }
-                    AnimatedVisibility(visible = showTechDetails) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.bg,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "إصدار التطبيق: ${account.appVersion.ifBlank { "غير معروف" }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted
-                                )
-                                Text(
-                                    text = "مرجع الجهاز: ${account.deviceId.take(12)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted
-                                )
-                                Text(
-                                    text = "مرجع الحساب: ${account.localUserId.take(12)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textMuted
-                                )
-                            }
-                        }
-                    }
-                }
+                } // End Tab 2
+                } // End Scrollable Tab Body
             }
         }
     }
