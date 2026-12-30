@@ -27,6 +27,8 @@
   .bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
   .bar button{background:var(--acc);color:#05130d;font-weight:700;padding:10px 16px}
   .bar button.alt{background:#20313f;color:var(--ink);font-weight:600}
+  #filters button{background:#20313f;color:var(--ink);font-weight:600;font-size:11.5px}
+  #filters button.on{background:var(--acc);color:#05130d}
 </style>
 </head>
 <body>
@@ -37,6 +39,14 @@
     <button id="dl-txt">⬇️ تحميل كل النصوص (TXT)</button>
     <button id="dl-json" class="alt">⬇️ تحميل نسخة JSON</button>
     <button id="dl-html" class="alt">⬇️ تحميل هذه الصفحة</button>
+  </div>
+  <div class="bar" id="filters">
+    <button data-g="all" class="on">الكل (29)</button>
+    <button data-g="sms">📩 SMS تلقائي (3)</button>
+    <button data-g="admin">👤 ترسلها الإدارة (7)</button>
+    <button data-g="auto">🔁 تلقائي + SMS (5)</button>
+    <button data-g="app">📱 داخل التطبيق (13)</button>
+    <button data-g="share">🔗 مشاركة (1)</button>
   </div>
 </header>
 <main id="list"></main>
@@ -85,15 +95,27 @@ const T = [
   ["DEVICE_UNLINKED","IN_APP","🔓 تم إلغاء ربط جهاز من حسابك\n• الجهاز: {DEVICE_NAME}\n{{?DATE}}📅 التاريخ: {DATE}\n{{/DATE}}\nفريق تطبيق حساب العامل الذكي"]
  ]]
 ];
+const GROUPS = {
+ OTP_ACTIVATION:'sms', OTP_PHONE_VERIFICATION:'sms', OTP_PASSWORD_RESET:'sms',
+ ADMIN_NOTIFICATION:'admin', ADMIN_GRANT_NOTIFICATION:'admin', ADMIN_REWARD_CUSTOM:'admin',
+ ADMIN_REWARD_DAYS:'admin', ADMIN_REWARD_PLAN:'admin', ADMIN_REWARD_POINTS:'admin',
+ REFERRAL_REWARD_GRANTED:'admin',
+ SUBSCRIPTION_ACTIVATED:'auto', SUBSCRIPTION_EXPIRED:'auto',
+ SUBSCRIPTION_EXPIRING_3_DAYS:'auto', SUBSCRIPTION_RENEWED:'auto', NEW_DEVICE_LOGIN:'auto',
+ REFERRAL_INVITATION:'share'
+};
+const GLABEL = {sms:'SMS تلقائي', admin:'ترسلها الإدارة', auto:'تلقائي + SMS', app:'داخل التطبيق', share:'مشاركة'};
 const list = document.getElementById('list');
 T.forEach(([cat,label,items])=>{
   const h=document.createElement('h2'); h.textContent=label; list.appendChild(h);
   items.forEach(([key,ch,body])=>{
     const c=document.createElement('div'); c.className='card'+(ch==='SMS'?' sms':'');
+    const g = GROUPS[key] || 'app';
+    c.dataset.g = g;
     const top=document.createElement('div'); top.className='top';
     const k=document.createElement('span'); k.className='key'; k.textContent=key;
     const right=document.createElement('span');
-    const b=document.createElement('span'); b.className='badge'+(ch==='SMS'?' sms':''); b.textContent=ch;
+    const b=document.createElement('span'); b.className='badge'+(ch==='SMS'?' sms':''); b.textContent=GLABEL[g];
     const btn=document.createElement('button'); btn.textContent='نسخ'; btn.style.marginRight='8px';
     btn.onclick=()=>{navigator.clipboard.writeText(body).then(()=>{btn.textContent='تم ✓';setTimeout(()=>btn.textContent='نسخ',1200)})};
     right.appendChild(b); right.appendChild(btn);
@@ -117,13 +139,23 @@ function asText(){
   T.forEach(([cat,label,items])=>{
     out += '## ' + label + '\n\n';
     items.forEach(([key,ch,body])=>{
-      out += '[' + key + ']  (' + ch + ')\n' + body + '\n';
+      out += '[' + key + ']  (' + ch + ' · ' + GLABEL[GROUPS[key]||'app'] + ')\n' + body + '\n';
       out += '-'.repeat(52) + '\n';
     });
     out += '\n';
   });
   return out;
 }
+document.querySelectorAll('#filters button').forEach(btn=>{
+  btn.onclick = () => {
+    document.querySelectorAll('#filters button').forEach(x=>x.classList.remove('on'));
+    btn.classList.add('on');
+    const g = btn.dataset.g;
+    document.querySelectorAll('.card').forEach(card=>{
+      card.style.display = (g==='all' || card.dataset.g===g) ? '' : 'none';
+    });
+  };
+});
 document.getElementById('dl-txt').onclick = () =>
   saveFile('templates-v4.txt', asText(), 'text/plain');
 document.getElementById('dl-json').onclick = () => {
