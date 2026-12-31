@@ -1,0 +1,1143 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>التقرير الهندسي — للمطورين</title><style>
+@page { size: A4; margin: 18mm 15mm; }
+body { font-family: "Segoe UI","Noto Naskh Arabic","Amiri",Tahoma,Arial,sans-serif; direction: rtl; text-align: right;
+       line-height: 1.85; color:#1b1f23; max-width: 980px; margin: 0 auto; padding: 28px 22px; background:#fff; }
+h1 { font-size: 2em; color:#0b3d5b; border-bottom: 4px solid #0b3d5b; padding-bottom:.3em; margin-top:1.6em; page-break-before: always; }
+h1:first-of-type { page-break-before: avoid; }
+h2 { font-size: 1.45em; color:#0b3d5b; margin-top:1.9em; border-right:6px solid #1f7a8c; padding-right:.5em; page-break-after: avoid; }
+h3 { font-size: 1.15em; color:#124e66; margin-top:1.4em; background:#f0f6f8; padding:.45em .6em; border-radius:6px; page-break-after: avoid; }
+h4 { font-size:1.02em; color:#124e66; }
+code { font-family: "Consolas","DejaVu Sans Mono",monospace; direction: ltr; unicode-bidi: embed; background:#eef2f4; padding:1px 4px; border-radius:4px; font-size:.88em; }
+pre { direction: ltr; text-align: left; background:#f6f8fa; border:1px solid #d7dde2; border-radius:8px; padding:12px 14px; overflow-x:auto; page-break-inside: avoid; }
+pre code { background:none; padding:0; }
+table { border-collapse: collapse; width:100%; margin:1.1em 0; font-size:.93em; page-break-inside: avoid; }
+th, td { border:1px solid #cfd8dd; padding:7px 9px; vertical-align: top; }
+th { background:#0b3d5b; color:#fff; font-weight:600; }
+tr:nth-child(even) td { background:#f7fafb; }
+blockquote { border-right:5px solid #f0a500; background:#fff8e6; margin:1.1em 0; padding:.7em 1em; border-radius:6px; }
+hr { border:none; border-top:1px solid #d7dde2; margin:2em 0; }
+ul, ol { padding-right:1.6em; }
+li { margin:.32em 0; }
+a { color:#1f7a8c; }
+.toc { background:#f7fafb; border:1px solid #d7dde2; border-radius:8px; padding:14px 22px; page-break-after: always; }
+.toc ul { list-style:none; padding-right:0; }
+.toc > ul > li { font-weight:600; margin-top:.4em; }
+.print-hint { background:#e8f4ea; border:1px solid #b7d8bf; border-radius:8px; padding:10px 14px; margin:16px 0; font-size:.92em; }
+@media print { .print-hint { display:none; } body { padding:0; } }
+</style></head><body>
+<div class="print-hint">💡 للحصول على نسخة PDF قابلة للإرسال: اضغط <b>Ctrl+P</b> (أو ⌘+P) ثم اختر «حفظ كـ PDF» — ستُنسّق الصفحات تلقائياً بحجم A4.</div>
+<div class="toc"><div class="toc"><span class="toctitle">فهرس المحتويات</span><ul>
+<li><a href="#0">0) كيف تقرأ هذا التقرير</a></li>
+<li><a href="#1">1) البطاقة التقنية</a></li>
+<li><a href="#2">2) خريطة التغطية الدقيقة</a><ul>
+<li><a href="#21-100">2.1 مقروء سطراً بسطر (100%)</a></li>
+<li><a href="#22-6090">2.2 مقروء دالة بدالة + مقاطع كثيفة (≈60–90%)</a></li>
+<li><a href="#23">2.3 فحص آلي شامل + قراءة موجَّهة (واجهة)</a></li>
+</ul>
+</li>
+<li><a href="#3">3) المنهجية (قابلة لإعادة التشغيل)</a><ul>
+<li><a href="#31">3.1 نتائج المسح الآلي الأساسية</a></li>
+</ul>
+</li>
+<li><a href="#4-p0">4) P0 — أعطال حرجة (فقدان/تلف بيانات، انحراف مالي، تعطّل مزامنة)</a><ul>
+<li><a href="#dev-001-close_worker_period-sql-close_account_period">DEV-001 — دالة الإقفال close_worker_period غير موجودة في SQL، وتوقيعها في التطبيق يخالف close_account_period [آلي]</a></li>
+<li><a href="#dev-002-syncstate">DEV-002 — syncState في الجداول الفرعية لا يُحدَّث أبداً؛ الدالة موجودة ولا تُستدعى [آلي]</a></li>
+<li><a href="#dev-003-android-sql">DEV-003 — لا يوجد أي مسار لفتح/تصحيح إقفال خاطئ (في Android أو SQL) [آلي]</a></li>
+<li><a href="#dev-004">DEV-004 — دمج النسخ يتعامل مع الصفوف بمفتاح «الثانية + المبلغ + الوصف» ثم يحذف «التكرارات» حذفاً نهائياً [قراءة]</a></li>
+<li><a href="#dev-005">DEV-005 — استرجاع السحابة يعيد إدخال حركات مفقودة داخل فترة مقفلة [قراءة]</a></li>
+<li><a href="#dev-006">DEV-006 — فشل الإقفال بعد نجاح جزئي للدفعة يُبتلع بلا إعادة محاولة ولا إشعار [قراءة]</a></li>
+<li><a href="#dev-007-txpayload-locked_closure_uuid">DEV-007 — txPayload لا يرسل locked_closure_uuid بينما النسخة الاحتياطية ترسله [قراءة]</a></li>
+<li><a href="#dev-008-android-sql">DEV-008 — مساران مختلفان لإنشاء الإقفال (Android يمنع، SQL يقبل) [قراءة]</a></li>
+<li><a href="#dev-009-json-salaryviewmodel">DEV-009 — استيراد JSON القديم داخل SalaryViewModel يحذف كل الحركات ثم يُدخلها في حلقة غير معاملاتية (كود ميت خطِر) [آلي]</a></li>
+<li><a href="#dev-010-pin">DEV-010 — استيراد نسخة قديمة يمكن أن يفرض PIN لا يعرفه المستخدم [قراءة]</a></li>
+<li><a href="#dev-011">DEV-011 — استعادة نسخة تُسقط قفل التطبيق بلا إشعار [قراءة]</a></li>
+<li><a href="#dev-012-startdate">DEV-012 — إجازة بلا startDate في نسخة تالفة/قديمة تبتلع كل أيام العمل [قراءة]</a></li>
+<li><a href="#dev-013-gzipzip">DEV-013 — فك ضغط gzip/zip بلا أي حد للحجم أو عدد المدخلات (قنبلة ضغط) [قراءة]</a></li>
+<li><a href="#dev-014">DEV-014 — نسخ الملف بالكامل إلى الكاش قبل التحقق، بلا سقف حجم [قراءة]</a></li>
+<li><a href="#dev-015">DEV-015 — ملف نسخة ناقص الحقول يُستعاد بنجاح بقيم مُختلقة [قراءة]</a></li>
+<li><a href="#dev-016">DEV-016 — التحقق بعد التصدير يتحقق من «عدد العمال» فقط [قراءة]</a></li>
+<li><a href="#dev-017-captureliveworkersnapshot">DEV-017 — captureLiveWorkerSnapshot يُسقط عاملاً كاملاً بصمت [قراءة]</a></li>
+<li><a href="#dev-018-hard-delete">DEV-018 — الحذف الفعلي (hard delete) متاح عبر طبقة البيانات والواجهة [قراءة]</a></li>
+<li><a href="#dev-019">DEV-019 — خلط العملات في مجموع واحد (لا حقل عملة في الحركة) [آلي]</a></li>
+<li><a href="#dev-020">DEV-020 — إقفال بمبلغ مختلف عن الذي رآه المستخدم، ثم لا يمكن تصحيحه [قراءة]</a></li>
+</ul>
+</li>
+<li><a href="#5-p1">5) P1 — أخطاء حسابية وسلوك مضلِّل</a><ul>
+<li><a href="#dev-021-30">DEV-021 — الراتب اليومي = الشهري ÷ 30 دائماً [قراءة]</a></li>
+<li><a href="#dev-022">DEV-022 — احتساب يوم اليوم كاملاً من منتصف الليل</a></li>
+<li><a href="#dev-023">DEV-023 — الغيابات القديمة تُقيَّم بسعر اليوم الحالي</a></li>
+<li><a href="#dev-024">DEV-024 — الجدول الأسبوعي لا يوقف الاستحقاق</a></li>
+<li><a href="#dev-025">DEV-025 — غياب بلا «لقطة شفت» يُستبعد من الحساب كلياً</a></li>
+<li><a href="#dev-026">DEV-026 — حساب الأيام بالتوقيت المحلي وقسمة ثابتة</a></li>
+<li><a href="#dev-027-stopworkdate">DEV-027 — الحركات بعد stopWorkDate ومستقبل التاريخ</a></li>
+<li><a href="#dev-028-int">DEV-028 — عرض المال مبتوراً وفيض Int</a></li>
+<li><a href="#dev-029">DEV-029 — تواريخ بأرقام هندية في العرض والملفات</a></li>
+<li><a href="#dev-030">DEV-030 — تنبيه يومي واحد لكل العمال</a></li>
+<li><a href="#dev-031">DEV-031 — حذف الصرف اليومي يُسجَّل في تفضيلات محلية فقط</a></li>
+<li><a href="#dev-032">DEV-032 — استحقاق العمل بالقطعة والغياب</a></li>
+<li><a href="#dev-033">DEV-033 — التحقق من الجدول لا يطابق رسالته</a></li>
+<li><a href="#dev-034">DEV-034 — جدول أيام الإجازة المفتوحة</a></li>
+<li><a href="#dev-035-tointoptdouble">DEV-035 — toInt()/optDouble على أرقام غير محدودة</a></li>
+<li><a href="#dev-036-updatedat-resolvedailyrateforday">DEV-036 — ترتيب أولوية updatedAt عند تعارض resolveDailyRateForDay</a></li>
+<li><a href="#dev-037">DEV-037 — مجموع المبالغ قبل التقريب</a></li>
+<li><a href="#dev-038-pdf">DEV-038 — تقارير PDF ترث كل أخطاء المحرك</a></li>
+</ul>
+</li>
+<li><a href="#6-p1p2">6) P1/P2 — الأمان والخصوصية</a><ul>
+<li><a href="#dev-040">DEV-040 — قواعد بيانات العمال غير مستثناة من النسخ السحابي، وغير مشفّرة [قراءة]</a></li>
+<li><a href="#dev-041-apk">DEV-041 — مفتاح تشفير احتياطي ثابت مكتوب داخل APK [قراءة]</a></li>
+<li><a href="#dev-042">DEV-042 — فشل فك التشفير = تسجيل خروج صامت [قراءة]</a></li>
+<li><a href="#dev-043-pin-4-pbkdf2-12000">DEV-043 — رمز PIN من 4 أرقام بـPBKDF2 12,000 فقط، وبيانات غير مشفّرة [قراءة]</a></li>
+<li><a href="#dev-044-fileprovider">DEV-044 — FileProvider يشارك جذر التخزين [قراءة]</a></li>
+<li><a href="#dev-045-boot_completed">DEV-045 — BOOT_COMPLETED مُصدَّر ينفّذ عملاً خلفياً [قراءة]</a></li>
+<li><a href="#dev-046-gemini-apk">DEV-046 — مفتاح Gemini مضمَّن في APK [قراءة]</a></li>
+<li><a href="#dev-047">DEV-047 — تحديث التطبيق بلا تحقق من التوقيع، ورابط احتياطي لحساب آخر [قراءة]</a></li>
+<li><a href="#dev-048-apk">DEV-048 — لوحة إدارة كاملة داخل APK العام [قراءة]</a></li>
+<li><a href="#dev-049-anon">DEV-049 — قراءة عامة (anon) لجدولي التسعير/التجربة [آلي]</a></li>
+<li><a href="#dev-050-debug-ci">DEV-050 — بناء Debug بمفتاح مؤقت في CI [قراءة]</a></li>
+</ul>
+</li>
+<li><a href="#7-sql">7) قاعدة البيانات وSQL</a><ul>
+<li><a href="#dev-060-message_templates-create-table">DEV-060 — جدول message_templates مُستخدَم ومُنح بلا CREATE TABLE في المستودع (انحراف مخطط) [آلي]</a></li>
+<li><a href="#dev-061-trial_install_registry-rls">DEV-061 — trial_install_registry: RLS بلا سياسات — مقصود، ليس خطأ [آلي]</a></li>
+<li><a href="#dev-062-process_sync_batch-account_closure-dev-008">DEV-062 — process_sync_batch يقبل ACCOUNT_CLOSURE رغم أن العميل لا يرسلها (مسار مزدوج) — انظر DEV-008.</a></li>
+<li><a href="#dev-063">DEV-063 — بوابة التحقق من الهاتف تُؤجّل الأحداث بلا سقف ولا تقادم [قراءة]</a></li>
+<li><a href="#dev-064-utc">DEV-064 — تفسير تواريخ الخادم كأنها UTC دائماً [قراءة]</a></li>
+<li><a href="#dev-065">DEV-065 — اسم قاعدة البيانات يُشتق من اسم العامل بلا تعقيم [قراءة]</a></li>
+<li><a href="#dev-066">DEV-066 — الهجرات سليمة كتصميم لكن تحتاج تحققاً [قراءة]</a></li>
+<li><a href="#dev-067-wal">DEV-067 — نسخ WAL أثناء الهجرة القديمة غير ذرّي [قراءة]</a></li>
+</ul>
+</li>
+<li><a href="#8">8) جودة الكود، كود ميت، وتكرار</a><ul>
+<li><a href="#dev-070-main">DEV-070 — دوال معرّفة بلا أي مُستدعٍ في main [آلي]</a></li>
+<li><a href="#dev-071-98-catch">DEV-071 — 98 catch صامت [آلي]</a></li>
+<li><a href="#dev-072-20">DEV-072 — 20 !! [آلي]</a></li>
+<li><a href="#dev-073">DEV-073 — تكرار وظيفي في مسارات الاستعادة [قراءة]</a></li>
+<li><a href="#dev-074-operationscount">DEV-074 — operationsCount بمعانٍ مختلفة [قراءة]</a></li>
+</ul>
+</li>
+<li><a href="#9">9) تصحيحات على تقرير سابق (شفافية)</a></li>
+<li><a href="#10">10) ما لم يُتحقق منه (يحتاج تشغيلاً)</a></li>
+<li><a href="#11">11) خطة عمل مقترحة (بالترتيب)</a><ul>
+<li><a href="#1-p0">الأسبوع 1 — P0 (لا إصدار قبلها)</a></li>
+<li><a href="#2-p0p1">الأسبوع 2 — P0/P1 (سلامة الأرقام)</a></li>
+<li><a href="#3-p1">الأسبوع 3 — P1 (سلوك/واجهة)</a></li>
+<li><a href="#4-p2">الأسبوع 4 — P2 (دين تقني)</a></li>
+<li><a href="#_2">اختبارات مطلوبة (لمنع الانحدار)</a></li>
+</ul>
+</li>
+<li><a href="#12">12) جدول مرجعي سريع (كل البنود)</a></li>
+<li><a href="#13">13) ملاحظة ختامية</a></li>
+</ul>
+</div>
+</div>
+<h1 id="_1">تقرير تدقيق هندسي شامل — تطبيق «حساب العامل الذكي»</h1>
+<p><strong>الجمهور المستهدف:</strong> مطورو المشروع (Android + Supabase)
+<strong>الفرع المدقَّق:</strong> <code>arena/c278579c-smart-worker-account</code> @ <code>ce64ace</code> (مقابل <code>main</code>)
+<strong>تاريخ التدقيق:</strong> 2026-12-30
+<strong>نوع التدقيق:</strong> تدقيق ساكن (Static) — قراءة كود + مسح آلي. <strong>لا يوجد أي تعديل على الكود.</strong>
+<strong>بيئة التدقيق:</strong> مستودع Git فقط، بدون JDK / Gradle / Android SDK / وصول لقاعدة الإنتاج.</p>
+<hr />
+<h2 id="0">0) كيف تقرأ هذا التقرير</h2>
+<table>
+<thead>
+<tr>
+<th>الرمز</th>
+<th>المعنى</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>P0</strong></td>
+<td>يجب الإصلاح قبل أي إصدار. يسبب فقدان بيانات، أو انحراف مالي، أو تعطّل مزامنة.</td>
+</tr>
+<tr>
+<td><strong>P1</strong></td>
+<td>يسبب أرقاماً خاطئة أو سلوكاً مضلِّلاً. يحتاج إصلاحاً في الدورة القادمة.</td>
+</tr>
+<tr>
+<td><strong>P2</strong></td>
+<td>دين تقني / كود ميت / مخاطر مستقبلية.</td>
+</tr>
+<tr>
+<td><strong>[آلي]</strong></td>
+<td>مُثبت بأمر أو سكربت (يمكنك إعادة تشغيله — انظر §3).</td>
+</tr>
+<tr>
+<td><strong>[قراءة]</strong></td>
+<td>مُثبت بقراءة يدوية للكود مع رقم السطر.</td>
+</tr>
+<tr>
+<td><strong>[تشغيل]</strong></td>
+<td>لا يمكن إثباته إلا بتشغيل التطبيق/الخادم — مذكور في §11.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>ملاحظة أمانة علمية:</strong> هذا التقرير <strong>لا يدّعي</strong> أنه قرأ كل سطر في المستودع. §2 يعطيك خريطة دقيقة لما قُرئ سطراً بسطر، وما فُحص بالأنماط، وما لم يُغطَّ. البنود أدناه مبنية على أدلة محددة (ملف:سطر) وليست تخمينات.</p>
+<hr />
+<h2 id="1">1) البطاقة التقنية</h2>
+<table>
+<thead>
+<tr>
+<th>العنصر</th>
+<th>القيمة</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>الحزمة</td>
+<td><code>com.aistudio.salarycompanion.arifi</code></td>
+</tr>
+<tr>
+<td>الإصدار</td>
+<td><code>versionCode 133</code> / <code>1.3.3</code></td>
+</tr>
+<tr>
+<td>SDK</td>
+<td>compile 36 / target 35 / min 24</td>
+</tr>
+<tr>
+<td>الواجهة</td>
+<td>Jetpack Compose (RTL عربي)</td>
+</tr>
+<tr>
+<td>التخزين المحلي</td>
+<td>Room 21 (قاعدة <strong>منفصلة لكل عامل</strong>) + SharedPreferences</td>
+</tr>
+<tr>
+<td>السحابة</td>
+<td>Supabase (Auth + Postgres + RLS + RPC) + Edge Functions (Deno/TS)</td>
+</tr>
+<tr>
+<td>المزامنة</td>
+<td>طابور محلي (outbox) + LWW على <code>updated_at_ms</code></td>
+</tr>
+<tr>
+<td>النسخ الاحتياطي</td>
+<td><code>.json.gz</code> (V2) + <code>.zip</code> + <code>.db</code> + <code>.json</code> قديم</td>
+</tr>
+<tr>
+<td>Dependencies بارزة</td>
+<td>Room, Compose, OkHttp/Retrofit, AdMob, SpeechRecognizer, Biometric</td>
+</tr>
+<tr>
+<td>الاختبارات</td>
+<td>52 ملفاً / <strong>293</strong> اختباراً (<code>app/src/test</code>) — <strong>لم تُنفَّذ في هذه البيئة</strong></td>
+</tr>
+<tr>
+<td>CI</td>
+<td><code>build-debug-apk.yml</code> (يشغّل <code>testDebugUnitTest</code>) و<code>release-apk.yml</code></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="2">2) خريطة التغطية الدقيقة</h2>
+<h3 id="21-100">2.1 مقروء <strong>سطراً بسطر</strong> (100%)</h3>
+<table>
+<thead>
+<tr>
+<th>الملف</th>
+<th>الأسطر</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>data/Entities.kt</code></td>
+<td>177</td>
+</tr>
+<tr>
+<td><code>data/Dao.kt</code></td>
+<td>253</td>
+</tr>
+<tr>
+<td><code>data/AppDatabase.kt</code></td>
+<td>838</td>
+</tr>
+<tr>
+<td><code>data/SalaryRepository.kt</code></td>
+<td>368</td>
+</tr>
+<tr>
+<td><code>util/SalaryCalculationEngine.kt</code></td>
+<td>774</td>
+</tr>
+<tr>
+<td><code>util/LeaveUtils.kt</code></td>
+<td>123</td>
+</tr>
+<tr>
+<td><code>util/AbsenceUtils.kt</code></td>
+<td>122</td>
+</tr>
+<tr>
+<td><code>util/SecurePrefsHelper.kt</code></td>
+<td>185</td>
+</tr>
+<tr>
+<td><code>sync/MoneyUtils.kt</code></td>
+<td>143</td>
+</tr>
+<tr>
+<td><code>sync/SyncDao.kt</code></td>
+<td>113</td>
+</tr>
+<tr>
+<td><code>backup/CompressedJsonBackupCodec.kt</code></td>
+<td>905</td>
+</tr>
+<tr>
+<td><code>backup/BackupManager.kt</code></td>
+<td>3132</td>
+</tr>
+<tr>
+<td><code>AndroidManifest.xml</code>, <code>res/xml/*.xml</code>, <code>app/build.gradle.kts</code>, <code>build.gradle.kts</code>, <code>settings.gradle.kts</code>, <code>.github/workflows/*.yml</code></td>
+<td>~600</td>
+</tr>
+</tbody>
+</table>
+<h3 id="22-6090">2.2 مقروء <strong>دالة بدالة + مقاطع كثيفة</strong> (≈60–90%)</h3>
+<table>
+<thead>
+<tr>
+<th>الملف</th>
+<th>الأسطر</th>
+<th>ما لم يُقرأ بالكامل</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sync/SyncManager.kt</code></td>
+<td>5529</td>
+<td>أجسام دوال مساعدة متوسطة الخطورة (نمط الفحص الآلي غطّاها)</td>
+</tr>
+<tr>
+<td><code>sync/SupabaseClient.kt</code></td>
+<td>4081</td>
+<td>بعض دوال التحليل/البناء المساعدة</td>
+</tr>
+<tr>
+<td><code>viewmodel/SalaryViewModel.kt</code></td>
+<td>6220</td>
+<td>أجزاء واجهة/تحويل نصوص (مسارات المال/الحذف/الاستعادة قُرئت)</td>
+</tr>
+<tr>
+<td><code>util/PdfPrintHelper.kt</code></td>
+<td>2431</td>
+<td>تنسيق التصميم (منطق الأرقام قُرئ)</td>
+</tr>
+<tr>
+<td><code>util/WorkScheduleModels.kt</code></td>
+<td>~480</td>
+<td>أجزاء عرض</td>
+</tr>
+<tr>
+<td><code>supabase/migrations/20261230_mandatory_yemen_phone_verification.sql</code></td>
+<td>1816</td>
+<td>بعض الفروع الفرعية</td>
+</tr>
+<tr>
+<td><code>supabase/migrations/20261227_phase8_account_closures.sql</code></td>
+<td>1080+</td>
+<td>أجزاء إنشاء الفهارس</td>
+</tr>
+<tr>
+<td><code>supabase/schema_phase2_subscriptions.sql</code></td>
+<td>3373</td>
+<td>أجزاء الدفع/الإحالات</td>
+</tr>
+</tbody>
+</table>
+<h3 id="23">2.3 فحص آلي شامل + قراءة موجَّهة (واجهة)</h3>
+<p><code>ui/</code> = 15 ملفاً / <strong>~29,800 سطر</strong> — فُحصت بأنماط (حذف، <code>!!</code>، <code>catch</code>، <code>Locale</code>، <code>toInt()</code>، <code>remember</code>، <code>LaunchedEffect</code>) مع قراءة المقاطع المشتبهة. <strong>لم تُقرأ سطراً بسطر.</strong></p>
+<table>
+<thead>
+<tr>
+<th>ملف</th>
+<th>أسطر</th>
+<th>دوال</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ui/SalaryApp.kt</code></td>
+<td>13,627</td>
+<td>49</td>
+</tr>
+<tr>
+<td><code>ui/SubscriptionAndAuthDialogs.kt</code></td>
+<td>2,135</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>ui/AdminDashboardDialog.kt</code></td>
+<td>1,936</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>ui/PhoneAuthComponents.kt</code></td>
+<td>1,805</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>ui/OnboardingAndEnterpriseUi.kt</code></td>
+<td>1,710</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>ui/AccountSyncDialog.kt</code></td>
+<td>1,325</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>ui/AdminDashboardSubDialogs.kt</code></td>
+<td>1,083</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>ui/BackupRestoreDialogs.kt</code></td>
+<td>1,081</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>ui/WorkShiftManagementDialog.kt</code></td>
+<td>856</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>ui/AdminReferralRewardModal.kt</code></td>
+<td>853</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>ui/AdminReferralsTab.kt</code></td>
+<td>607</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>ui/MandatoryPhoneLinkScreen.kt</code></td>
+<td>539</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>ui/AdminWorkerAccountsTab.kt</code></td>
+<td>535</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>ui/OperationStatusFeedbackOverlay.kt</code></td>
+<td>359</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>ui/LaunchSplashOverlay.kt</code></td>
+<td>242</td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>الخلاصة:</strong> كل طبقات المنطق (بيانات، حسابات، نسخ، مزامنة، SQL الأساسي) مغطاة بعمق. الواجهة مغطاة بالأنماط + المقاطع الحساسة.</p>
+<hr />
+<h2 id="3">3) المنهجية (قابلة لإعادة التشغيل)</h2>
+<pre><code class="language-bash"># 1) توقيعات RPC: ما يستدعيه Android مقابل ما تعرّفه SQL
+grep -rhoE 'callRpc\([^,]*, *&quot;[a-z0-9_]+&quot;' app/src/main/java | grep -oE '&quot;[a-z0-9_]+&quot;' | tr -d '&quot;' | sort -u
+grep -rhoiE 'CREATE OR REPLACE FUNCTION [a-z0-9_.]+' supabase/ | sed 's/.*\.//' | sort -u
+
+# 2) الدوال المعرّفة بلا أي مُستدعٍ (كود ميت)
+for fn in markTransactionsSynced buildFullBackupZipInternal restoreBackupJson; do
+  echo &quot;$fn: $(grep -rn &quot;$fn&quot; app/src/main/java --include=*.kt | grep -v 'fun ' | wc -l) callers&quot;
+done
+
+# 3) catch صامت (لا Log ولا throw ولا رسالة)
+#    (سكربت Python في §3.1)
+
+# 4) RLS: الجداول مقابل السياسات مقابل المنح
+#    (سكربت Python في §3.2)
+
+# 5) تنسيقات المال/التواريخ
+grep -rn 'simpleDateFormat\|SimpleDateFormat(' app/src/main/java | grep -c 'Locale(&quot;ar&quot;)'
+grep -rn '\.toInt()' app/src/main/java/com/example/ui/SalaryApp.kt | head
+
+# 6) محاولة البناء/الاختبار (تفشل هنا لغياب JDK)
+./gradlew :app:testDebugUnitTest --stacktrace
+</code></pre>
+<h3 id="31">3.1 نتائج المسح الآلي الأساسية</h3>
+<table>
+<thead>
+<tr>
+<th>المؤشر</th>
+<th>النتيجة</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>!!</code> (non-null assertion)</td>
+<td><strong>20</strong> (منها <strong>1 إيجابية كاذبة</strong>: <code>SalaryApp.kt:1718</code> داخل نص)</td>
+</tr>
+<tr>
+<td><code>catch</code> صامت/فارغ</td>
+<td><strong>98</strong> (أعلاها <code>SupabaseClient</code> 19، <code>BackupManager</code> 11، <code>SyncManager</code> 11، <code>AppDatabase</code> 9، <code>LicenseSecurityManager</code> 6، <code>AppIntegrityHelper</code> 5)</td>
+</tr>
+<tr>
+<td><code>GlobalScope</code> / <code>runBlocking</code> / <code>Thread.sleep</code></td>
+<td><strong>0</strong> (نقطة إيجابية)</td>
+</tr>
+<tr>
+<td><code>String.format</code> بلا <code>Locale.US</code></td>
+<td><strong>0</strong> فعلياً (التزام جيد)</td>
+</tr>
+<tr>
+<td><code>SimpleDateFormat</code></td>
+<td><strong>21</strong>، كلها <code>Locale("ar")</code>، صفر <code>DateTimeFormatter</code></td>
+</tr>
+<tr>
+<td><code>BigDecimal</code></td>
+<td><strong>2</strong> (كلها في <code>MoneyUtils</code>) مقابل <code>Double</code> في كل المشروع</td>
+</tr>
+<tr>
+<td><code>@Query</code> في Room</td>
+<td><strong>87</strong> (منها <strong>54</strong> بـ<code>SELECT *</code>)</td>
+</tr>
+<tr>
+<td>دوال RPC في Android / الموجودة في SQL</td>
+<td><strong>25 / 24</strong></td>
+</tr>
+<tr>
+<td>جداول SQL / مفعّلة RLS / بلا أي سياسة</td>
+<td><strong>25 / 25 / 1</strong> (<code>trial_install_registry</code> — مقصود)</td>
+</tr>
+<tr>
+<td>جداول مذكورة في المنح/السياسات بلا <code>CREATE TABLE</code></td>
+<td><strong>1</strong> (<code>message_templates</code>)</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="4-p0">4) P0 — أعطال حرجة (فقدان/تلف بيانات، انحراف مالي، تعطّل مزامنة)</h2>
+<h3 id="dev-001-close_worker_period-sql-close_account_period">DEV-001 — دالة الإقفال <code>close_worker_period</code> غير موجودة في SQL، وتوقيعها في التطبيق يخالف <code>close_account_period</code> <code>[آلي]</code></h3>
+<p><strong>الموضع:</strong> <code>sync/SupabaseClient.kt:2777-2833</code> ← <code>supabase/migrations/20261227_phase8_account_closures.sql:215-321</code>
+<strong>الدليل:</strong></p>
+<ul>
+<li>التطبيق: <code>callRpc(session, "close_worker_period", params)</code> والوسائط:
+  <code>p_local_user_id, p_device_id, p_local_worker_key, p_close_uuid, p_period_start_ms, p_period_end_ms, p_opening_balance, p_closing_balance, p_currency, p_work_mode, p_snapshot</code> (السطور 2801-2812).</li>
+<li>SQL: <code>public.close_account_period(p_local_user_id, p_device_id, p_client_uuid, p_local_worker_key, p_period_start_ms, p_period_end_ms, p_net_balance_carried_forward, p_earned_total, p_spending_total, p_draw_total, p_deposit_total, p_absence_deduction_total, p_settlement_tx_uuid, p_note)</code> (السطور 215-229).</li>
+<li>نتيجة المقارنة الآلية: <strong>24 من 25</strong> دالة موجودة، والمفقودة الوحيدة هي <code>close_worker_period</code>.</li>
+</ul>
+<p><strong>السيناريو:</strong> أي عملية «إقفال شهر/فترة» من التطبيق → PostgREST يعيد <code>PGRST202 function not found</code> (أو 404) → <code>TransportCallResult.HttpError</code>.
+<strong>الأثر:</strong> مسار الإقفال هو <strong>حاجز (barrier)</strong> في <code>SyncManager.kt:621-622</code>؛ فشله يعني بقاء <code>earliestClosure.id</code> ثابتاً و<strong>حجب كل الأحداث ذات <code>id</code> أكبر إلى الأبد</strong> (<code>SyncManager.kt:487-845</code>). النتيجة: توقف المزامنة الكامل بعد أول إقفال، ونمو الطابور، وبيانات على الجهاز لا تصل السحابة.
+<strong>اتجاه الإصلاح:</strong> حسم الاسم على الخادم الحقيقي أولاً (<code>select proname, pg_get_function_arguments(oid) from pg_proc where proname like 'close%'</code>)، ثم توحيده في جهة العميل <strong>و</strong> المستودع، بما يشمل أسماء الوسائط والجداول (<code>period_closures</code> مقابل <code>account_closures</code> — <code>util/AccountClosureModels.kt:15-16</code>).</p>
+<hr />
+<h3 id="dev-002-syncstate">DEV-002 — <code>syncState</code> في الجداول الفرعية لا يُحدَّث أبداً؛ الدالة موجودة ولا تُستدعى <code>[آلي]</code></h3>
+<p><strong>الموضع:</strong> <code>data/Dao.kt:44-45</code> (<code>markTransactionsSynced</code>) مقابل <code>sync/SyncDao.kt:60</code> (<code>markSynced</code> للطابور فقط)
+<strong>الدليل:</strong> البحث عن أي استدعاء لـ<code>markTransactionsSynced</code> في <code>app/src/main/java</code> = <strong>صفر</strong> (الدالة معرّفة فقط).</p>
+<p><strong>الأثر (ثلاثي):</strong>
+1. كل الصفوف تبقى <code>syncState = "PENDING"</code> بعد نجاح المزامنة (أكاذيب في الواجهة + إحصاءات خاطئة).
+2. <code>backfillExistingWorkersToQueue</code> (<code>SyncManager.kt:279-346</code>) يعيد إدراجها في كل تشغيل → <strong>دفع مكرر دائم</strong>.
+3. LWW في <code>recoverCloudWorkersIntoLocalRoomWithOutcome</code> يستخدم <code>existing.syncState != "PENDING"</code> كشرط كسر تعادل (<code>SyncManager.kt:~3800</code> فصاعداً) ⇒ صف <strong>متزامَن فعلاً</strong> يُعامل كأنه محلي غير مؤكَّد، فيُستبدل ببيانات سحابية أقدم.</p>
+<p><strong>اتجاه الإصلاح:</strong> استدعاء <code>markTransactionsSynced(ackedUuids)</code> (ومثيلاتها لكل الجداول) بعد كل <code>acked_event_ids</code>، أو توحيد الحالة في طبقة واحدة.</p>
+<hr />
+<h3 id="dev-003-android-sql">DEV-003 — لا يوجد أي مسار لفتح/تصحيح إقفال خاطئ (في Android أو SQL) <code>[آلي]</code></h3>
+<p><strong>الدليل:</strong> بحث شامل عن <code>reopen|unlockClosure|isLocked = false|deleteClosure|removeClosure</code> في <code>app/src/main/java</code> = <strong>صفر نتائج</strong>.
+وفي SQL: <code>ACCOUNT_CLOSURE</code> غير قابل للتعديل/الحذف داخل <code>process_sync_batch</code>، والمُشغّل <code>prevent_locked_period_tx_mutation</code> (<code>20261227_phase8_account_closures.sql:138-210</code>) يرفض تعديل/حذف أي حركة <code>tx_timestamp &lt;= MAX(period_end_ms)</code>.</p>
+<p><strong>الأثر:</strong> خطأ واحد في الإقفال (بسبب DEV-020/DEV-021) يجمّد الحساب نهائياً: لا تصحيح، لا حذف، ولا إعادة تصفية. الخيار الوحيد للمستخدم: حذف العامل = فقدان كل تاريخه.
+<strong>اتجاه الإصلاح:</strong> مسار إداري مُدقَّق (audit-logged) لإبطال إقفال: <code>reopen_account_period(uuid, reason)</code> يضبط <code>is_locked=false</code>، ويُرخّص المُشغّل عبر <code>current_setting('app.closure_reopen')</code>، مع قيد صلاحية + <code>admin_actions</code> + نافذة زمنية (مثلاً 24 ساعة).</p>
+<hr />
+<h3 id="dev-004">DEV-004 — دمج النسخ يتعامل مع الصفوف بمفتاح «الثانية + المبلغ + الوصف» ثم يحذف «التكرارات» حذفاً نهائياً <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>backup/CompressedJsonBackupCodec.kt</code> (توليد المفاتيح الطبيعية + <code>mergeWorkerIntoRoomDb</code>)
+<strong>الآلية:</strong> يُشتق مفتاح طبيعي من <code>timestamp/1000</code> + <code>amount</code> مقرَّب + <code>pieceName</code>/<code>note</code> بأحرف صغيرة، وتُعتبر الصفوف ذات المفتاح المتساوي «تكراراً» ثم تُحذف نهائياً (<code>DELETE</code>).</p>
+<p><strong>السيناريو الواقعي:</strong> إدخال سريع لصرفيتين 2000 ريال لنفس اليوم/الوصف (شائع جداً) خلال نفس الثانية، أو استيراد دفعة صرفيات أنشأها <code>syncAutoDailySpendingsForWorker</code> لنفس اللحظة.
+<strong>الأثر:</strong> <strong>يُفقد أحدهما نهائياً</strong> (لا soft-delete، ولا حدث حذف في الطابور) ⇒ السحابة تحتفظ بالصف، والجهاز حذفه ⇒ إعادة إدخاله في الاستعادة التالية (DEV-005) ⇒ حلقة فقدان/عودة.
+<strong>اتجاه الإصلاح:</strong> المفتاح يجب أن يكون <code>clientUuid</code> (موجود وفريد <code>unique index</code> في كل الجداول). التكرار الحقيقي هو التكرار بـ<code>clientUuid</code> فقط. أي مفتاح مُشتق آخر يجب أن يكون «تشخيصياً» لا «قراري».</p>
+<hr />
+<h3 id="dev-005">DEV-005 — استرجاع السحابة يعيد إدخال حركات مفقودة داخل فترة مقفلة <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>sync/SyncManager.kt:3888-3890</code> (داخل <code>recoverCloudWorkersIntoLocalRoomWithOutcome</code>)
+<strong>الآلية:</strong> الحركات الموجودة محلياً داخل فترة مقفلة محمية من التعديل/الحذف العكسي، لكن الحركات <strong>غير الموجودة محلياً</strong> تُدرَج من السيرفر بلا استثناء للفترات المقفلة.</p>
+<p><strong>الأثر:</strong> بعد الإقفال تُضاف حركة قديمة ⇒ مجموع الحركات ≠ الرصيد المقفل ⇒ الشاشة تعرض رصيداً لا يطابق التفاصيل. وأي محاولة دفعها للسحابة تصطدم بالمُشغّل (<code>DEV-003</code>) فيبقى الصف محلياً للأبد ويُسدّ الطابور.</p>
+<hr />
+<h3 id="dev-006">DEV-006 — فشل الإقفال بعد نجاح جزئي للدفعة يُبتلع بلا إعادة محاولة ولا إشعار <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>sync/SyncManager.kt:835-837</code></p>
+<pre><code class="language-kotlin">if (totalSynced == 0) RetryLater /* else: صمت */
+</code></pre>
+<p><strong>الأثر:</strong> أسوأ حالة (أحداث غير مزامنة إلى الأبد) تُعرض للمستخدم كنجاح.</p>
+<hr />
+<h3 id="dev-007-txpayload-locked_closure_uuid">DEV-007 — <code>txPayload</code> لا يرسل <code>locked_closure_uuid</code> بينما النسخة الاحتياطية ترسله <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>sync/SyncManager.kt:5443-5459</code> (payload المزامنة) مقابل <code>backup/CompressedJsonBackupCodec.kt:200-202</code> (النسخة تُصدّره).
+<strong>الأثر:</strong> الخادم يعتمد على هذا الحقل في:
+- منع تعديل الحركة داخل فترة مقفلة (<code>20261227_phase8_account_closures.sql:196-200</code>)
+- التمييز بين حركة عادية وحركة التصفية.</p>
+<p>بدون الحقل: حركة التصفية تُرفض من الخادم (تاريخها ≤ الحد المقفل و<code>locked_closure_uuid = null</code>) ⇒ <strong>طابور مسدود عند حركة التصفية</strong>.</p>
+<hr />
+<h3 id="dev-008-android-sql">DEV-008 — مساران مختلفان لإنشاء الإقفال (Android يمنع، SQL يقبل) <code>[قراءة]</code></h3>
+<p><code>process_sync_batch</code> (<code>supabase/migrations/20261230_mandatory_yemen_phone_verification.sql:1100-1787</code>) ما زال يعالج <code>ACCOUNT_CLOSURE</code> (تحقق نوع + <code>ON CONFLICT DO NOTHING</code> + فحص <code>MAX(period_end_ms)</code>)، بينما التعليقات في <code>SyncManager.kt:621-622</code> و<code>AccountClosureModels.kt:98</code> تقول إن الإقفال <strong>لا يمر</strong> من هنا.
+<strong>الأثر:</strong> أي عميل قديم أو مسار احتياطي ينشئ إقفالاً <strong>بدون</strong> حركة تصفية وبدون تعديل الرصيد/تاريخ البدء ⇒ إقفال ناقص غير قابل للتصحيح (DEV-003).</p>
+<hr />
+<h3 id="dev-009-json-salaryviewmodel">DEV-009 — استيراد JSON القديم داخل <code>SalaryViewModel</code> يحذف كل الحركات ثم يُدخلها في حلقة غير معاملاتية (كود ميت خطِر) <code>[آلي]</code></h3>
+<p><strong>الموضع:</strong> <code>viewmodel/SalaryViewModel.kt:5642-5760</code> (<code>restoreBackupJson</code>)</p>
+<pre><code class="language-kotlin">if (root.has(&quot;transactions&quot;)) {
+    val txArray = root.getJSONArray(&quot;transactions&quot;)
+    targetRepo.deleteAllTransactions()      // ← حذف كامل أولاً (5706)
+    for (...) { targetRepo.insertTransaction(tx) }  // ← إدخال واحد-واحد
+}
+</code></pre>
+<p><strong>إثبات أنه غير مستخدم:</strong> لا يوجد أي مُستدعٍ في <code>app/src/main</code> (فقط <code>exportBackupJson</code> مستخدمة في <code>Stage2SecurityAndDashboardTest.kt:109</code>).
+<strong>الأثر الكامن:</strong> <code>insertTransaction</code> يمرّ عبر <code>AccountClosureGuard</code>؛ أي استثناء في منتصف الحلقة (حركة داخل فترة مقفلة، أو <code>WriteAccessBlockedException</code>) يترك الهدف <strong>بحذف مكتمل وإدخال جزئي</strong> — أخطر نمط تلف بيانات ممكن. وهو كود قابل للتفعيل بضغطة في المستقبل.
+<strong>ملاحظة إيجابية:</strong> المسار الرسمي المستخدم فعلاً (<code>BackupManager.importLegacyLocalBackup</code> — <code>SalaryViewModel.kt:2959</code>) مصمَّم بأمان (دمج غير مُدمِّر، UUID حتمي، تحقق مالك، نسخة قراءة معزولة).
+<strong>اتجاه الإصلاح:</strong> حذف <code>restoreBackupJson</code>/<code>exportBackupJson</code>، أو تحويل الحذف إلى soft-delete داخل <code>withTransaction {}</code> مع Rollback.</p>
+<hr />
+<h3 id="dev-010-pin">DEV-010 — استيراد نسخة قديمة يمكن أن يفرض PIN لا يعرفه المستخدم <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>viewmodel/SalaryViewModel.kt:5670</code> (قراءة <code>securityPin</code> من الملف) + <code>5700-5702</code>:</p>
+<pre><code class="language-kotlin">if (importedSecEnabled &amp;&amp; importedLegacyPin.length &gt;= 4 &amp;&amp; !appSecurityState.value.hasPinSet) {
+    updateAppSecurity(true, importedLegacyPin, importedBioEnabled)
+}
+</code></pre>
+<p><strong>الأثر:</strong> استيراد نسخة شخص آخر (أو نسخة قديمة نسيت PINها) ⇒ يُفعّل قفل التطبيق بـPIN مجهول ⇒ <strong>قفل خارج الحساب</strong> مع بيانات بداخله.
+<strong>ملاحظة:</strong> هذا في نفس الدالة الميتة DEV-009، فالأثر حالياً نظري — لكنه يُثبت أن هذه الدالة غير صالحة للاستخدام.</p>
+<hr />
+<h3 id="dev-011">DEV-011 — استعادة نسخة تُسقط قفل التطبيق بلا إشعار <code>[قراءة]</code></h3>
+<ul>
+<li>التصدير: <code>BackupManager.kt:502-508</code> يصفّر <code>securityPin/securityEnabled/biometricEnabled</code> (صحيح أمنياً).</li>
+<li><code>CompressedJsonBackupCodec.encodeToJson</code> <strong>لا يُصدّر</strong> <code>securityEnabled</code>/<code>biometricEnabled</code> إطلاقاً.</li>
+<li>الـPIN الحقيقي في <code>app_security_prefs</code> (<code>SalaryViewModel.kt:889-934</code>) وهو <strong>غير مشمول</strong> بالنسخة.
+<strong>الأثر:</strong> بعد الاستعادة على جهاز جديد، التطبيق يفتح بلا قفل، والمستخدم يظن أن الحماية انتقلت. يجب إظهار تنبيه صريح، أو تضمين <code>security_pin_hash</code> (بعد تشفيره بمفتاح مشتق من عبارة مرور).
+<strong>ملاحظة مهمة:</strong> <code>SalarySettings.securityPin</code> <strong>ما زال مستخدَماً</strong> كمسار بديل (<code>SalaryViewModel.kt:3279-3298</code>، و<code>AppDatabase</code> يضيف العمود كترحيل) — فهو حقل قديم غير ميت، وتصفيره في التصدير يعني أن نسخة قديمة تُعيد تشغيل القفل بـ«لا شيء».</li>
+</ul>
+<hr />
+<h3 id="dev-012-startdate">DEV-012 — إجازة بلا <code>startDate</code> في نسخة تالفة/قديمة تبتلع كل أيام العمل <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>backup/CompressedJsonBackupCodec.kt:470</code></p>
+<pre><code class="language-kotlin">startDate = lv.optLong(&quot;startDate&quot;, settings.startWorkDate),
+</code></pre>
+<p>مع <code>LeaveUtils.isDayInLeave</code>: إذا كان <code>endDate = null</code> فالإجازة <strong>مفتوحة إلى ما لا نهاية</strong>.
+<strong>الأثر:</strong> سجل إجازة ناقص واحد (استيراد يدوي/نسخة معدّلة/تحويل صيغة) ⇒ كل يوم من <code>startWorkDate</code> إلى اليوم يُعتبر إجازة ⇒ <strong>الاستحقاق = 0 والرصيد ينهار</strong>، بلا رسالة خطأ. نفس النمط في <code>createdAt/updatedAt</code> الافتراضية (<code>settings.updatedAt</code>) التي تُفسد ترتيب LWW.</p>
+<hr />
+<h3 id="dev-013-gzipzip">DEV-013 — فك ضغط gzip/zip بلا أي حد للحجم أو عدد المدخلات (قنبلة ضغط) <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong>
+- <code>CompressedJsonBackupCodec.kt:95-105</code> — <code>GZIPInputStream(...).readText()</code> <strong>بلا سقف</strong> (يُقرأ الناتج المفكوك كاملاً في <code>String</code>).
+- <code>BackupManager.kt:1014</code> — الاستدعاء داخل <code>inspectMultiWorkerGzipJson</code>.
+- <code>BackupManager.kt:1112-1167</code> — <code>extractArchiveToDirectory</code> تفكّ كل المدخلات بلا حد إجمالي (بحماية <code>..</code> و<code>canonicalPath</code> جيدة، لكن بلا سقف حجم/عدد).
+<strong>الأثر:</strong> ملف gzip بحجم 1 MB يمكن أن يتوسّع إلى جيجابايت ⇒ <code>OutOfMemoryError</code>/نفاد مساحة الكاش عند <strong>مجرد معاينة</strong> الملف (قبل أي تأكيد من المستخدم) ⇒ انهيار التطبيق أو فقدان نسخ مؤقتة أخرى في نفس المجلد.
+<strong>ملاحظة إيجابية:</strong> حماية Zip-Slip موجودة ومطبَّقة في المسارين (<code>BackupManager.kt:1121-1126</code> و<code>1147-1152</code>).</p>
+<hr />
+<h3 id="dev-014">DEV-014 — نسخ الملف بالكامل إلى الكاش قبل التحقق، بلا سقف حجم <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>BackupManager.kt:925-930</code> (نسخ <code>input.copyTo(output)</code> ثم فحص الترويسة).
+<strong>الأثر:</strong> اختيار ملف 5 GB من «التنزيلات» = امتلاء <code>cacheDir</code> (وقد يمنع النظام الكتابة) قبل أن يُقال للمستخدم «صيغة غير مدعومة».</p>
+<hr />
+<h3 id="dev-015">DEV-015 — ملف نسخة ناقص الحقول يُستعاد بنجاح بقيم مُختلقة <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>CompressedJsonBackupCodec.decodeFromJson</code>
+<strong>القيم الافتراضية:</strong> <code>monthlySalary = 150000</code>، <code>standardSpendingAmount = 2000</code>، <code>startWorkDate = now</code>، <code>updatedAt = settings.updatedAt</code>، <code>syncState = "PENDING"</code> لكل الصفوف.
+<strong>الأثر:</strong> استعادة «ناجحة» لمستخدم لا يعرف أن تاريخ بدء العمل صار <strong>لحظة الاستعادة</strong> ⇒ كل الاستحقاقات السابقة تتبخر، والراتب 150000 افتراضياً. لا تحذير ولا خيار إلغاء.</p>
+<hr />
+<h3 id="dev-016">DEV-016 — التحقق بعد التصدير يتحقق من «عدد العمال» فقط <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>BackupManager.kt:608-613</code></p>
+<pre><code class="language-kotlin">val verifiedPayload = CompressedJsonBackupCodec.decodeFromJson(verifyJson)
+if (verifiedPayload.workers.size != workerPayloads.size) return null
+</code></pre>
+<p><strong>الأثر:</strong> عامل بلا حركات أو بجداول فارغة يمرّ. لا مقارنة لأعداد الصفوف لكل جدول (<code>transactions/spendingHistories/leaves/salaryHistories/accountClosures</code>) ولا لمجموع المبالغ — وهو أرخص اختبار تكامل ممكن.</p>
+<hr />
+<h3 id="dev-017-captureliveworkersnapshot">DEV-017 — <code>captureLiveWorkerSnapshot</code> يُسقط عاملاً كاملاً بصمت <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>BackupManager.kt:1324+</code></p>
+<pre><code class="language-kotlin">catch (t: Throwable) { null }   // يُترجم إلى &quot;تخطَّ هذا العامل&quot;
+</code></pre>
+<p><strong>الأثر:</strong> نسخة متعددة العمال تُعلَن «مكتملة» بلا هذا العامل. المستخدم يكتشف ذلك في يوم الاستعادة.</p>
+<hr />
+<h3 id="dev-018-hard-delete">DEV-018 — الحذف الفعلي (hard delete) متاح عبر طبقة البيانات والواجهة <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>data/Dao.kt</code> — <code>deleteAllTransactions</code>، <code>deleteAllSalaryHistories</code>، <code>deleteAllSpendingHistories</code>، <code>deleteAllLeaves</code>، <code>deleteTransactionById</code>… و<code>data/SalaryRepository.kt</code> يعرّضها، و<code>SalaryViewModel:5145-5177</code> (<code>resetAllData</code>) يستخدمها.
+<strong>الأثر:</strong> لا سجل لما حُذف، ولا إمكانية استرجاع، ولا حدث حذف مضمون في الطابور. أي خطأ في تأكيد المستخدم = فقدان نهائي فوري (والنسخة الاحتياطية نفسها فيها مشاكل DEV-004/015).</p>
+<hr />
+<h3 id="dev-019">DEV-019 — خلط العملات في مجموع واحد (لا حقل عملة في الحركة) <code>[آلي]</code></h3>
+<p><strong>الدليل:</strong>
+- <code>data/Entities.kt:46-62</code> — <code>Transaction</code> بلا حقل <code>currency</code>.
+- <code>util/SalaryCalculationEngine.kt</code> — <strong>صفر</strong> إشارة لكلمة <code>currency</code> في 774 سطراً.
+- <code>SalarySettings.currency</code> نص عرض واحد + جدول <code>currencies</code> للاختيار.
+<strong>الأثر:</strong> (أ) تغيير العملة في الإعدادات <strong>يعيد تسمية كل التاريخ المالي</strong> بعملة أخرى مع بقاء الأرقام؛ (ب) أي مجموع يخلط عملات هو رقم بلا معنى؛ (ج) لا تحويل ولا سعر صرف ولا فصل أرصدة.</p>
+<hr />
+<h3 id="dev-020">DEV-020 — إقفال بمبلغ مختلف عن الذي رآه المستخدم، ثم لا يمكن تصحيحه <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>util/SalaryCalculationEngine.kt:568, 718</code> (إعادة حساب خصم الغياب بسعر/جدول <strong>لحظة الإقفال</strong>) + <code>computeSettlementRepairs</code> (أساس <code>openingTx?.amount ?: 0.0</code>) مقابل <code>computeSettlementPlan</code> (أساس <code>settings.openingBalance</code>).
+<strong>الأثر:</strong> تغيير الراتب أو الجدول الأسبوعي بين المعاينة والإقفال يُنتج مبلغاً مقفلاً مختلفاً، ويُثبَّت نهائياً (DEV-003). تعارض أساس الرصيد الافتتاحي يمكن أن يقلب الرصيد بعد الإقفال.</p>
+<hr />
+<h2 id="5-p1">5) P1 — أخطاء حسابية وسلوك مضلِّل</h2>
+<h3 id="dev-021-30">DEV-021 — الراتب اليومي = الشهري ÷ 30 دائماً <code>[قراءة]</code></h3>
+<p><code>util/SalaryCalculationEngine.kt:128</code> و<code>data/Entities.kt:80</code>.
+| الحالة | الحساب | النتيجة مقابل راتب 150,000 |
+|---|---|---|
+| يناير (31 يوماً) | 31 × 5000 | <strong>155,000</strong> (+3.33%) |
+| فبراير (28) | 28 × 5000 | <strong>140,000</strong> (−6.67%) |
+| أبريل (30) | 30 × 5000 | 150,000 (صحيح) |
+لا يوجد أي سقف شهري في المحرك.</p>
+<h3 id="dev-022">DEV-022 — احتساب يوم اليوم كاملاً من منتصف الليل</h3>
+<p><code>util/SalaryCalculationEngine.kt:193-197</code>. الرصيد يقفز بمقدار يوم في 00:00 قبل أن يُعمل؛ تقارير الصباح تخالف تقارير الليلة السابقة.
+<strong>اتجاه:</strong> <code>dayFraction = elapsedMinutesToday / scheduledMinutesToday</code> أو احتساب اليوم عند إغلاقه.</p>
+<h3 id="dev-023">DEV-023 — الغيابات القديمة تُقيَّم بسعر اليوم الحالي</h3>
+<p><code>util/SalaryCalculationEngine.kt:250-255</code> — رياضياً <code>priorAbsenceCount × currentDailyRate</code>. تغيير الراتب يغيّر بأثر رجعي خصومات غيابات مضت، ولا يوجد سجل يفسّر الرقم.</p>
+<h3 id="dev-024">DEV-024 — الجدول الأسبوعي لا يوقف الاستحقاق</h3>
+<p><code>util/SalaryCalculationEngine.kt:185-200</code> يضيف <code>dayRate</code> لكل يوم غير إجازة؛ <code>WorkScheduleResolver</code> يُستخدم فقط لمنع خصم الغياب (236). النتيجة: أجر أيام الراحة يُستحق (~+28% لجدول 5 أيام)، و<code>workedDays</code> (267) لا يطرحها ⇒ تناقض داخلي بين «أيام العمل» و«الأجر».</p>
+<h3 id="dev-025">DEV-025 — غياب بلا «لقطة شفت» يُستبعد من الحساب كلياً</h3>
+<p><code>util/SalaryCalculationEngine.kt:166</code>:</p>
+<pre><code class="language-kotlin">!(it.type == &quot;ABSENCE&quot; &amp;&amp; !it.withSpending &amp;&amp; !shiftSnapshots.containsKey(it.clientUuid))
+</code></pre>
+<p>غياب أُنشئ قبل تفعيل الشفتات، أو استُعيد من نسخة بلا <code>shiftAbsenceSnapshotsJson</code>، <strong>لا يُخصم</strong> ويبقى ظاهراً في القائمة ⇒ رصيد أعلى من الحقيقة بلا تفسير.</p>
+<h3 id="dev-026">DEV-026 — حساب الأيام بالتوقيت المحلي وقسمة ثابتة</h3>
+<p><code>util/SalaryCalculationEngine.kt:140-153</code>: منتصف الليل بمنطقة الجهاز و<code>/86_400_000</code> ⇒ خطأ يوم كامل عند DST أو تغيير المنطقة. الأرقام التاريخية تتغيّر بتغيير إعدادات الجهاز دون لمس البيانات.
+<strong>اتجاه:</strong> <code>java.time.LocalDate</code> + <code>ChronoUnit.DAYS.between</code> بمنطقة عمل ثابتة محفوظة مع العامل.</p>
+<h3 id="dev-027-stopworkdate">DEV-027 — الحركات بعد <code>stopWorkDate</code> ومستقبل التاريخ</h3>
+<p><code>util/SalaryCalculationEngine.kt:149-167</code>: أي حركة <code>timestamp &gt; effectiveCutoffEndMs</code> تُستبعد من كل الأرقام لكنها تُعرض وتُزامَن. ولا تحقق من <code>timestamp &lt;= now</code>، فحركة بسنة 2030 تُسجَّل وتختفي.</p>
+<h3 id="dev-028-int">DEV-028 — عرض المال مبتوراً وفيض <code>Int</code></h3>
+<p><code>ui/SalaryApp.kt:2740-2741, 2900, 3069-3070</code>:</p>
+<pre><code class="language-kotlin">String.format(Locale.US, &quot;%,d&quot;, metrics.netBalance.toInt())
+</code></pre>
+<p>(أ) <code>1499.90</code> يُعرض <code>1,499</code> (بتر لا تقريب)؛ (ب) مبالغ &gt; 2,147,483,647 تتشبع/تنقلب (شائع مع الدينار العراقي أو تجميع سنوات)؛ (ج) <code>PdfPrintHelper.kt:60-62</code> يستخدم التقريب ⇒ <strong>الفاتورة تخالف الشاشة</strong>.</p>
+<h3 id="dev-029">DEV-029 — تواريخ بأرقام هندية في العرض والملفات</h3>
+<p>21 موضعاً بـ<code>Locale("ar")</code> (<code>SalaryApp.kt:1600, 2559, 3494, 3749, 5520, 6058, 7291, 7962, 9156, 9159, 9165, 9709, 11814, 12203, 12658, 13286</code>، <code>SalaryViewModel.kt:656, 5201</code>، <code>AccountSyncDialog.kt:135</code>، <code>BackupRestoreDialogs.kt:60, 390</code>) ⇒ «٢٠٢٦/١٢/٣٠» في PDF وأسماء ملفات/تصدير. وفي نفس الوقت مفاتيح التواريخ في المنطق <code>Locale.ENGLISH</code> (<code>SalaryViewModel.kt:5298</code>) ⇒ اصطلاحان متعارضان.
+<strong>اتجاه:</strong> عرض <code>Locale("ar", "YE")</code> مع <code>u-nu-latn</code> (أرقام لاتينية)، أو <code>NumberFormat</code> صريح؛ والملفات دائماً <code>Locale.US</code>.</p>
+<h3 id="dev-030">DEV-030 — تنبيه يومي واحد لكل العمال</h3>
+<p><code>util/ReminderHelper.kt:96-100</code> — <code>PendingIntent.getBroadcast(context, 1001, …)</code> برمز ثابت ⇒ جدولة عامل تُلغي تنبيه الآخر. <code>BootReceiver.kt:27</code> يعيد الجدولة للنشط فقط.</p>
+<h3 id="dev-031">DEV-031 — حذف الصرف اليومي يُسجَّل في تفضيلات محلية فقط</h3>
+<p><code>SalaryViewModel.kt:5025-5036</code> — <code>deleted_spending_dates_&lt;worker&gt;</code> في <code>SharedPreferences</code>، <strong>غير مزامَنة وغير مشمولة بالنسخة</strong> ⇒ بعد الاستعادة/على جهاز آخر <strong>تعود الصرفية المحذوفة وتُخصم مرة أخرى</strong>.</p>
+<h3 id="dev-032">DEV-032 — استحقاق العمل بالقطعة والغياب</h3>
+<p><code>SalaryCalculationEngine.kt:264-267</code> — <code>workedDays</code> في وضع PIECE = عدد الأيام المختلفة للحركات؛ الشاشات تعرض «أيام العمل» بمعنى آخر. يحتاج توحيد التعريف.</p>
+<h3 id="dev-033">DEV-033 — التحقق من الجدول لا يطابق رسالته</h3>
+<p><code>util/WorkScheduleModels.kt</code> — الرسالة «بين 0.5 و24» والشرط <code>hoursPerDay &gt; 0.0</code> ⇒ يمكن إدخال 0.1 ساعة، والخصم = <code>hours/ساعات اليوم × الأجر اليومي</code> ⇒ خصومات ضخمة.</p>
+<h3 id="dev-034">DEV-034 — جدول أيام الإجازة المفتوحة</h3>
+<p><code>util/LeaveUtils.kt</code> — <code>endDate = null</code> ⇒ إجازة مفتوحة. لا تحقق من <code>startDate &lt;= endDate</code>، ولا من تقاطع الإجازات ⇒ إجازة واحدة خاطئة تُلغي الاستحقاق إلى الأبد (انظر DEV-012).</p>
+<h3 id="dev-035-tointoptdouble">DEV-035 — <code>toInt()</code>/<code>optDouble</code> على أرقام غير محدودة</h3>
+<p><code>supabase</code>+<code>SyncClient.parseSafeDouble</code> يحمي من <code>NaN/Inf</code>، لكن مسارات JSON المحلية (<code>optDouble</code>) لا تتحقق ⇒ <code>NaN</code> قد يدخل <code>Double</code> ويُسمّم كل المجاميع (لأن <code>MoneyUtils</code> يتحقق في التقريب فقط). يحتاج تحققاً عند الإدخال.</p>
+<h3 id="dev-036-updatedat-resolvedailyrateforday">DEV-036 — ترتيب أولوية <code>updatedAt</code> عند تعارض <code>resolveDailyRateForDay</code></h3>
+<p><code>SalaryCalculationEngine.kt</code> — كسر التعادل بـ<code>updatedAt, id</code>؛ مع <code>id</code> المحلي (المتغير بين الأجهزة) تكون النتيجة غير حتمية عبر الأجهزة. والأفضل <code>clientUuid</code>.</p>
+<h3 id="dev-037">DEV-037 — مجموع المبالغ قبل التقريب</h3>
+<p>كل التجميع <code>sumOf</code> في <code>Double</code> ثم <code>roundMoney2</code> على الناتج فقط. مع آلاف الحركات تظهر فروق هللات، وتختلف عن مجموع الأعمدة المعروضة (كل عمود مقرَّب على حدة) ⇒ «المجموع لا يساوي مجموع الصفوف» في التقارير.</p>
+<h3 id="dev-038-pdf">DEV-038 — تقارير PDF ترث كل أخطاء المحرك</h3>
+<p><code>util/PdfPrintHelper.kt</code> (2431 سطراً) يستهلك نفس <code>SalaryMetrics</code>، وأي إصلاح للـDEV-021…027 يجب أن يُختبر على PDF كنقطة تسليم رسمية (مستند يُقدَّم لطرف ثالث).</p>
+<hr />
+<h2 id="6-p1p2">6) P1/P2 — الأمان والخصوصية</h2>
+<h3 id="dev-040">DEV-040 — قواعد بيانات العمال <strong>غير مستثناة</strong> من النسخ السحابي، وغير مشفّرة <code>[قراءة]</code></h3>
+<p><strong>الموضع:</strong> <code>app/src/main/res/xml/backup_rules.xml</code> و<code>data_extraction_rules.xml</code> + <code>AndroidManifest.xml:36</code> (<code>allowBackup="true"</code>)
+<strong>المستثنى حالياً:</strong> <code>core_sync_database</code>, <code>salary_friend_database</code> (+wal/shm/journal) وخمس تفضيلات.
+<strong>غير المستثنى:</strong> كل قواعد <code>salary_db_&lt;اسم العامل&gt;</code> — أي <strong>القواعد الفعلية لكل العمال</strong>.</p>
+<p><strong>الأثر:</strong>
+1. Google Auto Backup يرفع رواتب كل العمال (أسماء، صرفيات، سلف، غيابات) — SQLite <strong>بلا تشفير</strong> (لا SQLCipher في المشروع).
+2. <code>device-transfer</code> ينقلها كذلك.
+3. الاستعادة التلقائية على جهاز جديد تُنتج حالة مختلطة (قواعد قديمة + سحابة أحدث) ⇒ تكرارات/تعارضات.</p>
+<p><strong>اتجاه الإصلاح:</strong> استثناء <code>salary_db_*</code> (لا يمكن ذلك بأنماط glob في XML؛ الحل: نقل قواعد العمال إلى <code>no_backup/</code> أو إلى <code>databases</code> مع <code>exclude</code> لكل اسم، أو <code>allowBackup=false</code> + النسخ المخصّص الموجود أصلاً)، وتشفير القاعدة (SQLCipher) كخيار مستقل.</p>
+<hr />
+<h3 id="dev-041-apk">DEV-041 — مفتاح تشفير احتياطي ثابت مكتوب داخل APK <code>[قراءة]</code></h3>
+<p><code>util/SecurePrefsHelper.kt:151-155</code></p>
+<pre><code class="language-kotlin">private fun getJvmFallbackKey(): SecretKey =
+    SecretKeySpec(MessageDigest.getInstance(&quot;SHA-256&quot;)
+        .digest(&quot;SmartWorkerAccount::LocalSessionKeyV1&quot;.toByteArray()), &quot;AES&quot;)
+</code></pre>
+<p>عند أي فشل في AndroidKeyStore تُشفَّر توكنات الجلسة (<code>access_token</code>/<code>refresh_token</code>) بهذا المفتاح.
+<strong>الأثر:</strong> أي شخص يفكّ APK يشتق المفتاح ويفك التوكنات من ملف التفضيلات ⇒ <strong>اختطاف الجلسة والحساب</strong> وكل البيانات السحابية.
+<strong>اتجاه:</strong> عند فشل Keystore: لا تحفظ التوكن (اطلب إعادة تسجيل الدخول)، ولا تستخدم مفتاحاً مشتقاً من ثابت.</p>
+<hr />
+<h3 id="dev-042">DEV-042 — فشل فك التشفير = تسجيل خروج صامت <code>[قراءة]</code></h3>
+<p><code>SecurePrefsHelper.decryptSecret</code> يعيد <code>""</code> عند أي استثناء (<code>62-66</code>)، ثم <code>SupabaseClient.getSavedSession</code> يعامله كـ«لا جلسة».
+<strong>الأثر:</strong> المستخدم يُطرد بلا سبب واضح؛ ومع <code>allowBackup</code> قد تصل تفضيلات جهاز آخر ⇒ جلسة تالفة يصعب تشخيصها. يجب التمييز بين «لا جلسة» و«جلسة تالفة» في الواجهة.</p>
+<hr />
+<h3 id="dev-043-pin-4-pbkdf2-12000">DEV-043 — رمز PIN من 4 أرقام بـPBKDF2 12,000 فقط، وبيانات غير مشفّرة <code>[قراءة]</code></h3>
+<p><code>SecurePrefsHelper.kt:27</code> (<code>PBKDF2_ITERATIONS = 12_000</code>) + <code>SalaryApp.kt:5456-5459</code> (4 أرقام).
+<strong>الأثر:</strong> فضاء 10,000 احتمال × 12,000 تكرار = استرجاع الرمز في ثوانٍ على جهاز عادي بعد الحصول على الهاش (نسخة/روت/ADB). والـPIN يحمي الشاشة فقط؛ الملفات مفتوحة.
+<strong>ملاحظة:</strong> التصميم (salt + <code>MessageDigest.isEqual</code>) سليم؛ المشكلة في القوة الإجمالية والتهديد النموذجي (جهاز مادي).</p>
+<hr />
+<h3 id="dev-044-fileprovider">DEV-044 — <code>FileProvider</code> يشارك جذر التخزين <code>[قراءة]</code></h3>
+<p><code>app/src/main/res/xml/file_paths.xml</code>: <code>&lt;external-path path="." /&gt;</code> + <code>&lt;files-path path="." /&gt;</code> + <code>&lt;cache-path path="." /&gt;</code>.
+الـprovider <code>exported=false</code> و<code>grantUriPermissions=true</code> (جيد)، لكن أي URI ممنوح لتطبيق آخر يمنحه صلاحية القراءة من <strong>كامل</strong> النطاق خلال مدة المنح، لا الملف المطلوب فقط (حسب سلوك المنح). الملفات المولّدة تحتوي رواتب كاملة.
+<strong>اتجاه:</strong> تضييق المسارات إلى <code>SmartWorker/</code> فقط.</p>
+<hr />
+<h3 id="dev-045-boot_completed">DEV-045 — <code>BOOT_COMPLETED</code> مُصدَّر ينفّذ عملاً خلفياً <code>[قراءة]</code></h3>
+<p><code>AndroidManifest.xml:69-73</code> — مطلوب نظامياً، لكن تأكد أن <code>BootReceiver</code> لا يفتح قواعد/يزامن بشكل ثقيل، وأنه محصّن ضد البث الصريح المتكرر من تطبيقات أخرى.</p>
+<hr />
+<h3 id="dev-046-gemini-apk">DEV-046 — مفتاح Gemini مضمَّن في APK <code>[قراءة]</code></h3>
+<p><code>util/GeminiVoiceParser.kt:90</code> — <code>@Query("key") apiKey: String = BuildConfig.GEMINI_API_KEY</code>، والمفتاح يُبنى في <code>app/build.gradle.kts</code> ضمن <code>BuildConfig</code>.
+<strong>الأثر:</strong> استخراج المفتاح واستهلاك الحصة/الفاتورة. وإن كان الصوت يُرسل إلى Google فذلك يعني إرسال <strong>ملاحظات مالية منطوقة</strong> إلى طرف ثالث — يجب توثيقه في سياسة الخصوصية وإتاحة تعطيله.
+<strong>اتجاه:</strong> وسيط (Edge Function) يخفي المفتاح + حدود استخدام لكل مستخدم.</p>
+<hr />
+<h3 id="dev-047">DEV-047 — تحديث التطبيق بلا تحقق من التوقيع، ورابط احتياطي لحساب آخر <code>[قراءة]</code></h3>
+<p><code>viewmodel/SalaryViewModel.kt:5429-5475</code></p>
+<pre><code class="language-kotlin">val urlsToTry = listOf(&quot;https://raw.githubusercontent.com/Husamalhattami/smart-worker-account/main/update.json&quot;, …)
+val updateUrl = json.optString(&quot;updateUrl&quot;, json.optString(&quot;download_url&quot;, &quot;https://github.com/husamalhattami100&quot;))
+</code></pre>
+<p><strong>الأثر:</strong> أي تغيير في المستودع/الحساب يغيّر رابط التنزيل؛ لا تحقق من <strong>توقيع APK</strong> ولا <strong>SHA-256</strong> ولا <strong>نطاق مسموح</strong> ⇒ تنفيذ كود عن بعد على كل المستخدمين. والرابط الاحتياطي يشير إلى <strong>حساب مختلف</strong> تماماً.
+<strong>إضافة:</strong> <code>update.json</code> يشير إلى <code>https://workerapp-4szhbwnr.manus.space</code> (مضيف طرف ثالث مؤقت) — عند انتهائه يفشل التحديث بلا رسالة مفيدة.
+<strong>اتجاه:</strong> تحقق من التوقيع (نفس <code>signingConfig</code>)، وتثبيت النطاق/الرابط، ورفع الملف على GitHub Releases مع بصمة SHA-256 داخل <code>update.json</code>.</p>
+<hr />
+<h3 id="dev-048-apk">DEV-048 — لوحة إدارة كاملة داخل APK العام <code>[قراءة]</code></h3>
+<p><code>ui/AdminDashboardDialog.kt</code> (1936) + 10 دوال <code>admin_*</code>. الحماية على الخادم عبر <code>require_admin_uid</code> (سليم)، لكن أي خطأ في سياسة إدارية يصبح قابلاً للاستغلال من تطبيق الجميع. يُفضّل تطبيق إداري منفصل أو ويب.</p>
+<hr />
+<h3 id="dev-049-anon">DEV-049 — قراءة عامة (anon) لجدولي التسعير/التجربة <code>[آلي]</code></h3>
+<p><code>supabase/schema_phase2_subscriptions.sql</code>: <code>trial_config_read_all … TO authenticated, anon USING (true)</code> و<code>GRANT SELECT ON trial_config/subscription_plans TO anon</code>.
+<strong>الأثر:</strong> كشف خطط الأسعار وحدود التجربة لأي زائر — ليس اختراقاً لكنه يكشف استراتيجية التسعير. قرار تجاري لا ثغرة.</p>
+<hr />
+<h3 id="dev-050-debug-ci">DEV-050 — بناء Debug بمفتاح مؤقت في CI <code>[قراءة]</code></h3>
+<p><code>app/build.gradle.kts:60-65</code> يشير إلى <code>rootDir/debug.keystore</code> (غير موجود في المستودع)، و<code>.github/workflows/build-debug-apk.yml:82-93</code> يولّد مفتاحاً مؤقتاً عند غياب السرّ.
+<strong>الأثر:</strong> APK بـ<strong>بصمة توقيع مختلفة</strong> ⇒ فشل الترقية فوق نسخة مثبتة («لم يتم تثبيت التطبيق»). الـworkflow يحذّر من النشر في هذه الحالة (جيد) لكن الملف قد يتسرّب يدوياً.</p>
+<hr />
+<h2 id="7-sql">7) قاعدة البيانات وSQL</h2>
+<h3 id="dev-060-message_templates-create-table">DEV-060 — جدول <code>message_templates</code> مُستخدَم ومُنح بلا <code>CREATE TABLE</code> في المستودع (انحراف مخطط) <code>[آلي]</code></h3>
+<p><strong>الدليل:</strong> <code>supabase/migrations/20261229_message_templates_central_access.sql</code> يُفعّل RLS ويمنح SELECT وينشئ سياسة — لكن <strong>لا يوجد <code>CREATE TABLE public.message_templates</code> في أي ملف</strong> (25 جدولاً آخر كلها منشأة). ويعتمد عليه <code>supabase/functions/smart-sms-gateway/index.ts</code> كمصدر وحيد لقوالب الرسائل.
+<strong>الأثر:</strong> لا يمكن إعادة بناء قاعدة من الصفر من هذا المستودع؛ بيئة جديدة ستفشل في الـEdge Function. كما لا يمكن مراجعة أعمدة/fهارس الجدول.
+<strong>اتجاه:</strong> إضافة ملف هجرة يحتوي <code>CREATE TABLE IF NOT EXISTS</code> كامل + تعليقات الأعمدة (وإن كان منشأً خارجياً، وثّق ذلك).</p>
+<h3 id="dev-061-trial_install_registry-rls">DEV-061 — <code>trial_install_registry</code>: RLS بلا سياسات — <strong>مقصود، ليس خطأ</strong> <code>[آلي]</code></h3>
+<p><code>ALTER TABLE … ENABLE ROW LEVEL SECURITY</code> + <code>REVOKE ALL … FROM PUBLIC, anon, authenticated</code> + صفر سياسات ⇒ لا وصول مباشر، فقط عبر RPC. <strong>لا تُبلِّغ عنه كخلل.</strong> ذُكر هنا لمنع الالتباس مع DEV-060.</p>
+<h3 id="dev-062-process_sync_batch-account_closure-dev-008">DEV-062 — <code>process_sync_batch</code> يقبل <code>ACCOUNT_CLOSURE</code> رغم أن العميل لا يرسلها (مسار مزدوج) — انظر DEV-008.</h3>
+<h3 id="dev-063">DEV-063 — بوابة التحقق من الهاتف تُؤجّل الأحداث بلا سقف ولا تقادم <code>[قراءة]</code></h3>
+<p><code>supabase/migrations/20261230_mandatory_yemen_phone_verification.sql</code> (داخل <code>process_sync_batch</code>): كل حدث غير <code>HEARTBEAT</code> (وغير <code>PROFILE</code>) يُؤجَّل إذا <code>phone_verified = false</code>، وكذلك إذا <code>can_write = false</code>.
+<strong>الأثر:</strong> مستخدم غير متحقق يعمل محلياً شهوراً، وكل شيء يتراكم ⇒ <strong>أول مزامنة ضخمة</strong> قد تنتهي بمهلة/رفض، وخطر فقدان كل ذلك عند حذف التطبيق. لا سياسة تقادم ولا تنبيه في الواجهة.</p>
+<h3 id="dev-064-utc">DEV-064 — تفسير تواريخ الخادم كأنها UTC دائماً <code>[قراءة]</code></h3>
+<p><code>sync/SupabaseClient.kt:2164-2178</code> — عند غياب المنطقة الزمنية تُضاف <code>+0000</code>. أي عمود <code>timestamp</code> محلي (+03:00) يُقرأ بفرق 3 ساعات ⇒ ترتيب LWW خاطئ: صف «أقدم» يطغى أو «أحدث» يُهمَل.</p>
+<h3 id="dev-065">DEV-065 — اسم قاعدة البيانات يُشتق من اسم العامل بلا تعقيم <code>[قراءة]</code></h3>
+<p><code>data/AppDatabase.kt:406-408</code></p>
+<pre><code class="language-kotlin">&quot;salary_db_${userName.trim().lowercase().replace(&quot;\\s+&quot;.toRegex(), &quot;_&quot;)}&quot;
+</code></pre>
+<p>يُستبدل الفراغ فقط. اسم يحتوي <code>/</code> أو <code>..</code> ينتج مساراً خارج مجلد القواعد أو يفشل. وتوحيد الأسماء (أ/إ/آ، ة/ه، Ali/ali) يجعل <strong>عاملين يتشاركان قاعدة واحدة = خلط رواتب</strong>.
+<strong>اتجاه:</strong> <code>workerId</code> ثابت (UUID) كاسم للقاعدة + عرض الاسم للتواصل فقط.</p>
+<h3 id="dev-066">DEV-066 — الهجرات سليمة كتصميم لكن تحتاج تحققاً <code>[قراءة]</code></h3>
+<p><code>@Database(version = 21)</code> + <code>ALL_MIGRATIONS</code> يشمل 1→8/2→8/3→8 و20→21، <strong>بلا</strong> <code>fallbackToDestructiveMigration</code> — ممتاز. المتبقي: التحقق من <strong>استمرارية</strong> السلسلة 8→9→…→21 عبر الاختبارات (توجد <code>DatabaseMigrationAuditTest.kt</code>، لم تُنفَّذ هنا).</p>
+<h3 id="dev-067-wal">DEV-067 — نسخ WAL أثناء الهجرة القديمة غير ذرّي <code>[قراءة]</code></h3>
+<p><code>AppDatabase.getDatabaseForUser</code> ينسخ القاعدة ثم <code>-wal</code> ثم <code>-shm</code> كلٌّ على حدة (<code>copyFileAtomic</code> لكل ملف). إذا كانت القديمة مفتوحة أو تغيّر WAL بين النسختين، النتيجة قاعدة غير متسقة تمر من <code>integrity_check</code> و<code>salary_settings</code> لكنها ناقصة صفوفاً.</p>
+<hr />
+<h2 id="8">8) جودة الكود، كود ميت، وتكرار</h2>
+<h3 id="dev-070-main">DEV-070 — دوال معرّفة بلا أي مُستدعٍ في <code>main</code> <code>[آلي]</code></h3>
+<table>
+<thead>
+<tr>
+<th>الدالة</th>
+<th>الموقع</th>
+<th>الأثر</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>markTransactionsSynced</code></td>
+<td><code>data/Dao.kt:44-45</code></td>
+<td>يسبب DEV-002 مباشرة</td>
+</tr>
+<tr>
+<td><code>buildFullBackupZipInternal</code></td>
+<td><code>backup/BackupManager.kt:637-799</code></td>
+<td>مسار ZIP <strong>ميت بالكامل</strong>؛ يحتوي أيضاً شرطاً ميتاً: <code>if (defaultDb.exists()) listOf(null) else listOf(null)</code> (السطور 657-659)</td>
+</tr>
+<tr>
+<td><code>restoreBackupJson</code></td>
+<td><code>viewmodel/SalaryViewModel.kt:5642-…</code></td>
+<td>نمط حذف-ثم-إدخال خطر (DEV-009) قابل للتفعيل بضغطة</td>
+</tr>
+</tbody>
+</table>
+<p><strong>اتجاه:</strong> إمّا حذفها أو تغطيتها باختبار يجعل إعادة تفعيلها مستحيلة الخطأ.</p>
+<h3 id="dev-071-98-catch">DEV-071 — 98 <code>catch</code> صامت <code>[آلي]</code></h3>
+<p>أعلى الملفات: <code>SupabaseClient</code> 19 (<code>914, 1165, 1184, 1322, 1963, 2022, 2125, 2179, 2336, 2345, 2446, 2452, 2507, 2566, 2614, 2628, 3963, 3998, 4053</code>)، <code>BackupManager</code> 11 (<code>412, 426, 833, 1064, 1309, 1984, 2165, 2239, 2502, 2840, 3128</code>)، <code>SyncManager</code> 11 (<code>182, 368, 736, 2775, 2817, 2926, 4635, 4726, 4838, 4903, 4988</code>)، <code>AppDatabase</code> 9 (<code>85, 101, 418, 492, 542, 573, 613, 626, 661</code>).
+<strong>الأثر:</strong> هذه هي <strong>السبب الجذري</strong> لشعور المستخدم بأن «النسخ يعمل» بينما هو لا يعمل. كل <code>catch</code> يجب أن يترك أثراً: <code>Log</code> + رمز خطأ (<code>AppErrorFormatter</code> موجود!) + حالة في الواجهة.</p>
+<h3 id="dev-072-20">DEV-072 — 20 <code>!!</code> <code>[آلي]</code></h3>
+<p><code>SyncManager.kt:5118</code>، <code>OnboardingAndEnterpriseUi.kt:1069</code>، <code>SalaryApp.kt:1912, 8023, 8049, 13363</code>، <code>SubscriptionAndAuthDialogs.kt:2073</code>، <code>EmployeeRegistryManager.kt:184</code>، <code>SalaryCalculationEngine.kt:516, 521, 680, 681</code>، <code>SalaryViewModel.kt:534, 2807, 2808, 2842, 2843, 4366</code>.
+<strong>ملاحظة:</strong> <code>SalaryCalculationEngine.kt:516/521</code> محميتان بشرط <code>usePriorSettlementBaseline</code>؛ راجعهما بعد أي تعديل على الشرط. أما <code>SalaryViewModel:2807-2843</code> (نتيجة النسخ) فقابلة للانهيار عند مسار خطأ ناقص ⇒ <strong>انهيار أثناء عملية نسخ</strong>.</p>
+<h3 id="dev-073">DEV-073 — تكرار وظيفي في مسارات الاستعادة <code>[قراءة]</code></h3>
+<p>أربع صيغ استعادة (<code>.json.gz</code> V2، <code>.zip</code> V1، <code>.db</code>، <code>.json</code> قديم) + <strong>مسارَي استيراد</strong> (آمن في <code>BackupManager</code>، وخطر في <code>SalaryViewModel</code>) + نسختا دمج (سحابي <code>SyncManager</code>, محلي <code>Codec</code>) بقواعد LWW مختلفة قليلاً.
+<strong>الأثر:</strong> كل إصلاح يجب أن يُطبَّق 4 مرات؛ والتباعد بينها سبب مباشر لأكثر من بند في هذا التقرير.</p>
+<h3 id="dev-074-operationscount">DEV-074 — <code>operationsCount</code> بمعانٍ مختلفة <code>[قراءة]</code></h3>
+<p><code>GzipJsonWorkerPayload.activeOperationsCount</code> يعدّ غير المحذوف من 5 جداول (بدون <code>accountClosures</code>)، بينما مسار ZIP يعدّ 4 جداول من <code>preview</code>، بينما <code>BackupWorkerEntry</code> لا يحمل عدّ الصرف/الإقفالات. ⇒ رقم «العمليات» في واجهة النسخ لا يعني شيئاً ثابتاً.</p>
+<hr />
+<h2 id="9">9) تصحيحات على تقرير سابق (شفافية)</h2>
+<table>
+<thead>
+<tr>
+<th>ما ورد سابقاً</th>
+<th>التصحيح بعد تدقيق أعمق</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>«استعادة نسخة تطغى على <code>securityPin</code>/<code>biometricEnabled</code> في الإعدادات»</td>
+<td><strong>غير دقيق:</strong> الـPIN الفعلي في <code>app_security_prefs</code> (خارج النسخة). <code>SalarySettings.securityPin</code> مسار قديم بديل فقط. البند الصحيح هو <strong>DEV-011</strong> (القفل يختفي بعد الاستعادة).</td>
+</tr>
+<tr>
+<td>«21 <code>SimpleDateFormat</code> بلا <code>Locale</code>»</td>
+<td><strong>خطأ عدّ:</strong> كل الـ21 تستخدم <code>Locale("ar")</code>. المشكلة الحقيقية أرقام هندية + تعارض مع <code>Locale.ENGLISH</code> (DEV-029).</td>
+</tr>
+<tr>
+<td>«جدول بـRLS بلا سياسات = ثغرة»</td>
+<td><strong>غير صحيح</strong> لـ<code>trial_install_registry</code>: REVOKE صريح + وصول عبر RPC فقط = تصميم صحيح (DEV-061).</td>
+</tr>
+<tr>
+<td>«<code>!!</code> في <code>SalaryApp.kt:1718</code>»</td>
+<td><strong>إيجابية كاذبة</strong> (داخل نص عربي). العدد الفعلي 19.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="10">10) ما لم يُتحقق منه (يحتاج تشغيلاً)</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>البند</th>
+<th>كيف يتحقق المطور</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>وجود <code>close_worker_period</code> على الخادم الحقيقي وأسماؤها/وسائطها</td>
+<td><code>select p.proname, pg_get_function_arguments(p.oid) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname like 'close%';</code></td>
+</tr>
+<tr>
+<td>2</td>
+<td>اسم جدول الإقفال الفعلي (<code>period_closures</code> أم <code>account_closures</code>)</td>
+<td><code>select table_name from information_schema.tables where table_schema='public' and table_name like '%closure%';</code></td>
+</tr>
+<tr>
+<td>3</td>
+<td>سلوك RLS فعلياً بين حسابين</td>
+<td>تسجيل دخول بحسابين واستدعاء <code>worker_transactions?select=*</code> من كلٍّ</td>
+</tr>
+<tr>
+<td>4</td>
+<td>نجاح/فشل بناء التطبيق والاختبارات الـ293</td>
+<td><code>./gradlew :app:testDebugUnitTest --stacktrace</code> على جهاز فيه JDK 17 + SDK 35</td>
+</tr>
+<tr>
+<td>5</td>
+<td>هل يُستخدم المفتاح الاحتياطي الثابت فعلاً على أجهزة المستخدمين</td>
+<td>تتبّع <code>Log.w("SecurePrefsHelper", …)</code> في Crashlytics/التحليلات</td>
+</tr>
+<tr>
+<td>6</td>
+<td>هل تُرفع <code>salary_db_*</code> فعلاً إلى Google Drive</td>
+<td>جهاز حقيقي + <code>adb shell bmgr backupnow &lt;pkg&gt;</code> ثم فحص السجل</td>
+</tr>
+<tr>
+<td>7</td>
+<td>سلوك الاستئناف بعد انقطاع أثناء الإقفال (تكرار التطبيق)</td>
+<td>محاكاة: قطع الشبكة بعد إرسال RPC وقبل الردّ</td>
+</tr>
+<tr>
+<td>8</td>
+<td>هل <code>AdMobManager</code> يعرض إطاراً وهمياً في الإنتاج</td>
+<td>قراءة <code>util/AdMobManager.kt:252, 296</code> + فحص UI على جهاز</td>
+</tr>
+<tr>
+<td>9</td>
+<td>حدود الخطة عند إضافة عامل ثانٍ: رفض محلي أم رفض سحابي؟</td>
+<td>تجربة حساب TRIAL وإضافة عاملين</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="11">11) خطة عمل مقترحة (بالترتيب)</h2>
+<h3 id="1-p0">الأسبوع 1 — P0 (لا إصدار قبلها)</h3>
+<ol>
+<li><strong>DEV-001</strong>: حسم اسم/توقيع دالة الإقفال + اختبار تكامل حقيقي (RPC من جهاز).</li>
+<li><strong>DEV-002</strong>: استدعاء <code>markTransactionsSynced</code> (ومثيلاتها) بعد كل ACK + اختبار: صف مُزامَن ⇒ <code>syncState='SYNCED'</code>.</li>
+<li><strong>DEV-004</strong>: تحويل مفتاح الدمج إلى <code>clientUuid</code> فقط + اختبار: حركتان بنفس الثانية/المبلغ ⇒ <strong>تبقيان</strong>.</li>
+<li><strong>DEV-007</strong>: إضافة <code>locked_closure_uuid</code> إلى <code>txPayload</code> + اختبار إقفال كامل من الطرفين.</li>
+<li><strong>DEV-003</strong>: قرار منتجي: هل نُضيف <code>reopen_account_period</code> مُدقَّق؟ (بدونه أي خطأ إقفال = فقدان حساب).</li>
+<li><strong>DEV-040</strong>: استثناء <code>salary_db_*</code> من النسخ السحابي/النقل (أو <code>allowBackup=false</code>).</li>
+</ol>
+<h3 id="2-p0p1">الأسبوع 2 — P0/P1 (سلامة الأرقام)</h3>
+<ol start="7">
+<li><strong>DEV-021/022/023/024/026</strong>: إعادة كتابة نواة حساب الأيام كوحدة نقية (<code>SalaryEngine</code>) مع اختبارات ذهبية: 31/30/28 يوماً، DST، جدول 5 أيام، تغيير راتب في منتصف الشهر.</li>
+<li><strong>DEV-019</strong>: قرار: منع تعديل العملة بعد أول حركة، أو إضافة <code>currency</code> لكل حركة + أرصدة منفصلة.</li>
+<li><strong>DEV-013/014</strong>: سقف حجم ملف + سقف ناتج فك الضغط + عدد مدخلات.</li>
+<li><strong>DEV-015</strong>: رفض النسخة الناقصة (<code>startWorkDate</code> إلزامي) بدل اختلاق قيم.</li>
+</ol>
+<h3 id="3-p1">الأسبوع 3 — P1 (سلوك/واجهة)</h3>
+<ol start="11">
+<li><strong>DEV-028/029</strong>: تنسيق مركزي واحد للأرقام (تقريب لا بتر، <code>Long</code> لا <code>Int</code>) وتوحيد التواريخ لاتينياً في الملفات.</li>
+<li><strong>DEV-030/031</strong>: تنبيه لكل عامل (requestCode مشتق من الاسم) + نقل <code>deleted_spending_dates</code> إلى قاعدة البيانات مع مزامنة.</li>
+<li><strong>DEV-071</strong>: سياسة: كل <code>catch</code> يُسجّل + يُعيد رمزاً. ابدأ بالملفات الخمسة الأعلى.</li>
+</ol>
+<h3 id="4-p2">الأسبوع 4 — P2 (دين تقني)</h3>
+<ol start="14">
+<li>حذف/تعطيل الكود الميت (DEV-070)، وتوحيد مسارات الاستعادة الأربعة في مسار واحد (DEV-073).</li>
+<li><strong>DEV-060</strong>: <code>CREATE TABLE message_templates</code> في هجرة.</li>
+<li>تحويل <code>dailyRate</code> المحسوب إلى مشتق لا مخزَّن، والتقريب النقدي إلى <code>Long</code> (هللات) بدل <code>Double</code>.</li>
+</ol>
+<h3 id="_2">اختبارات مطلوبة (لمنع الانحدار)</h3>
+<pre><code>• BackupRoundTripPropertyTest: 1000 حركة عشوائية، منها 50 بنفس الثانية/المبلغ ⇒ تُستعاد كلها بنفس clientUuid والمبالغ.
+• DayCountingGoldenTest: تواريخ ثابتة + timezone محدد + DST + 28/29/30/31 يوماً.
+• ClosureBarrierTest: فشل RPC الإقفال ⇒ لا يُعلَن نجاح، ولا تتقدّم الأحداث.
+• SyncStateTest: بعد ACK ⇒ كل الصفوف SYNCED، وbackfill لا يعيد إدراجها.
+• LwwTieBreakTest: نفس updatedAt على جهازين ⇒ نتيجة حتمية بـclientUuid.
+</code></pre>
+<hr />
+<h2 id="12">12) جدول مرجعي سريع (كل البنود)</h2>
+<table>
+<thead>
+<tr>
+<th>المعرف</th>
+<th>الشدة</th>
+<th>المجال</th>
+<th>السطر المرجعي</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DEV-001</td>
+<td>P0</td>
+<td>مزامنة/إقفال</td>
+<td><code>SupabaseClient.kt:2813</code> / <code>phase8…sql:215</code></td>
+</tr>
+<tr>
+<td>DEV-002</td>
+<td>P0</td>
+<td>مزامنة</td>
+<td><code>Dao.kt:44</code> + <code>SyncDao.kt:60</code></td>
+</tr>
+<tr>
+<td>DEV-003</td>
+<td>P0</td>
+<td>إقفال</td>
+<td>غياب كامل</td>
+</tr>
+<tr>
+<td>DEV-004</td>
+<td>P0</td>
+<td>نسخ</td>
+<td><code>CompressedJsonBackupCodec.kt</code></td>
+</tr>
+<tr>
+<td>DEV-005</td>
+<td>P0</td>
+<td>مزامنة</td>
+<td><code>SyncManager.kt:3888-3890</code></td>
+</tr>
+<tr>
+<td>DEV-006</td>
+<td>P0</td>
+<td>مزامنة</td>
+<td><code>SyncManager.kt:835-837</code></td>
+</tr>
+<tr>
+<td>DEV-007</td>
+<td>P0</td>
+<td>مزامنة</td>
+<td><code>SyncManager.kt:5443-5459</code></td>
+</tr>
+<tr>
+<td>DEV-008</td>
+<td>P0</td>
+<td>SQL</td>
+<td><code>20261230…sql:1100-1787</code></td>
+</tr>
+<tr>
+<td>DEV-009</td>
+<td>P0(كامن)</td>
+<td>استيراد</td>
+<td><code>SalaryViewModel.kt:5706</code></td>
+</tr>
+<tr>
+<td>DEV-010</td>
+<td>P0(كامن)</td>
+<td>أمان</td>
+<td><code>SalaryViewModel.kt:5670,5700</code></td>
+</tr>
+<tr>
+<td>DEV-011</td>
+<td>P0</td>
+<td>أمان</td>
+<td><code>BackupManager.kt:502-508</code></td>
+</tr>
+<tr>
+<td>DEV-012</td>
+<td>P0</td>
+<td>نسخ</td>
+<td><code>CompressedJsonBackupCodec.kt:470</code></td>
+</tr>
+<tr>
+<td>DEV-013</td>
+<td>P0</td>
+<td>نسخ/DoS</td>
+<td><code>CompressedJsonBackupCodec.kt:95-105</code></td>
+</tr>
+<tr>
+<td>DEV-014</td>
+<td>P1</td>
+<td>نسخ/DoS</td>
+<td><code>BackupManager.kt:925-930</code></td>
+</tr>
+<tr>
+<td>DEV-015</td>
+<td>P0</td>
+<td>نسخ</td>
+<td><code>decodeFromJson</code></td>
+</tr>
+<tr>
+<td>DEV-016</td>
+<td>P1</td>
+<td>نسخ</td>
+<td><code>BackupManager.kt:608-613</code></td>
+</tr>
+<tr>
+<td>DEV-017</td>
+<td>P1</td>
+<td>نسخ</td>
+<td><code>BackupManager.kt:1324+</code></td>
+</tr>
+<tr>
+<td>DEV-018</td>
+<td>P1</td>
+<td>بيانات</td>
+<td><code>Dao.kt</code> / <code>SalaryViewModel:5145</code></td>
+</tr>
+<tr>
+<td>DEV-019</td>
+<td>P0</td>
+<td>حسابات</td>
+<td><code>Entities.kt:46-62</code></td>
+</tr>
+<tr>
+<td>DEV-020</td>
+<td>P0</td>
+<td>حسابات/إقفال</td>
+<td><code>SalaryCalculationEngine.kt:568,718</code></td>
+</tr>
+<tr>
+<td>DEV-021…027</td>
+<td>P1</td>
+<td>حسابات</td>
+<td><code>SalaryCalculationEngine.kt</code></td>
+</tr>
+<tr>
+<td>DEV-028…029</td>
+<td>P1</td>
+<td>واجهة</td>
+<td><code>SalaryApp.kt:2740+</code></td>
+</tr>
+<tr>
+<td>DEV-030…038</td>
+<td>P1</td>
+<td>سلوك/تقارير</td>
+<td>متفرق</td>
+</tr>
+<tr>
+<td>DEV-040…050</td>
+<td>P1/P2</td>
+<td>أمان</td>
+<td>متفرق</td>
+</tr>
+<tr>
+<td>DEV-060…067</td>
+<td>P1/P2</td>
+<td>SQL</td>
+<td>متفرق</td>
+</tr>
+<tr>
+<td>DEV-070…074</td>
+<td>P2</td>
+<td>جودة</td>
+<td>متفرق</td>
+</tr>
+</tbody>
+</table>
+<p><strong>عدد البنود الفعلية: 60 بنداً</strong> (P0: <strong>15</strong>، P1: <strong>38</strong>، P2: <strong>5–7</strong>) + بندان توضيحيان ليسا خللاً (DEV-061، DEV-062) + 4 تصحيحات شفافية في §9.</p>
+<blockquote>
+<p>ملاحظة على العدّ: <code>DEV-021…038</code> = 18 بنداً حسابياً/سلوكياً، <code>DEV-040…050</code> = 11 بنداً أمنياً، <code>DEV-060…067</code> = 8 بنود SQL (منها بندان توضيحيان)، <code>DEV-070…074</code> = 5 بنود جودة.</p>
+</blockquote>
+<hr />
+<h2 id="13">13) ملاحظة ختامية</h2>
+<ul>
+<li>لم يُعدَّل أي سطر في <code>app/</code> أو <code>supabase/</code>. هذا التقرير و<code>COMPREHENSIVE_AUDIT_AR_2026-12-30.md</code> ملفان توثيقيان فقط.</li>
+<li>كل بند يحمل موضعاً محدداً؛ البنود غير المثبتة تشغيلياً مجمّعة في §10.</li>
+<li>إن أردت، الخطوة التالية المنطقية هي تحويل البنود إلى <strong>GitHub Issues</strong> (issue لكل P0) بوسوم <code>severity:P0</code> و<code>area:sync|backup|calc|security</code> — يمكن إنشاؤها من هذا الجدول مباشرة.</li>
+</ul>
+</body></html>
