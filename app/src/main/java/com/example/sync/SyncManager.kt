@@ -1121,7 +1121,19 @@ object SyncManager {
 
     sealed class PhoneOtpSendResult {
         data class Sent(val phoneE164: String) : PhoneOtpSendResult()
-        data class Error(val message: String) : PhoneOtpSendResult()
+        data class Error(val message: String, val retryAfterSeconds: Int? = null) : PhoneOtpSendResult()
+    }
+
+    internal fun extractRateLimitWaitSeconds(httpCode: Int, rawMessage: String): Int? {
+        val isRateLimited = httpCode == 429 ||
+            rawMessage.contains("over_request_rate_limit", ignoreCase = true) ||
+            rawMessage.contains("too_many_requests", ignoreCase = true) ||
+            rawMessage.contains("rate limit", ignoreCase = true)
+        if (!isRateLimited) return null
+        val match = Regex("""(?:after|wait|retry[_\s-]*after)\D{0,10}(\d{1,4})""", RegexOption.IGNORE_CASE)
+            .find(rawMessage)
+        val parsed = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return (parsed ?: 60).coerceIn(10, 300)
     }
 
     sealed class PhoneOtpVerifyResult {
@@ -1187,12 +1199,14 @@ object SyncManager {
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
             is TransportCallResult.HttpError -> {
+                val waitSec = extractRateLimitWaitSeconds(res.code, res.message)
                 PhoneOtpSendResult.Error(
-                    AppErrorFormatter.withCode(
-                        friendlyAuthError(res.message),
+                    message = AppErrorFormatter.withCode(
+                        friendlyAuthError(res.message, res.code),
                         AppErrorFormatter.httpCode("AUTH-OTP-SEND", res.code, res.message),
                         replaceExisting = true
-                    )
+                    ),
+                    retryAfterSeconds = waitSec
                 )
             }
             is TransportCallResult.NetworkError -> {
@@ -1308,12 +1322,14 @@ object SyncManager {
                         res.message.contains("PHONE_ALREADY_USED", ignoreCase = true) ||
                         res.message.contains("already", ignoreCase = true))
                 if (!isPhoneExists) {
+                    val waitSec = extractRateLimitWaitSeconds(res.code, res.message)
                     return PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(res.message),
+                        message = AppErrorFormatter.withCode(
+                            friendlyAuthError(res.message, res.code),
                             AppErrorFormatter.httpCode("AUTH-LINK-SEND", res.code, res.message),
                             replaceExisting = true
-                        )
+                        ),
+                        retryAfterSeconds = waitSec
                     )
                 }
                 if (res.message.contains("PHONE_ALREADY_USED", ignoreCase = true)) {
@@ -1368,13 +1384,17 @@ object SyncManager {
                         )
                         PhoneOtpSendResult.Sent(cleanPhone)
                     }
-                    is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
-                        AppErrorFormatter.withCode(
-                            friendlyAuthError(otpRes.message),
-                            AppErrorFormatter.httpCode("AUTH-LINK-OTP", otpRes.code, otpRes.message),
-                            replaceExisting = true
+                    is TransportCallResult.HttpError -> {
+                        val waitSec = extractRateLimitWaitSeconds(otpRes.code, otpRes.message)
+                        PhoneOtpSendResult.Error(
+                            message = AppErrorFormatter.withCode(
+                                friendlyAuthError(otpRes.message, otpRes.code),
+                                AppErrorFormatter.httpCode("AUTH-LINK-OTP", otpRes.code, otpRes.message),
+                                replaceExisting = true
+                            ),
+                            retryAfterSeconds = waitSec
                         )
-                    )
+                    }
                     is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
                         AppErrorFormatter.withCode(
                             "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${otpRes.message}",
@@ -1660,13 +1680,17 @@ object SyncManager {
                 Log.d(TAG_AUTH, "sendPhonePasswordResetOtp succeeded for $cleanPhone (templateKey=$resetTemplateKey)")
                 PhoneOtpSendResult.Sent(cleanPhone)
             }
-            is TransportCallResult.HttpError -> PhoneOtpSendResult.Error(
-                AppErrorFormatter.withCode(
-                    friendlyAuthError(res.message),
-                    AppErrorFormatter.httpCode("AUTH-RESET-OTP-SEND", res.code, res.message),
-                    replaceExisting = true
+            is TransportCallResult.HttpError -> {
+                val waitSec = extractRateLimitWaitSeconds(res.code, res.message)
+                PhoneOtpSendResult.Error(
+                    message = AppErrorFormatter.withCode(
+                        friendlyAuthError(res.message, res.code),
+                        AppErrorFormatter.httpCode("AUTH-RESET-OTP-SEND", res.code, res.message),
+                        replaceExisting = true
+                    ),
+                    retryAfterSeconds = waitSec
                 )
-            )
+            }
             is TransportCallResult.NetworkError -> PhoneOtpSendResult.Error(
                 AppErrorFormatter.withCode(
                     "تعذر الاتصال بالخادم أثناء إرسال رمز التحقق: ${res.message}",
@@ -1901,6 +1925,13 @@ object SyncManager {
             recordCloudLinkedPrimaryWorker(
                 context,
                 recoveredSummary.activeWorker ?: recoveredSummary.recoveredWorkers.firstOrNull()
+            )
+        }
+        if (normalizedRef.isNotBlank()) {
+            com.example.util.AppNotificationHelper.notifyReferralRewardPending(
+                context = context,
+                eventKey = "ref_pending_${finalSession.userId}_$normalizedRef",
+                referralCode = normalizedRef
             )
         }
         AuthActionResult.Success(
@@ -2386,93 +2417,72 @@ object SyncManager {
             return@withLock AuthActionResult.Error(AppErrorFormatter.withCode(message, code))
         }
 
-        val accessToken = params["access_token"].orEmpty().trim()
-        val refreshToken = params["refresh_token"].orEmpty().trim()
-        val expiresInSeconds = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(60L) ?: 3600L
-
-        if (accessToken.isBlank()) {
-            val authCode = params["code"].orEmpty().trim()
-            if (authCode.isNotBlank()) {
-                val pkceVerifier = SupabaseClient.consumePkceCodeVerifier(context)
-                if (pkceVerifier.isNotBlank()) {
-                    when (val pkceRes = transport.exchangeOAuthCodeForSession(context, authCode, pkceVerifier)) {
-                        is TransportCallResult.Success -> {
-                            return@withLock completeResolvedGoogleSignIn(
-                                context = context,
-                                account0 = account0,
-                                resolved = pkceRes.data,
-                                sourceTag = "completeGoogleSignIn(PKCE)"
-                            )
-                        }
-                        is TransportCallResult.HttpError -> {
-                            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange HttpError ${pkceRes.code}: ${pkceRes.message}")
-                            return@withLock AuthActionResult.Error(
-                                AppErrorFormatter.withCode(
-                                    "تعذر استكمال دخول Google من المتصفح (HTTP ${pkceRes.code}): ${friendlyAuthError(pkceRes.message)}",
-                                    AppErrorFormatter.httpCode("OAUTH-PKCE", pkceRes.code, pkceRes.message),
-                                    replaceExisting = true
-                                )
-                            )
-                        }
-                        is TransportCallResult.NetworkError -> {
-                            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange NetworkError: ${pkceRes.message}")
-                            return@withLock AuthActionResult.Error(
-                                AppErrorFormatter.withCode(
-                                    "تعذر الاتصال بالخادم أثناء استكمال دخول Google: ${pkceRes.message}",
-                                    AppErrorFormatter.networkCode("OAUTH-PKCE", pkceRes.message)
-                                )
-                            )
-                        }
-                        TransportCallResult.NotConfigured -> Unit
-                    }
-                }
-            }
-            val errMsg = if (authCode.isNotBlank()) {
-                "تم استلام رمز تفويض غير مكتمل من Google دون رمز الجلسة (access_token). يرجى مراجعة إعدادات التحويل في Supabase."
-            } else {
-                "تعذر قراءة بيانات الجلسة (access_token) من رابط تسجيل الدخول."
-            }
-            val code = if (authCode.isNotBlank()) "OAUTH-CODE-NO-TOKEN" else "OAUTH-NO-TOKEN"
-            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn missing access_token: keys=${params.keys}")
-            return@withLock AuthActionResult.Error(AppErrorFormatter.withCode(errMsg, code))
-        }
-
-        val resolved = when (
-            val tokenRes = transport.resolveOAuthSessionFromTokens(
-                context = context,
-                accessToken = accessToken,
-                refreshToken = refreshToken,
-                expiresInSeconds = expiresInSeconds
-            )
-        ) {
-            is TransportCallResult.Success -> tokenRes.data
-            is TransportCallResult.HttpError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup HttpError ${tokenRes.code}: ${tokenRes.message}")
+        // Security: Never accept raw access_token/refresh_token directly inside a custom-scheme URI.
+        // Only PKCE authorization `code` exchanged with our locally stored `code_verifier` is accepted.
+        if (params.containsKey("access_token") || params.containsKey("refresh_token")) {
+            Log.w(TAG_CLOUD_RECOVERY, "completeGoogleSignIn ignored/rejected URI-supplied tokens (PKCE required)")
+            if (params["code"].isNullOrBlank()) {
                 return@withLock AuthActionResult.Error(
                     AppErrorFormatter.withCode(
-                        "تعذر التحقق من جلسة Google مع الخادم (HTTP ${tokenRes.code}): ${friendlyAuthError(tokenRes.message)}",
-                        AppErrorFormatter.httpCode("OAUTH-USER", tokenRes.code, tokenRes.message),
+                        "تم رفض رابط تسجيل الدخول لأنه يحتوي على رمز جلسة غير آمن. يرجى إعادة تسجيل الدخول من داخل التطبيق.",
+                        "OAUTH-TOKEN-IN-URI-BLOCKED"
+                    )
+                )
+            }
+        }
+
+        val authCode = params["code"].orEmpty().trim()
+        if (authCode.isBlank()) {
+            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn missing PKCE authorization code: keys=${params.keys}")
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode(
+                    "تعذر إتمام تسجيل الدخول عبر Google لعدم توفر رمز تفويض PKCE صالح.",
+                    "OAUTH-PKCE-CODE-MISSING"
+                )
+            )
+        }
+        val pkceVerifier = SupabaseClient.consumePkceCodeVerifier(context)
+        if (pkceVerifier.isBlank()) {
+            Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn missing stored PKCE code_verifier")
+            return@withLock AuthActionResult.Error(
+                AppErrorFormatter.withCode(
+                    "انتهت صلاحية جلسة التحقق أو لم يبدأ الطلب من داخل التطبيق. يرجى المحاولة مجدداً.",
+                    "OAUTH-PKCE-VERIFIER-MISSING"
+                )
+            )
+        }
+        return@withLock when (val pkceRes = transport.exchangeOAuthCodeForSession(context, authCode, pkceVerifier)) {
+            is TransportCallResult.Success -> {
+                completeResolvedGoogleSignIn(
+                    context = context,
+                    account0 = account0,
+                    resolved = pkceRes.data,
+                    sourceTag = "completeGoogleSignIn(PKCE)"
+                )
+            }
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange HttpError ${pkceRes.code}: ${pkceRes.message}")
+                AuthActionResult.Error(
+                    AppErrorFormatter.withCode(
+                        friendlyAuthError(pkceRes.message, pkceRes.code),
+                        AppErrorFormatter.httpCode("OAUTH-PKCE", pkceRes.code, pkceRes.message),
                         replaceExisting = true
                     )
                 )
             }
             is TransportCallResult.NetworkError -> {
-                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn user lookup NetworkError: ${tokenRes.message}")
-                return@withLock AuthActionResult.Error(
+                Log.e(TAG_CLOUD_RECOVERY, "completeGoogleSignIn PKCE exchange NetworkError: ${pkceRes.message}")
+                AuthActionResult.Error(
                     AppErrorFormatter.withCode(
-                        "تعذر الاتصال بالخادم أثناء التحقق من حساب Google: ${tokenRes.message}",
-                        AppErrorFormatter.networkCode("OAUTH-USER", tokenRes.message)
+                        "تعذر الاتصال بالخادم أثناء استكمال دخول Google.",
+                        AppErrorFormatter.networkCode("OAUTH-PKCE", pkceRes.message)
                     )
                 )
             }
-            TransportCallResult.NotConfigured -> {
-                return@withLock AuthActionResult.Error(
-                    AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة.", "OAUTH-CFG-MISSING")
-                )
-            }
+            TransportCallResult.NotConfigured -> AuthActionResult.Error(
+                AppErrorFormatter.withCode("الخدمة السحابية غير مهيأة.", "OAUTH-CFG-MISSING")
+            )
         }
-
-        completeResolvedGoogleSignIn(context, account0, resolved, "completeGoogleSignIn")
     }
 
     suspend fun completeGoogleIdTokenSignIn(
@@ -2628,6 +2638,13 @@ object SyncManager {
         }
 
         finalAcc = verifyAndPersistAdminFlag(context, dao, finalAcc, session)
+        if (!pendingRef.isNullOrBlank()) {
+            com.example.util.AppNotificationHelper.notifyReferralRewardPending(
+                context = context,
+                eventKey = "ref_pending_${session.userId}_$pendingRef",
+                referralCode = pendingRef
+            )
+        }
         Log.d(TAG_AUTH, "$sourceTag profile & admin check complete: isAdmin=${finalAcc.isAdmin}, status=${finalAcc.accountStatus}, canWrite=${finalAcc.canWrite}")
 
         return when (val recovery = performUnifiedCloudRestore(context, session, allowEmptyFoundSuccess = true)) {
@@ -3078,6 +3095,14 @@ object SyncManager {
             isAdmin = false
         )
         upsertSealedAccount(context, dao, updated)
+        if (current.isAuthenticatedUser && current.supabaseUserId != null) {
+            val deviceName = DeviceIdentityProvider.getDeviceMetadata(context).deviceModel.ifBlank { android.os.Build.MODEL.orEmpty() }
+            com.example.util.AppNotificationHelper.notifyDeviceUnlinked(
+                context = context,
+                eventKey = "DEVICE_UNLINKED:${current.supabaseUserId}:${current.deviceId}:${wallClockProvider() / 60_000L}",
+                deviceName = deviceName
+            )
+        }
         return updated
     }
 
@@ -3278,7 +3303,19 @@ object SyncManager {
                 context, session, paymentsLimit, paymentsOffset, actionsLimit, actionsOffset
             )
         ) {
-            is TransportCallResult.Success -> AdminActionResult.Success(res.data)
+            is TransportCallResult.Success -> {
+                res.data.referrals
+                    .filter { it.status.equals("REJECTED", ignoreCase = true) && it.id.isNotBlank() }
+                    .forEach { ref ->
+                        com.example.util.AppNotificationHelper.notifyReferralRewardRejected(
+                            context = context,
+                            eventKey = "ref_rejected_${ref.id}",
+                            reason = ref.rewardReason,
+                            referralCode = ref.inviteCode
+                        )
+                    }
+                AdminActionResult.Success(res.data)
+            }
             else -> mapAdminTransportFailure(context, res)
         }
     }
@@ -3420,6 +3457,40 @@ object SyncManager {
                 )
             )
         }
+        val eventStamp = "${request.invitedProfileId}:${request.rewardType}:${request.rewardDays}:${request.rewardPoints}:${request.rewardPlanId.orEmpty()}:${request.rewardValue}"
+        when (request.rewardType.trim().uppercase()) {
+            "DAYS" -> com.example.util.AppNotificationHelper.notifyAdminRewardDays(
+                context = context,
+                eventKey = "ADMIN_REWARD_DAYS:$eventStamp",
+                days = request.rewardDays,
+                reason = request.reason
+            )
+            "PLAN" -> com.example.util.AppNotificationHelper.notifyAdminRewardPlan(
+                context = context,
+                eventKey = "ADMIN_REWARD_PLAN:$eventStamp",
+                planName = request.rewardValue.ifBlank { request.rewardPlanId.orEmpty() },
+                reason = request.reason
+            )
+            "POINTS" -> com.example.util.AppNotificationHelper.notifyAdminRewardPoints(
+                context = context,
+                eventKey = "ADMIN_REWARD_POINTS:$eventStamp",
+                points = request.rewardPoints,
+                reason = request.reason
+            )
+            else -> com.example.util.AppNotificationHelper.notifyAdminRewardCustom(
+                context = context,
+                eventKey = "ADMIN_REWARD_CUSTOM:$eventStamp",
+                rewardValue = request.rewardValue,
+                reason = request.reason
+            )
+        }
+        com.example.util.AppNotificationHelper.notifyAdminGrant(
+            context = context,
+            eventKey = "ADMIN_GRANT_NOTIFICATION:$eventStamp",
+            rewardType = request.rewardType,
+            rewardValue = request.rewardValue.ifBlank { request.rewardDays.takeIf { it > 0 }?.toString() ?: request.rewardPoints.toString() },
+            reason = request.reason
+        )
         return adminLoadDashboardSnapshot(context)
     }
 
@@ -4544,6 +4615,32 @@ object SyncManager {
         if (updated.localUserId.isNotBlank()) {
             DeviceIdentityProvider.persistLocalUserId(context, updated.localUserId)
         }
+        // Dispatch template_key + template_vars notifications for real server events (deduplicated).
+        if (!session.isAnonymous && session.userId.isNotBlank()) {
+            val deviceMeta = DeviceIdentityProvider.getDeviceMetadata(context)
+            val deviceName = deviceMeta.deviceModel.ifBlank { android.os.Build.MODEL.orEmpty() }
+            if (current.supabaseUserId != session.userId) {
+                com.example.util.AppNotificationHelper.notifyNewDeviceLogin(
+                    context = context,
+                    eventKey = "NEW_DEVICE_LOGIN:${session.userId}:${updated.deviceId}",
+                    deviceName = deviceName
+                )
+                com.example.util.AppNotificationHelper.notifyDeviceLinked(
+                    context = context,
+                    eventKey = "DEVICE_LINKED:${session.userId}:${updated.deviceId}",
+                    deviceName = deviceName
+                )
+            }
+            val cleanAdminNote = server.adminNote.trim()
+            if (cleanAdminNote.isNotBlank() && cleanAdminNote != current.adminNote.trim()) {
+                val noteHash = cleanAdminNote.hashCode().toUInt().toString(16)
+                com.example.util.AppNotificationHelper.notifyAdminBroadcast(
+                    context = context,
+                    eventKey = "ADMIN_NOTIFICATION:${session.userId}:$noteHash",
+                    messageBody = cleanAdminNote
+                )
+            }
+        }
 
         if (isCloudIdentityConfirmedForClosures(updated)) {
             try {
@@ -4619,7 +4716,7 @@ object SyncManager {
         return updated
     }
 
-    internal fun friendlyAuthError(raw: String): String {
+    internal fun friendlyAuthError(raw: String, httpCode: Int = 0): String {
         val trimmed = raw.trim()
         val parsed = if (trimmed.startsWith("{")) {
             try {
@@ -4640,26 +4737,28 @@ object SyncManager {
         }
         val combined = parsed.ifBlank { trimmed.replace("{", "").replace("}", "") }
         val extracted = AppErrorFormatter.extractServerCode(raw)
+        val rateLimitWait = extractRateLimitWaitSeconds(httpCode, combined)
         val (message, errCode) = when {
+            rateLimitWait != null ->
+                "تم تجاوز عدد المحاولات المسموح بها. انتظر $rateLimitWait ثانية ثم أعد المحاولة." to "AUTH-RATE-LIMIT"
             combined.contains("EMAIL_CONFIRMATION_REQUIRED", ignoreCase = true) ->
                 "تم إنشاء الحساب بنجاح، يرجى تأكيد البريد الإلكتروني من رسالة التفعيل ثم تسجيل الدخول." to "AUTH-EMAIL-CONFIRM-REQ"
             combined.contains("email_not_confirmed", ignoreCase = true) ||
                 combined.contains("Email not confirmed", ignoreCase = true) ->
-                "لم يتم تأكيد البريد الإلكتروني لهذا الحساب بعد. يرجى تأكيد البريد أو تفعيله من Supabase Auth." to "AUTH-EMAIL-NOT-CONFIRMED"
+                "لم يتم تأكيد البريد الإلكتروني لهذا الحساب بعد. يرجى تأكيد البريد ثم إعادة المحاولة." to "AUTH-EMAIL-NOT-CONFIRMED"
             combined.contains("otp_expired", ignoreCase = true) ||
                 combined.contains("Token has expired", ignoreCase = true) ||
                 combined.contains("INVALID_OTP_FORMAT", ignoreCase = true) ->
                 "رمز التحقق غير صحيح أو انتهت صلاحيته، يرجى إعادة المحاولة أو طلب رمز جديد." to "AUTH-OTP-INVALID"
-            combined.contains("Missing phone or otp payload", ignoreCase = true) ->
-                "رفضت بوابة الرسائل طلب تأكيد الرقم بسبب نقص حقل رقم الهاتف الجديد (phone/new_phone). يرجى تحديث دالة smart-sms-gateway على Supabase." to "AUTH-SMS-HOOK-PAYLOAD"
-            combined.contains("sms_send_failed", ignoreCase = true) ||
+            combined.contains("Missing phone or otp payload", ignoreCase = true) ||
+                combined.contains("sms_send_failed", ignoreCase = true) ||
                 combined.contains("sending confirmation sms", ignoreCase = true) ||
                 combined.contains("Smart-SMS-Gateway", ignoreCase = true) ->
-                "تعذر إرسال رسالة التحقق عبر بوابة Smart-SMS-Gateway، يرجى التأكد من الرقم والمحاولة لاحقاً." to "AUTH-SMS-GATEWAY"
+                "تعذر إرسال رمز التحقق حالياً، يرجى التأكد من الرقم والمحاولة بعد قليل." to "AUTH-SMS-GATEWAY"
             combined.contains("phone_provider_disabled", ignoreCase = true) ||
                 combined.contains("Phone logins are disabled", ignoreCase = true) ||
                 combined.contains("Phone signups are disabled", ignoreCase = true) ->
-                "التحقق عبر رسائل SMS غير مفعل حالياً في إعدادات Supabase Auth." to "AUTH-PHONE-PROVIDER-DISABLED"
+                "التحقق عبر رسائل SMS غير مفعل حالياً." to "AUTH-PHONE-PROVIDER-DISABLED"
             combined.contains("user_not_found", ignoreCase = true) ||
                 combined.contains("User not found", ignoreCase = true) ->
                 "لم يتم العثور على حساب مسجل بهذا الرقم أو البريد الإلكتروني." to "AUTH-USER-NOT-FOUND"
@@ -4684,11 +4783,7 @@ object SyncManager {
                 "كلمة المرور يجب أن تكون 6 أحرف على الأقل." to "AUTH-WEAK-PASSWORD"
             combined.contains("user_banned", ignoreCase = true) ||
                 combined.contains("banned", ignoreCase = true) ->
-                "تم حظر هذا الحساب في نظام المصادقة." to "AUTH-USER-BANNED"
-            combined.contains("over_request_rate_limit", ignoreCase = true) ||
-                combined.contains("too_many_requests", ignoreCase = true) ||
-                combined.contains("rate limit", ignoreCase = true) ->
-                "تم تجاوز عدد المحاولات المسموح بها، يرجى الانتظار دقيقة ثم المحاولة مجدداً." to "AUTH-RATE-LIMIT"
+                "تم حظر هذا الحساب." to "AUTH-USER-BANNED"
             combined.contains("INVALID_PHONE_FORMAT", ignoreCase = true) ->
                 "يرجى إدخال رقم جوال صحيح (9 أرقام يمني بعد +967)." to "AUTH-PHONE-INVALID"
             combined.contains("INVALID_EMAIL_FORMAT", ignoreCase = true) ||
@@ -4697,15 +4792,22 @@ object SyncManager {
             combined.contains("validation_failed", ignoreCase = true) ->
                 "تحقق من صحة البريد الإلكتروني أو رقم الهاتف وكلمة المرور." to "AUTH-VAL-FAILED"
             combined.contains("signup_disabled", ignoreCase = true) ->
-                "التسجيل الجديد مغلق حالياً على الخادم." to "AUTH-SIGNUP-DISABLED"
+                "التسجيل الجديد مغلق حالياً." to "AUTH-SIGNUP-DISABLED"
             combined.contains("42703", ignoreCase = true) ||
-                combined.contains("PGRST202", ignoreCase = true) ||
-                combined.contains("does not exist", ignoreCase = true) ->
-                "عدم تطابق في حقول قاعدة البيانات السحابية ($combined)." to (extracted?.let { "AUTH-SCHEMA-$it" } ?: "AUTH-SCHEMA")
+                combined.contains("42501", ignoreCase = true) ||
+                combined.contains("PGRST", ignoreCase = true) ||
+                combined.contains("does not exist", ignoreCase = true) ||
+                combined.contains("permission denied", ignoreCase = true) ||
+                combined.contains("row-level security", ignoreCase = true) -> {
+                Log.w(TAG_AUTH, "Suppressed internal DB/schema error from user UI: ${combined.take(240)}")
+                "تعذر إتمام العملية حالياً بسبب خطأ مؤقت في الخادم، يرجى المحاولة لاحقاً." to (extracted?.let { "AUTH-SRV" } ?: "AUTH-SRV")
+            }
             combined.isBlank() ->
                 "تعذر إتمام طلب المصادقة، يرجى المحاولة مجدداً." to "AUTH-EMPTY-ERR"
-            else ->
-                "تعذر إتمام الطلب: ${combined.take(180)}" to (extracted?.let { "AUTH-$it" } ?: "AUTH-ERR")
+            else -> {
+                Log.w(TAG_AUTH, "Mapped raw auth error to unified Arabic message: ${combined.take(240)}")
+                "تعذر إتمام العملية حالياً، يرجى المحاولة مرة أخرى لاحقاً." to "AUTH-ERR"
+            }
         }
         return AppErrorFormatter.withCode(message, errCode)
     }
@@ -4796,6 +4898,17 @@ object SyncManager {
                 .toString()
         )
         SyncScheduler.scheduleOneTimeSync(context)
+        val changedParts = buildList {
+            if (displayName.trim().isNotBlank() && displayName.trim() != current.displayName.trim()) add("الاسم")
+            if (emailVal.isNotBlank() && emailVal != current.email) add("البريد الإلكتروني")
+        }
+        if (changedParts.isNotEmpty()) {
+            com.example.util.AppNotificationHelper.notifyAccountUpdated(
+                context = context,
+                eventKey = "ACCOUNT_UPDATED:${current.localUserId}:${wallClockProvider() / 60_000L}:${changedParts.joinToString("-")}",
+                changeSummary = "تحديث ${changedParts.joinToString(" و ")}"
+            )
+        }
     }
 
     suspend fun recordLocalOperationUsage(context: Context, operationUniqueKey: String? = null) {

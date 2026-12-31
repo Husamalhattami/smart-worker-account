@@ -875,10 +875,18 @@ object SupabaseClient : SupabaseTransport {
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
         )
         val encVerifier = SecurePrefsHelper.encryptSecret(codeVerifier)
-        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
-            .commit()
+        if (encVerifier.isBlank()) {
+            Log.e(TAG_AUTH, "buildGoogleOAuthAuthorizeUrl: SecurePrefsHelper failed to encrypt PKCE verifier; clearing stored verifier")
+            context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_OAUTH_PKCE_VERIFIER)
+                .commit()
+        } else {
+            context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
+                .commit()
+        }
         val base = baseUrl()
         val encodedRedirect = android.net.Uri.encode(redirectUri)
         return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect" +
@@ -959,7 +967,12 @@ object SupabaseClient : SupabaseTransport {
         val resolvedPhone = session.phone.trim()
             .ifBlank { claims?.optString("phone", "")?.trim().orEmpty() }
         val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
-        val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
+        val encRefresh = if (session.refreshToken.isNotBlank()) SecurePrefsHelper.encryptSecret(session.refreshToken) else ""
+        if (session.accessToken.isNotBlank() && encAccess.isBlank()) {
+            Log.e(TAG_AUTH, "saveSession aborted: AndroidKeyStore unavailable; clearing stored session so user must re-login")
+            clearSession(context)
+            return
+        }
         val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCESS_TOKEN, encAccess)
             .putString(KEY_REFRESH_TOKEN, encRefresh)
@@ -3048,63 +3061,30 @@ object SupabaseClient : SupabaseTransport {
             Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles NetworkError: ${existingFetch.message}")
         }
 
-        // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
-        return try {
-            val nowMs = System.currentTimeMillis()
-            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
-            val insertBody = JSONObject()
-                .put("auth_user_id", session.userId)
-                .put("local_user_id", java.util.UUID.randomUUID().toString())
-                .put("display_name", account.displayName.trim())
-                .put("phone", cleanPhone)
-                .put("email", cleanEmail)
-                .put("account_status", AccountStatus.TRIAL)
-                .put("is_admin", false)
-                .put("trial_started_at", isoUtc(nowMs))
-                .put("trial_ends_at", isoUtc(trialEndMs))
-                .put("access_until", isoUtc(trialEndMs))
-                .put("app_version", account.appVersion.ifBlank { "1.3.3" })
-                .toString()
-                .toRequestBody(jsonMediaType)
-            val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles")
-                .addHeader("apikey", publishableKey())
-                .addHeader("Authorization", "Bearer ${session.accessToken}")
-                .addHeader("Prefer", "return=representation")
-                .addHeader("Content-Type", "application/json")
-                .post(insertBody)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty().trim()
-                if (resp.isSuccessful) {
-                    val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
-                    val row = arr.optJSONObject(0)
-                    if (row != null) {
-                        return TransportCallResult.Success(parseProfileRowToAccountStatus(row, session))
-                    }
-                    return fetchOwnProfileFallback(context, session)
-                }
-                if (resp.code == 409) {
-                    return fetchOwnProfileFallback(context, session)
-                }
-                val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
-                    "priorRpc=${rpcRes.code}/${AppErrorFormatter.extractServerCode(rpcRes.message).orEmpty()}"
-                } else {
-                    "priorRpc=${rpcRes::class.simpleName}"
-                }
-                Log.e(
-                    TAG_AUTH,
-                    "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, $rpcNote, detail=${sanitizeAuthBodyForLog(text)}"
-                )
-                resolveEnsureProfileFallbackError(
-                    rpcRes = rpcRes,
-                    restStatusCode = resp.code,
-                    restBody = text
+        // 3) Dead POST /rest/v1/profiles fallback removed after column hardening.
+        // Profile creation is strictly handled by SECURITY DEFINER RPC ensure_current_profile.
+        return when (rpcRes) {
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError from ensure_current_profile: ${rpcRes.message}")
+                TransportCallResult.NetworkError("تعذر الاتصال بالخادم لتجهيز ملفك الشخصي. يرجى المحاولة لاحقاً.")
+            }
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback failed after ensure_current_profile HttpError: code=${rpcRes.code}, msg=${sanitizeAuthBodyForLog(rpcRes.message)}")
+                TransportCallResult.HttpError(
+                    rpcRes.code,
+                    "تعذر تجهيز ملفك الشخصي حالياً، يرجى المحاولة مرة أخرى لاحقاً.",
+                    rpcRes.code >= 500 || rpcRes.code == 429
                 )
             }
-        } catch (e: Exception) {
-            Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
-            TransportCallResult.NetworkError(e.message ?: "Network error")
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+            is TransportCallResult.Success -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback: ensure_current_profile returned found=false")
+                TransportCallResult.HttpError(
+                    500,
+                    "تعذر تجهيز ملفك الشخصي حالياً، يرجى المحاولة مرة أخرى لاحقاً.",
+                    false
+                )
+            }
         }
     }
 

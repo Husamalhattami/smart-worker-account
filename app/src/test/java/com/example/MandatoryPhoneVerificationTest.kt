@@ -57,6 +57,7 @@ class MandatoryPhoneVerificationTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         try {
             WorkManagerTestInitHelper.initializeTestWorkManager(
                 context,
@@ -72,6 +73,7 @@ class MandatoryPhoneVerificationTest {
         SyncManager.resetTestHooks()
         SyncManager.clearPendingPhoneLinkState()
         clearState()
+        TestKeystoreSupport.uninstall()
     }
 
     private fun clearState() {

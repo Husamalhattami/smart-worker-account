@@ -14,14 +14,12 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 object SecurePrefsHelper {
     private const val TAG = "SecurePrefsHelper"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "smart_worker_session_aes_key_v1"
     private const val PREFIX_KEYSTORE = "v1:"
-    private const val PREFIX_FALLBACK = "v1_jvm:"
     private const val PREFIX_PBKDF2 = "pbkdf2$"
     private const val PREFIX_SHA256 = "sha256$"
     private const val PBKDF2_ITERATIONS = 12_000
@@ -29,19 +27,32 @@ object SecurePrefsHelper {
 
     private val secureRandom = SecureRandom()
 
+    @Volatile
+    private var testOnlyKeyProvider: (() -> SecretKey)? = null
+
+    /** Strictly for JVM unit tests where AndroidKeyStore is unavailable. Always null in production. */
+    internal fun setTestKeyProviderForTests(provider: (() -> SecretKey)?) {
+        testOnlyKeyProvider = provider
+    }
+
     fun isEncryptedSecret(stored: String?): Boolean {
         val trimmed = stored?.trim().orEmpty()
-        return trimmed.startsWith(PREFIX_KEYSTORE) || trimmed.startsWith(PREFIX_FALLBACK)
+        return trimmed.startsWith(PREFIX_KEYSTORE)
     }
 
     fun encryptSecret(plaintext: String): String {
         if (plaintext.isBlank()) return ""
         return try {
-            val key = getOrCreateKeystoreSecretKey()
-            encryptWithKey(key, PREFIX_KEYSTORE, plaintext)
+            val testProvider = testOnlyKeyProvider
+            if (testProvider != null) {
+                encryptWithKey(testProvider(), PREFIX_KEYSTORE, plaintext, allowExplicitIv = true)
+            } else {
+                val key = getOrCreateKeystoreSecretKey()
+                encryptWithKey(key, PREFIX_KEYSTORE, plaintext, allowExplicitIv = false)
+            }
         } catch (t: Throwable) {
-            Log.w(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); using local fallback key")
-            encryptWithKey(getJvmFallbackKey(), PREFIX_FALLBACK, plaintext)
+            Log.e(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); refusing insecure fallback storage")
+            ""
         }
     }
 
@@ -51,11 +62,13 @@ object SecurePrefsHelper {
         return try {
             when {
                 value.startsWith(PREFIX_KEYSTORE) -> {
-                    val key = getOrCreateKeystoreSecretKey()
+                    val key = testOnlyKeyProvider?.invoke() ?: getOrCreateKeystoreSecretKey()
                     decryptWithKey(key, value.removePrefix(PREFIX_KEYSTORE))
                 }
-                value.startsWith(PREFIX_FALLBACK) -> {
-                    decryptWithKey(getJvmFallbackKey(), value.removePrefix(PREFIX_FALLBACK))
+                value.startsWith("v1_jvm:") -> {
+                    // Legacy hardcoded-key format is retired for security; caller must re-authenticate.
+                    Log.w(TAG, "Retired legacy fallback secret encountered; requiring re-authentication")
+                    ""
                 }
                 else -> value // Legacy plaintext secret awaiting transparent migration
             }
@@ -148,22 +161,17 @@ object SecurePrefsHelper {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackKey(): SecretKey {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest("SmartWorkerAccount::LocalSessionKeyV1".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(seed, "AES")
-    }
-
-    private fun encryptWithKey(key: SecretKey, prefix: String, plaintext: String): String {
+    private fun encryptWithKey(
+        key: SecretKey,
+        prefix: String,
+        plaintext: String,
+        allowExplicitIv: Boolean
+    ): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val iv = if (prefix == PREFIX_KEYSTORE) {
-            null
-        } else {
-            ByteArray(12).also { secureRandom.nextBytes(it) }
-        }
-        if (iv == null) {
+        if (!allowExplicitIv) {
             cipher.init(Cipher.ENCRYPT_MODE, key)
         } else {
+            val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         }
         val actualIv = cipher.iv

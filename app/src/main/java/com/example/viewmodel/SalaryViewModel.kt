@@ -1308,6 +1308,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhoneSignupOtp() {
         if (_cloudAuthBusy.value) return
         val current = _phoneOtpState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             current.selectedCountry,
             current.localDigits
@@ -1339,6 +1343,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startOtpResendCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -1522,6 +1527,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhoneLinkOtp() {
         if (_cloudAuthBusy.value) return
         val current = _phoneLinkState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
             current.localDigits
@@ -1562,6 +1571,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startPhoneLinkCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -1690,6 +1700,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhonePasswordResetOtp() {
         if (_cloudAuthBusy.value) return
         val current = _passwordResetState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
             current.localDigits
@@ -1720,6 +1734,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startPasswordResetCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -2631,7 +2646,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _backupOperationResult.value = success to message
     }
 
-    fun exportFullBackupToPhone(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun exportFullBackupToPhone(
+        encryptionPassword: String? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         if (_isBackupRestoreBusy.value) {
             val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
@@ -2644,7 +2662,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var callbackSuccess = false
             var callbackMessage = ""
             try {
-                when (val outcome = BackupManager.saveFullBackupToDevice(getApplication())) {
+                when (val outcome = BackupManager.saveFullBackupToDevice(getApplication(), encryptionPassword)) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
                         callbackSuccess = true
@@ -2677,7 +2695,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportFullBackupToUri(uri: Uri, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun exportFullBackupToUri(
+        uri: Uri,
+        encryptionPassword: String? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         if (_isBackupRestoreBusy.value) {
             val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
@@ -2690,7 +2712,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var callbackSuccess = false
             var callbackMessage = ""
             try {
-                when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri)) {
+                when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri, encryptionPassword = encryptionPassword)) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
                         callbackSuccess = true
@@ -2777,7 +2799,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun inspectBackupFromUri(uri: Uri) {
+    fun inspectBackupFromUri(uri: Uri, password: String? = null) {
         if (_isBackupRestoreBusy.value) {
             _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
@@ -2787,7 +2809,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var inspectedResult: InspectedBackup? = null
             var errResult: String? = null
             try {
-                val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri)
+                val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri, password = password)
                 inspectedResult = inspected
                 if (inspected == null) {
                     errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار.", "RESTORE-INSPECT-URI")
@@ -2812,7 +2834,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun inspectBackupFromFile(file: File) {
+    fun inspectBackupFromFile(file: File, password: String? = null) {
         if (_isBackupRestoreBusy.value) {
             _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
@@ -2822,7 +2844,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var inspectedResult: InspectedBackup? = null
             var errResult: String? = null
             try {
-                val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file)
+                val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file, password = password)
                 inspectedResult = inspected
                 if (inspected == null) {
                     errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية.", "RESTORE-INSPECT-FILE")

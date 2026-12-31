@@ -28,6 +28,7 @@ class TrialReadOnlyAndSecurityTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         context.deleteDatabase("core_sync_database")
         AppDatabase.closeDatabase()
@@ -52,6 +53,7 @@ class TrialReadOnlyAndSecurityTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     @Test

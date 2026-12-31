@@ -59,6 +59,7 @@ class LoginFlowDiagnosisAndFixTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.deleteDatabase("core_sync_database")
@@ -83,6 +84,7 @@ class LoginFlowDiagnosisAndFixTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     @Test

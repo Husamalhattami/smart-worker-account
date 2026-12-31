@@ -34,6 +34,7 @@ class Stage2SecurityAndDashboardTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.deleteDatabase("core_sync_database")
@@ -49,6 +50,7 @@ class Stage2SecurityAndDashboardTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     private fun locateRepoFile(relativePath: String): File {

@@ -354,4 +354,196 @@ object AppNotificationHelper {
             actionExtra = "open_account_status"
         )
     }
+
+    private const val NOTIF_ID_REFERRAL_PENDING = 4207
+    private const val NOTIF_ID_REFERRAL_REJECTED = 4208
+    private const val NOTIF_ID_ADMIN_REWARD = 4209
+    private const val NOTIF_ID_ADMIN_BROADCAST = 4210
+    private const val NOTIF_ID_SECURITY = 4211
+    private const val NOTIF_ID_ACCOUNT_UPDATED = 4212
+    private const val NOTIF_ID_DEVICE = 4213
+
+    fun notifyNewDeviceLogin(
+        context: Context,
+        eventKey: String,
+        deviceName: String,
+        location: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("DEVICE_NAME", deviceName.ifBlank { "جهاز غير معروف" })
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis(), includeTime = true))
+            if (location.isNotBlank()) put("LOCATION", location)
+        }
+        return notifyFromTemplate(context, NOTIF_ID_SECURITY, eventKey, MessageTemplateId.NEW_DEVICE_LOGIN, vars, "open_account_status")
+    }
+
+    fun notifyAccountUpdated(
+        context: Context,
+        eventKey: String,
+        changeSummary: String
+    ): MessageDispatchOutcome {
+        val vars = mapOf(
+            "CHANGE_SUMMARY" to changeSummary.ifBlank { "تحديث بيانات الحساب" },
+            "DATE" to MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+        )
+        return notifyFromTemplate(context, NOTIF_ID_ACCOUNT_UPDATED, eventKey, MessageTemplateId.ACCOUNT_UPDATED, vars, "open_account_status")
+    }
+
+    fun notifyDeviceLinked(
+        context: Context,
+        eventKey: String,
+        deviceName: String
+    ): MessageDispatchOutcome {
+        val vars = mapOf(
+            "DEVICE_NAME" to deviceName.ifBlank { "جهاز جديد" },
+            "DATE" to MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+        )
+        return notifyFromTemplate(context, NOTIF_ID_DEVICE, eventKey, MessageTemplateId.DEVICE_LINKED, vars, "open_account_status")
+    }
+
+    fun notifyDeviceUnlinked(
+        context: Context,
+        eventKey: String,
+        deviceName: String
+    ): MessageDispatchOutcome {
+        val vars = mapOf(
+            "DEVICE_NAME" to deviceName.ifBlank { "الجهاز" },
+            "DATE" to MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+        )
+        return notifyFromTemplate(context, NOTIF_ID_DEVICE, eventKey, MessageTemplateId.DEVICE_UNLINKED, vars, "open_account_status")
+    }
+
+    fun notifyAdminBroadcast(
+        context: Context,
+        eventKey: String,
+        messageBody: String
+    ): MessageDispatchOutcome {
+        val vars = mapOf(
+            "MESSAGE_BODY" to messageBody.trim(),
+            "DATE" to MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+        )
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_BROADCAST, eventKey, MessageTemplateId.ADMIN_NOTIFICATION, vars, "open_account_status")
+    }
+
+    fun notifyAdminGrant(
+        context: Context,
+        eventKey: String,
+        rewardType: String,
+        rewardValue: String,
+        reason: String,
+        beneficiaryName: String = "",
+        durationLabel: String = "",
+        expiryDate: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("REWARD_TYPE", rewardType.trim())
+            put("REWARD_VALUE", rewardValue.trim())
+            put("REASON", reason.trim())
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName.trim())
+            if (durationLabel.isNotBlank()) put("DURATION_LABEL", durationLabel.trim())
+            if (expiryDate.isNotBlank()) put("EXPIRY_DATE", expiryDate.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_REWARD, eventKey, MessageTemplateId.ADMIN_GRANT_NOTIFICATION, vars, "open_account_status")
+    }
+
+    fun notifyAdminRewardPoints(
+        context: Context,
+        eventKey: String,
+        points: Int,
+        reason: String,
+        beneficiaryName: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("POINTS", points.coerceAtLeast(0).toString())
+            put("REASON", reason.trim())
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_REWARD, eventKey, MessageTemplateId.ADMIN_REWARD_POINTS, vars, "open_account_status")
+    }
+
+    fun notifyAdminRewardDays(
+        context: Context,
+        eventKey: String,
+        days: Int,
+        reason: String,
+        beneficiaryName: String = "",
+        expiryDate: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("DAYS", days.coerceAtLeast(0).toString())
+            put("REASON", reason.trim())
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName.trim())
+            if (expiryDate.isNotBlank()) put("EXPIRY_DATE", expiryDate.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_REWARD, eventKey, MessageTemplateId.ADMIN_REWARD_DAYS, vars, "open_account_status")
+    }
+
+    fun notifyAdminRewardPlan(
+        context: Context,
+        eventKey: String,
+        planName: String,
+        reason: String,
+        beneficiaryName: String = "",
+        durationLabel: String = "",
+        expiryDate: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("PLAN_NAME", planName.trim())
+            put("REASON", reason.trim())
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName.trim())
+            if (durationLabel.isNotBlank()) put("DURATION_LABEL", durationLabel.trim())
+            if (expiryDate.isNotBlank()) put("EXPIRY_DATE", expiryDate.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_REWARD, eventKey, MessageTemplateId.ADMIN_REWARD_PLAN, vars, "open_account_status")
+    }
+
+    fun notifyAdminRewardCustom(
+        context: Context,
+        eventKey: String,
+        rewardValue: String,
+        reason: String,
+        beneficiaryName: String = "",
+        durationLabel: String = "",
+        expiryDate: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("REWARD_VALUE", rewardValue.trim())
+            put("REASON", reason.trim())
+            if (beneficiaryName.isNotBlank()) put("BENEFICIARY_NAME", beneficiaryName.trim())
+            if (durationLabel.isNotBlank()) put("DURATION_LABEL", durationLabel.trim())
+            if (expiryDate.isNotBlank()) put("EXPIRY_DATE", expiryDate.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_ADMIN_REWARD, eventKey, MessageTemplateId.ADMIN_REWARD_CUSTOM, vars, "open_account_status")
+    }
+
+    fun notifyReferralRewardPending(
+        context: Context,
+        eventKey: String,
+        referralCode: String
+    ): MessageDispatchOutcome {
+        val vars = mapOf(
+            "REFERRAL_CODE" to referralCode.trim(),
+            "DATE" to MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis())
+        )
+        return notifyFromTemplate(context, NOTIF_ID_REFERRAL_PENDING, eventKey, MessageTemplateId.REFERRAL_REWARD_PENDING, vars, "open_account_status")
+    }
+
+    fun notifyReferralRewardRejected(
+        context: Context,
+        eventKey: String,
+        reason: String,
+        referralCode: String = ""
+    ): MessageDispatchOutcome {
+        val vars = buildMap {
+            put("REASON", reason.trim().ifBlank { "لم تستوفِ شروط الدعوة" })
+            if (referralCode.isNotBlank()) put("REFERRAL_CODE", referralCode.trim())
+            put("DATE", MessageTemplateCatalog.formatDateArabic(System.currentTimeMillis()))
+        }
+        return notifyFromTemplate(context, NOTIF_ID_REFERRAL_REJECTED, eventKey, MessageTemplateId.REFERRAL_REWARD_REJECTED, vars, "open_account_status")
+    }
 }

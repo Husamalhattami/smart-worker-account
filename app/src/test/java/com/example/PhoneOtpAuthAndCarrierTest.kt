@@ -26,6 +26,7 @@ import com.example.sync.LicenseSecurityManager
 import com.example.sync.LocalAccountEntity
 import com.example.sync.LocalInstallEventEntity
 import com.example.sync.RecoveredCloudData
+import com.example.sync.ResolvedOAuthSession
 import com.example.sync.ServerAccountStatus
 import com.example.sync.SupabaseClient
 import com.example.sync.SupabaseSession
@@ -67,6 +68,7 @@ class PhoneOtpAuthAndCarrierTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.databaseList()?.filter { it.startsWith("salary_") || it.startsWith("core_sync") }?.forEach {
@@ -97,6 +99,7 @@ class PhoneOtpAuthAndCarrierTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     @Test
@@ -410,7 +413,24 @@ class PhoneOtpAuthAndCarrierTest {
         )
         val jwt = "eyJhbGciOiJIUzI1NiJ9.$payloadB64.sig"
 
+        val uxSession = SupabaseSession(
+            accessToken = jwt,
+            refreshToken = "g-ref",
+            userId = "google-uid-ux",
+            expiresAtMs = nowMs + 3_600_000L,
+            isAnonymous = false,
+            email = "ux@example.com"
+        )
         val transport = object : FakeSupabaseTransport() {
+            override suspend fun exchangeOAuthCodeForSession(
+                context: Context,
+                authCode: String,
+                codeVerifier: String
+            ): TransportCallResult<ResolvedOAuthSession> {
+                SupabaseClient.saveSession(context, uxSession)
+                return TransportCallResult.Success(ResolvedOAuthSession(uxSession, "UX Test"))
+            }
+
             override suspend fun bootstrapOfflineAccount(
                 context: Context,
                 session: SupabaseSession,
@@ -432,9 +452,10 @@ class PhoneOtpAuthAndCarrierTest {
             }
         }
         SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
+        SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
 
         vm.completeGoogleSignIn(
-            Uri.parse("smartworker://auth/callback#access_token=$jwt&refresh_token=g-ref&expires_in=3600")
+            Uri.parse("smartworker://auth/callback?code=pkce-ux-code")
         )
         val doneDeadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < doneDeadline) {

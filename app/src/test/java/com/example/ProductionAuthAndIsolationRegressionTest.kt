@@ -49,6 +49,7 @@ class ProductionAuthAndIsolationRegressionTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.databaseList()?.filter { it.startsWith("salary_") || it.startsWith("core_sync") }?.forEach {
@@ -73,6 +74,7 @@ class ProductionAuthAndIsolationRegressionTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     @Test
