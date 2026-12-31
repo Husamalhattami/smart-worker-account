@@ -242,7 +242,7 @@ def signup(mode):
 
 
 def operations(mode):
-    im, d, th, y = screen(mode, "العمليات", "ديسمبر 2026")
+    im, d, th, y = screen(mode, "العمليات", "01/12/2026 – 31/12/2026")
     y = seg(d, th, y, ["الكل", "صرفة", "سحبية", "إيداع"], 0, h=72) + 20
     card(d, [M, y, W - M, y + 150], th, r=26)
     text(d, (W - M - 32, y + 20), "صافي الحركة هذا الشهر", 26, th["muted"])
@@ -251,13 +251,13 @@ def operations(mode):
     y += 172
     K = dict(blue=th["cat_blue"], violet=th["cat_violet"],
              green=th["accent"], amber=th["amber"])
-    rows = [("صرفة", "31 ديسمبر", "−1,500", th["danger"], K["blue"]),
-            ("سحبية", "21 ديسمبر", "−50,000", th["danger"], K["violet"]),
-            ("إيداع", "18 ديسمبر", "+25,000", th["accent"], K["green"]),
-            ("غياب", "16 ديسمبر", "بلا خصم", th["muted"], K["amber"]),
-            ("صرفة", "15 ديسمبر", "−1,500", th["danger"], K["blue"]),
-            ("سحبية", "11 ديسمبر", "−10,000", th["danger"], K["violet"]),
-            ("إيداع", "5 ديسمبر", "+50,000", th["accent"], K["green"])]
+    rows = [("صرفة", "31/12/2026", "−1,500", th["danger"], K["blue"]),
+            ("سحبية", "21/12/2026", "−50,000", th["danger"], K["violet"]),
+            ("إيداع", "18/12/2026", "+25,000", th["accent"], K["green"]),
+            ("غياب", "16/12/2026", "بلا خصم", th["muted"], K["amber"]),
+            ("صرفة", "15/12/2026", "−1,500", th["danger"], K["blue"]),
+            ("سحبية", "11/12/2026", "−10,000", th["danger"], K["violet"]),
+            ("إيداع", "05/12/2026", "+50,000", th["accent"], K["green"])]
     for t1, t2, am, c, k in rows:
         y = listrow(d, th, y, t1, t2, am, c, kind=k)
     nav(d, th, 1)
@@ -269,14 +269,14 @@ def leaves(mode):
     y += 8
     card(d, [M, y, W - M, y + 214], th, r=30, outline=th["amber"], w=2)
     text(d, (W - M - 32, y + 24), "العامل في إجازة حالياً", 32, th["text"], "ra", bold=True)
-    text(d, (W - M - 32, y + 74), "من 21 أكتوبر 2026 حتى اليوم", 25, th["muted"])
+    text(d, (W - M - 32, y + 74), "من 21/10/2026 حتى اليوم", 25, th["muted"])
     text(d, (W - M - 32, y + 114), "لا تُحتسب صرفيات تلقائية خلال الإجازة", 25, th["muted"])
     btn(d, th, [W - M - 320, y + 156, W - M - 24, y + 198], "إنهاء الإجازة", size=23)
     y += 244
     y = section(d, th, y, "الإجازات المسجلة", "إضافة")
-    rows = [("إجازة سنوية", "21 أكتوبر 2026 · مستمرة", "72 يوم"),
-            ("إجازة مرضية", "3 سبتمبر 2026 · 4 أيام", "4 أيام"),
-            ("إجازة اضطرارية", "11 يوليو 2026 · يوم واحد", "يوم")]
+    rows = [("إجازة سنوية", "21/10/2026 · مستمرة", "72 يوم"),
+            ("إجازة مرضية", "03/09/2026 · 4 أيام", "4 أيام"),
+            ("إجازة اضطرارية", "11/07/2026 · يوم واحد", "يوم")]
     for t1, t2, d3 in rows:
         card(d, [M, y, W - M, y + 126], th, r=24)
         text(d, (W - M - 28, y + 20), t1, 30, th["text"], "ra", bold=True)
@@ -320,7 +320,7 @@ def account(mode):
     y = togglerow(d, th, y, "المزامنة التلقائية", "عند توفر الاتصال", True)
     d.rounded_rectangle([M, y, W - M, y + 96], radius=22, fill=th["surface2"])
     text(d, (W - M - 30, y + 16), "آخر مزامنة", 24, th["muted"])
-    text(d, (W - M - 30, y + 50), "31 ديسمبر 2026 · 6:49 م", 27, th["text"])
+    text(d, (W - M - 30, y + 50), "31/12/2026 · 6:49 م", 27, th["text"])
     y += 124
     btn(d, th, [M, y, W - M, y + 104], "مزامنة الآن")
     y += 124
@@ -344,8 +344,8 @@ def settings(mode):
 
 def reports(mode):
     im, d, th, y = screen(mode, "التقارير", "اختر الفترة والصيغة", close=True, modal=True)
-    y = field(d, th, y, "من تاريخ", "1 ديسمبر 2026", icon=icon_cal)
-    y = field(d, th, y, "إلى تاريخ", "31 ديسمبر 2026", icon=icon_cal)
+    y = field(d, th, y, "من تاريخ", "01/12/2026", icon=icon_cal)
+    y = field(d, th, y, "إلى تاريخ", "31/12/2026", icon=icon_cal)
     y = section(d, th, y, "نوع التقرير")
     y = seg(d, th, y, ["كشف الأرصدة", "العمليات", "الغياب"], 0, h=72) + 22
     y = togglerow(d, th, y, "إظهار الملخص", "أعلى كل صفحة", True)
@@ -390,7 +390,7 @@ def subscriptions(mode):
     im, d, th, y = screen(mode, "الباقات والاشتراك", "حسابك الحالي وما بعده", close=True, modal=True)
     card(d, [M, y, W - M, y + 196], th, r=30, outline=th["accent"], w=2)
     text(d, (W - M - 30, y + 24), "حساب فردي", 33, th["text"], "ra", bold=True)
-    text(d, (W - M - 30, y + 72), "نشط حتى 5 يناير 2027", 25, th["muted"])
+    text(d, (W - M - 30, y + 72), "نشط حتى 05/01/2027", 25, th["muted"])
     num(d, (W - M - 30, y + 116), "20 يوم", 38, th["accent"], "ra")
     y += 220
     plans_ = [("مؤسسة صغيرة", "5 عمال", "7,500 ريال"),
@@ -434,7 +434,7 @@ def backup(mode):
     im, d, th, y = screen(mode, "النسخ الاحتياطي", "احفظ بياناتك واستعدها", close=True, modal=True)
     card(d, [M, y, W - M, y + 170], th, r=28)
     text(d, (W - M - 30, y + 22), "آخر نسخة محفوظة", 26, th["muted"])
-    text(d, (W - M - 30, y + 64), "31 ديسمبر 2026 · 6:49 م", 30, th["text"])
+    text(d, (W - M - 30, y + 64), "31/12/2026 · 6:49 م", 30, th["text"])
     text(d, (W - M - 30, y + 116), "الحجم 48 ساعة · داخل الجهاز", 24, th["muted"])
     y += 200
     text(d, (W - M, y), "النسخة تُحفظ محلياً على هذا الجهاز فقط.", 23, th["muted"])
@@ -481,7 +481,7 @@ def report_pdf(mode):
     y += ph + 26 + 64 + 26
 
     card(d, [M, y, W - M, y + 158], th, r=26)
-    facts = [("النطاق الزمني", "7 يوليو – 31 ديسمبر 2026"),
+    facts = [("النطاق الزمني", "07/07/2026 – 31/12/2026"),
              ("العمليات", "214 عملية"),
              ("الصفحات", "4 صفحات"),
              ("حجم الملف", "412 كيلوبايت")]

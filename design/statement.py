@@ -76,10 +76,20 @@ def money(v):
     return ("−" + s) if v < 0 else s
 
 
+def fit(c, t, size, maxw, bold=False):
+    """Cut with an ellipsis instead of letting the text push the column."""
+    if c.tw(t, size, bold) <= maxw:
+        return t
+    out = t
+    while out and c.tw(out + "…", size, bold) > maxw:
+        out = out[:-1]
+    return out.rstrip() + "…"
+
+
 # ---- the same opening facts the real statement carries -----------------------
 EMPLOYEE = "حسام الدين الحطامي"
 PHONE = "778383570"
-FIRST_DAY = "7 يوليو 2026"
+FIRST_DAY = "07/07/2026"
 MONTHLY = 150000
 DAILY = 5000
 OPENING = 218000
@@ -88,34 +98,35 @@ ABSENT_DAYS = 22
 
 # (day, month-label, description, accrued, spending, withdrawal, absence)
 ROWS = [
-    ("7", "يوليو", "رصيد افتتاحي / سابق", None, None, None, None),
-    ("7", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("7", "يوليو", "غياب كامل — بلا استحقاق", None, None, None, DAILY),
-    ("7", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("8", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("9", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("10", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("10", "يوليو", "شنطة وأغراض", DAILY, 25500, None, None),
-    ("11", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("12", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("13", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("14", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("15", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("16", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("16", "يوليو", "حق محمد خالد", DAILY, 500, None, None),
-    ("17", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("18", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("19", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("19", "يوليو", "توفية حق فاتن", DAILY, 250, None, None),
-    ("20", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("21", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("22", "يوليو", "صرفة", DAILY, 1500, None, None),
-    ("23", "يوليو", "صرفة", DAILY, 1500, None, None),
+    # date, description, accrued, spending, withdrawal, absence
+    ("07/07/2026", "رصيد افتتاحي / سابق", None, None, None, None),
+    ("07/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("07/07/2026", "غياب كامل — بلا استحقاق", None, None, None, DAILY),
+    ("07/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("08/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("09/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("10/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("10/07/2026", "شنطة وأغراض", DAILY, 25500, None, None),
+    # a deliberately long note: it must NOT change the shape of the row
+    ("12/07/2026", "وصلت بعد العشاء — بصمة وردية 04:12:00، احتساب غياب كامل لليوم", None, None, None, DAILY),
+    ("13/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("14/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("15/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("16/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("16/07/2026", "حق محمد خالد", DAILY, 500, None, None),
+    ("17/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("18/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("19/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("19/07/2026", "توفية حق فاتن", DAILY, 250, None, None),
+    ("20/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("21/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("22/07/2026", "صرفة", DAILY, 1500, None, None),
+    ("23/07/2026", "صرفة", DAILY, 1500, None, None),
 ]
 
 COLS = [  # header, width, colour
-    ("التاريخ", 170, None),
-    ("البيان", 330, None),
+    ("التاريخ", 178, None),
+    ("البيان", 322, None),
     ("مستحقات +", 110, GREEN),
     ("صرفيات −", 110, BLUE),
     ("سحبيات −", 110, VIOLET),
@@ -143,8 +154,8 @@ def page1(width=None, scale=2, rows=None):
     c.rect([0, 0, A4W, 132], GREEN)
     c.text((RIGHT, 26), "كشف حساب مالي شامل", 42, "#FFFFFF", "ra", bold=True)
     c.text((RIGHT, 82), "تطبيق حساب العامل الذكي", 22, "#D8F3E6", "ra")
-    c.text((MX, 26), "31 ديسمبر 2026", 24, "#FFFFFF", "la")
-    c.text((MX, 62), "من 7 يوليو 2026", 20, "#D8F3E6", "la")
+    c.text((MX, 26), "31/12/2026", 24, "#FFFFFF", "la")
+    c.text((MX, 62), "من 07/07/2026", 20, "#D8F3E6", "la")
 
     # ---------- employee facts ----------
     box_top, box_bot = 164, 344
@@ -206,7 +217,7 @@ def page1(width=None, scale=2, rows=None):
     rh = 40
     bal = OPENING
     body = rows if rows is not None else ROWS
-    for i, (day, month, desc, acc, spd, wd, absd) in enumerate(body):
+    for i, (date, desc, acc, spd, wd, absd) in enumerate(body):
         if acc:
             bal += acc
         if spd:
@@ -218,8 +229,8 @@ def page1(width=None, scale=2, rows=None):
         if i % 2 == 0:
             c.rect([MX, y, RIGHT, y + rh], ZEBRA)
         cells = [
-            (f"{day} {month}", INK, "ra"),
-            (desc, INK, "ra"),
+            (fit(c, date, 19, COLS[0][1] - 28), INK, "ra"),
+            (fit(c, desc, 19, COLS[1][1] - 28), INK, "ra"),
             (money(acc) if acc else "—", GREEN if acc else DASH, "la"),
             (money(-spd) if spd else "—", BLUE if spd else DASH, "la"),
             (money(-wd) if wd else "—", VIOLET if wd else DASH, "la"),

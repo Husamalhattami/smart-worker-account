@@ -157,7 +157,7 @@ def home(mode="night"):
     text(d, (W - M - 40, y + 34), "صافي المستحق لك", 30, th["muted"])
     num(d, (W - M - 40, y + 74), "238,250", 104, th["text"], "ra")
     text(d, (W - M - 40, y + 196), "ريال يمني", 30, th["muted"])
-    text(d, (W - M - 40, y + 232), "آخر تحديث: 31 ديسمبر 2026", 26, th["muted"])
+    text(d, (W - M - 40, y + 232), "آخر تحديث: 31/12/2026", 26, th["muted"])
     d.line([M + 40, y + 274, W - M - 40, y + 274], fill=th["line"], width=2)
 
     ry = y + 304
@@ -217,9 +217,9 @@ def home(mode="night"):
     lw = tw("عرض الكل", 28)
     text(d, (M + lw, y + 6), "عرض الكل", 28, th["accent"], "ra")
     y += 60
-    ops = [("سحبية", "٢١ ديسمبر", "−50,000", C["violet"], th["danger"]),
-           ("صرفة", "٢١ ديسمبر", "−1,500", C["blue"], th["danger"]),
-           ("إيداع", "١٨ ديسمبر", "+25,000", C["green"], th["accent"])]
+    ops = [("سحبية", "21/12/2026", "−50,000", C["violet"], th["danger"]),
+           ("صرفة", "21/12/2026", "−1,500", C["blue"], th["danger"]),
+           ("إيداع", "18/12/2026", "+25,000", C["green"], th["accent"])]
     for label, date, amount, kind_col, amt_col in ops:
         card(d, [M, y, W - M, y + 128], th, r=24)
         text(d, (W - M - 28, y + 20), label, 32, th["text"], "ra", bold=True)
@@ -311,7 +311,7 @@ def sheet(mode="night"):
     y = 1306
     card(d, [M, y, W - M, y + 118], th, r=26)
     text(d, (W - M - 32, y + 16), "تاريخ العملية", 26, th["muted"])
-    text(d, (W - M - 32, y + 56), "31 ديسمبر 2026", 30, th["text"])
+    text(d, (W - M - 32, y + 56), "31/12/2026", 30, th["text"])
     icon_cal(d, M + 55, y + 56, th["muted"])
 
     fy = H - 190
