@@ -54,7 +54,7 @@ def frame(k, mode):
         R.text(d, (cx, cy + 210), "حساب العامل الذكي", 44, FG_ON, "ca", bold=True)
         ly = cy + 300
         d.rounded_rectangle([cx - 170, ly, cx + 170, ly + 8], radius=4, fill=R.mix(FG_ON, bg, 0.65))
-        d.rounded_rectangle([cx - 170, ly, cx - 170 + 340 * 0.62, ly + 8], radius=4, fill=FG_ON)
+        d.rounded_rectangle([cx + 170 - 340 * 0.62, ly, cx + 170, ly + 8], radius=4, fill=FG_ON)
         R.num(d, (cx, cy + 340), "148,900", 66, FG_ON, "ma")
 
     else:                   # 1100 ms — settled, and the home card rises
