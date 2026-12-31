@@ -124,7 +124,7 @@ class SecurityAndTemplateFixesTest {
             assertTrue("Expected Success for $id, got: $result", result is com.example.util.MessageRenderResult.Success)
             val body = (result as com.example.util.MessageRenderResult.Success).message.body
             assertFalse("Unresolved placeholder in $id: $body", body.contains("{{"))
-            assertTrue("Missing unified signature in $id: $body", body.contains("إدارة حساب العامل الذكي"))
+            assertTrue("Missing unified signature in $id: $body", body.contains("فريق تطبيق حساب العامل الذكي"))
         }
     }
 

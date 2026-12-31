@@ -200,7 +200,7 @@ enum class MessageTemplateId(
     // الحساب والإدارة
     ADMIN_NOTIFICATION(
         channel = MessageChannel.IN_APP_AND_OPTIONAL_SMS,
-        titleArabic = "📢 إشعار من إدارة حساب العامل الذكي",
+        titleArabic = "📢 إشعار من فريق تطبيق حساب العامل الذكي",
         requiredVars = setOf("MESSAGE_BODY"),
         optionalVars = setOf("DATE")
     ),
@@ -312,7 +312,7 @@ sealed class MessageRenderResult {
  * - يمنع تمامًا عرض أي placeholder غير مستبدل مثل {CODE} أو {APP_LINK}.
  */
 object MessageTemplateCatalog {
-    const val SIGNATURE = "إدارة حساب العامل الذكي"
+    const val SIGNATURE = "فريق تطبيق حساب العامل الذكي"
     const val APP_NAME = "حساب العامل الذكي"
 
     private val PLACEHOLDER_REGEX = Regex("""\{([A-Za-z0-9_]+)\}""")
