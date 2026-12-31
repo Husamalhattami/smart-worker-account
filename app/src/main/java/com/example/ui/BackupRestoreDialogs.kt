@@ -57,7 +57,7 @@ fun BackupDialog(
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.US) }
 
     Dialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -387,7 +387,7 @@ fun BackupSelectionDialog(
     onConfirmLegacyImport: ((targetWorkerName: String?) -> Unit)? = null,
     onCancel: () -> Unit
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.US) }
 
     if (isAuthenticatedUser &&
         onConfirmLegacyImport != null &&

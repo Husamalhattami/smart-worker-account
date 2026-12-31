@@ -1597,7 +1597,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         var cutOffDateMs by remember { mutableStateOf(System.currentTimeMillis()) }
         var showCutoffDatePicker by remember { mutableStateOf(false) }
 
-        val sdfCutoff = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+        val sdfCutoff = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         val cutoffFormatted = sdfCutoff.format(Date(cutOffDateMs))
 
         if (showCutoffDatePicker) {
@@ -1723,6 +1723,10 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     }
 
                     if (accountClosuresState.isNotEmpty()) {
+                        var closureToReopen by remember { mutableStateOf<com.example.util.AccountClosure?>(null) }
+                        var reopenReason by remember { mutableStateOf("") }
+                        var reopenReasonError by remember { mutableStateOf<String?>(null) }
+
                         HorizontalDivider(color = LocalAppColors.current.border)
                         Text(
                             text = "الفترات المقفلة سابقاً (${accountClosuresState.size}):",
@@ -1745,7 +1749,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "🔒 ${sdfCutoff.format(Date(closure.periodStartMs))} ← ${sdfCutoff.format(Date(closure.periodEndMs))}",
+                                                text = "${if (closure.isLocked) "🔒" else "🔓"} ${sdfCutoff.format(Date(closure.periodStartMs))} ← ${sdfCutoff.format(Date(closure.periodEndMs))}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = LocalAppColors.current.text
@@ -1756,15 +1760,104 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                                                 color = EmeraldGreen
                                             )
                                         }
-                                        Text(
-                                            text = "مقفل",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = CrimsonRed
-                                        )
+                                        if (closure.isLocked) {
+                                            TextButton(
+                                                onClick = {
+                                                    closureToReopen = com.example.util.AccountClosure.fromEntity(closure)
+                                                    reopenReason = ""
+                                                    reopenReasonError = null
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("reopen_closure_button")
+                                            ) {
+                                                Text(
+                                                    text = "فتح الإقفال",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = CrimsonRed
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "مفتوح",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = EmeraldGreen
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        closureToReopen?.let { targetClosure ->
+                            AlertDialog(
+                                onDismissRequest = { closureToReopen = null },
+                                containerColor = LocalAppColors.current.surface,
+                                title = {
+                                    Text(
+                                        text = "فتح الإقفال 🔓",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = LocalAppColors.current.text
+                                    )
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "يرجى إدخال سبب فتح الإقفال (4 أحرف على الأقل):",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textSub
+                                        )
+                                        OutlinedTextField(
+                                            value = reopenReason,
+                                            onValueChange = {
+                                                reopenReason = it
+                                                reopenReasonError = null
+                                            },
+                                            placeholder = { Text("مثال: تصحيح معاملة مفقودة") },
+                                            singleLine = false,
+                                            minLines = 2,
+                                            isError = reopenReasonError != null,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("reopen_closure_reason_input")
+                                        )
+                                        reopenReasonError?.let { err ->
+                                            Text(
+                                                text = err,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CrimsonRed,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            if (reopenReason.trim().length < 4) {
+                                                reopenReasonError = "يجب إدخال سبب لا يقل عن 4 أحرف."
+                                            } else {
+                                                val chosen = targetClosure
+                                                val reasonText = reopenReason.trim()
+                                                closureToReopen = null
+                                                viewModel.reopenAccountClosure(chosen, reasonText)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed),
+                                        modifier = Modifier.testTag("confirm_reopen_closure_button")
+                                    ) {
+                                        Text("تأكيد فتح الإقفال", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    OutlinedButton(onClick = { closureToReopen = null }) {
+                                        Text("إلغاء", color = LocalAppColors.current.text)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -2094,7 +2187,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             individualShiftDistributionMode = individualShiftDistributionModeState,
             onOpenIndividualWorkShifts = { showWorkShiftsDialog = true },
             onDismiss = { showSettingsDialog = false },
-            onSave = { voiceEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, securityEnabled, securityPin, biometricEnabled, themeMode, appLanguage ->
+            onSave = { voiceEnabled, dailyReminderEnabled, dailyReminderHour, dailyReminderMinute, securityEnabled, securityPin, biometricEnabled, themeMode, appLanguage, payRestDay ->
                 AdMobManager.showInterstitial(activity) {
                     viewModel.updateAppSecurity(securityEnabled, securityPin, biometricEnabled)
                     viewModel.updateAppPreferences(
@@ -2103,7 +2196,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                         dailyReminderHour = dailyReminderHour,
                         dailyReminderMinute = dailyReminderMinute,
                         themeMode = themeMode,
-                        appLanguage = appLanguage
+                        appLanguage = appLanguage,
+                        payRestDay = payRestDay
                     )
                 }
                 showSettingsDialog = false
@@ -3491,7 +3585,7 @@ fun TransactionItem(
     onStopAudio: () -> Unit,
     onCardClick: () -> Unit
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     val dateStr = sdf.format(Date(transaction.timestamp))
 
     val color = when (transaction.type) {
@@ -3746,7 +3840,7 @@ fun AddTransactionDialog(
     val isPieceMode = settings.workMode == "PIECE"
     val calendar = remember { Calendar.getInstance() }
     var transactionDate by remember { mutableStateOf(calendar.timeInMillis) }
-    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
     val effectiveSpendingForDate = remember(transactionDate, settings, spendingHistories) {
         SalaryCalculationEngine.resolveSpendingAmountForDay(transactionDate, settings, spendingHistories)
@@ -4948,14 +5042,16 @@ fun SettingsDialog(
         securityPin: String,
         biometricEnabled: Boolean,
         themeMode: String,
-        appLanguage: String
+        appLanguage: String,
+        payRestDay: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
     var showIndividualScheduleEditor by remember { mutableStateOf(false) }
 
-    // Voice State (Global App-Level Preference)
+    // Voice & Calculation States (Global App-Level Preferences)
     var voiceEnabled by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.voiceEnabled) }
+    var payRestDay by remember(currentAppPreferences) { mutableStateOf(currentAppPreferences.payRestDay) }
 
     // Reminder States
     var dailyReminderEnabled by remember(currentSettings) { mutableStateOf(currentSettings.dailyReminderEnabled) }
@@ -5189,6 +5285,40 @@ fun SettingsDialog(
                                 Switch(
                                     checked = voiceEnabled,
                                     onCheckedChange = { voiceEnabled = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = EmeraldGreen
+                                    )
+                                )
+                            }
+
+                            HorizontalDivider(color = stColors.border.copy(alpha = 0.45f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "احتساب أجر يوم الراحة",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = stColors.text
+                                    )
+                                    Text(
+                                        text = "عند الإيقاف يُخصم يوم الراحة كيوم غياب",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = stColors.textMuted
+                                    )
+                                }
+                                Switch(
+                                    checked = payRestDay,
+                                    onCheckedChange = { payRestDay = it },
+                                    modifier = Modifier.testTag("pay_rest_day_switch"),
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White,
                                         checkedTrackColor = EmeraldGreen
@@ -5467,7 +5597,8 @@ fun SettingsDialog(
                                     securityPinInput,
                                     biometricEnabled,
                                     themeMode,
-                                    "ar"
+                                    "ar",
+                                    payRestDay
                                 )
                             }
                         },
@@ -5517,7 +5648,7 @@ fun PdfOptionsDialog(
     onPreview: ((startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit)? = null,
     onPrint: (startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     val startOfMonthMs = remember {
         Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
@@ -6043,6 +6174,8 @@ fun UserSettingsDialog(
     }
     var currencyInput by remember(currentSettings) { mutableStateOf(currentSettings.currency) }
     var confirmCurrencyChange by remember(currentSettings) { mutableStateOf(false) }
+    var showCurrencyChangeDialog by remember { mutableStateOf(false) }
+    var pendingCurrencySave by remember { mutableStateOf<(() -> Unit)?>(null) }
     var currencyWarningError by remember(currentSettings) { mutableStateOf<String?>(null) }
     var showCurrencyPicker by remember { mutableStateOf(false) }
     var standardSpendingInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.standardSpendingAmount)) }
@@ -6055,7 +6188,7 @@ fun UserSettingsDialog(
     var priorSpendingsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorSpendingsAmount)) }
     var priorDrawsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorDrawsAmount)) }
 
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateInMillis by remember(currentSettings) { mutableStateOf(currentSettings.startWorkDate) }
 
@@ -6765,31 +6898,37 @@ fun UserSettingsDialog(
                             val rawOpBal = parseLocalizedDouble(openingBalanceInput) ?: Math.abs(currentSettings.openingBalance)
                             val openingBalance = if (isOpeningBalanceCredit) Math.abs(rawOpBal) else -Math.abs(rawOpBal)
 
+                            val doSave: (Boolean) -> Unit = { confirmed ->
+                                onSave(
+                                    employeeNameVal,
+                                    salary,
+                                    currencyVal,
+                                    standardSpending,
+                                    selectedDateInMillis,
+                                    autoAddDailySpending,
+                                    isSpendingDeductedFromSalary,
+                                    isWorkPaused,
+                                    openingBalance,
+                                    priorAbsences,
+                                    priorSpendings,
+                                    priorDraws,
+                                    workMode,
+                                    confirmed,
+                                    contactPhoneInput.trim()
+                                )
+                            }
+
                             val needsConfirm = hasActiveFinancialTransactions &&
                                 currentSettings.currency.isNotBlank() &&
                                 currencyVal != currentSettings.currency.trim()
                             if (needsConfirm && !confirmCurrencyChange) {
-                                currencyWarningError = "يرجى تفعيل خانة تأكيد تغيير العملة أعلاه أو إرجاع العملة الأصلية."
+                                // V-019: Mandatory warning confirmation dialog (not a block)
+                                pendingCurrencySave = { doSave(true) }
+                                showCurrencyChangeDialog = true
                                 return@Button
                             }
 
-                            onSave(
-                                employeeNameVal,
-                                salary,
-                                currencyVal,
-                                standardSpending,
-                                selectedDateInMillis,
-                                autoAddDailySpending,
-                                isSpendingDeductedFromSalary,
-                                isWorkPaused,
-                                openingBalance,
-                                priorAbsences,
-                                priorSpendings,
-                                priorDraws,
-                                workMode,
-                                confirmCurrencyChange,
-                                contactPhoneInput.trim()
-                            )
+                            doSave(confirmCurrencyChange)
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed
@@ -6822,6 +6961,56 @@ fun UserSettingsDialog(
                 }
                 selectedDateInMillis = cal.timeInMillis
                 showDatePicker = false
+            }
+        )
+    }
+
+    if (showCurrencyChangeDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showCurrencyChangeDialog = false
+                pendingCurrencySave = null
+            },
+            containerColor = LocalAppColors.current.surface,
+            title = {
+                Text(
+                    text = "تنبيه تغيير العملة ⚠️",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.text
+                )
+            },
+            text = {
+                Text(
+                    text = "تغيير العملة يعيد تسمية الأرقام القديمة دون تحويلها. متابعة؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalAppColors.current.textSub
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCurrencyChangeDialog = false
+                        val action = pendingCurrencySave
+                        pendingCurrencySave = null
+                        confirmCurrencyChange = true
+                        action?.invoke()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AmberOrange),
+                    modifier = Modifier.testTag("confirm_currency_change_dialog_button")
+                ) {
+                    Text("متابعة", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        showCurrencyChangeDialog = false
+                        pendingCurrencySave = null
+                    }
+                ) {
+                    Text("إلغاء", color = LocalAppColors.current.text)
+                }
             }
         )
     }
@@ -7288,7 +7477,7 @@ fun EditTransactionDialog(
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val dateFormater = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val dateFormater = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     val formattedDate = dateFormater.format(Date(transaction.timestamp))
 
     val typeLabel = when (transaction.type) {
@@ -7959,7 +8148,7 @@ fun WorkerAccountsDialog(
     var selectedDateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
     
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     
     val isDarkPicker = LocalIsDarkTheme.current
     val timePickerDialog = remember(isDarkPicker) {
@@ -9156,13 +9345,13 @@ fun PrintWorkersOptionsDialog(
         SimpleDateFormat("MMMM", Locale("ar")).format(cal.time)
     }
     val prevMonthDateStr = remember {
-        SimpleDateFormat("yyyy/MM/dd", Locale("ar")).format(Date(lastDayOfPreviousMonthMs))
+        SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(lastDayOfPreviousMonthMs))
     }
 
     var customDateMs by remember { mutableStateOf(lastDayOfPreviousMonthMs) }
     var showCustomDatePicker by remember { mutableStateOf(false) }
 
-    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
     val effectiveCutoffMs: Long? = when (dateMode) {
         0 -> null
@@ -9706,7 +9895,7 @@ fun WelcomeLoginScreen(
     var selectedDateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
     
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     
     val isDarkPicker = LocalIsDarkTheme.current
     val timePickerDialog = remember(isDarkPicker) {
@@ -9827,7 +10016,7 @@ fun WelcomeLoginScreen(
                                 color = colors.text
                             )
                         }
-                        if (cloudAccount.isAdmin && onOpenAdminDashboard != null) {
+                        if (cloudAccount.isAdmin && cloudAccount.isAuthenticatedUser && onOpenAdminDashboard != null) {
                             Button(
                                 onClick = onOpenAdminDashboard,
                                 colors = ButtonDefaults.buttonColors(containerColor = EarnedBlue),
@@ -11811,7 +12000,7 @@ fun SalaryHistoryDialog(
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
 
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     val todayStartMs = remember { startOfTodayMs() }
 
     val activeHistories = remember(salaryHistories) {
@@ -12200,7 +12389,7 @@ fun SpendingHistoryDialog(
     var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
     var editingHistoryId by remember { mutableStateOf<Int?>(null) }
 
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     val todayStartMs = remember { startOfTodayMs() }
 
     val activeHistories = remember(spendingHistories) {
@@ -12655,7 +12844,7 @@ fun LeaveManagementDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
 
     var startDateMs by remember {
         mutableStateOf(Calendar.getInstance().apply {
@@ -13283,7 +13472,7 @@ fun LeaveEndDatePickerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale("ar")) }
+    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
     val currentOnConfirm by rememberUpdatedState(onConfirm)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 

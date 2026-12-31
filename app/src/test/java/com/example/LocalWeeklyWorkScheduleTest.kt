@@ -99,10 +99,9 @@ class LocalWeeklyWorkScheduleTest {
             weeklySchedules = scheduleWithFriHoliday
         )
 
-        // 7 completed days (Sat 19..Fri 25) * 10,000 = 70,000 gross (paid weekly holiday preserved!)
-        // Deductions: 0.5 day (Sun) + 0.5 day (Thu) + 0.0 day (Fri holiday) = 1.0 day = 10,000
-        assertEquals(1.0, metrics.absenceCount, 0.01)
-        assertEquals(60_000.0, metrics.accumulatedEarned, 0.01)
+        // V-025: Each unauthorized ABSENCE row deducts 1 full day's rate (3 * 10,000 = 30,000)
+        assertEquals(3.0, metrics.absenceCount, 0.01)
+        assertEquals(40_000.0, metrics.accumulatedEarned, 0.01)
 
         // PDF report reflects Friday holiday label with zero deduction
         val html = PdfPrintHelper.buildSalaryReportHtml(

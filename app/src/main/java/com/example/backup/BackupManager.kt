@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import androidx.room.withTransaction
 import com.example.BuildConfig
 import com.example.data.AppDatabase
 import com.example.data.CurrencyItem
@@ -679,11 +680,11 @@ object BackupManager {
                 fos.fd.sync()
             }
 
-            // Verify generated gzip archive can be cleanly decompressed and decoded
+            // V-015/V-016: Verify every worker's table counts and transaction amount sum, not just worker count.
             val verifyJson = CompressedJsonBackupCodec.decompressGzipFileToJson(tempGzFile)
             val verifiedPayload = CompressedJsonBackupCodec.decodeFromJson(verifyJson)
-            if (verifiedPayload.workers.size != workerPayloads.size) {
-                Log.e(TAG_BACKUP_EXPORT, "Post-export GZIP JSON count mismatch")
+            if (!verifyBackupPayloadIntegrity(workerPayloads, verifiedPayload)) {
+                Log.e(TAG_BACKUP_EXPORT, "Post-export GZIP JSON integrity check failed (counts or sums mismatch)")
                 return null
             }
 
@@ -707,6 +708,28 @@ object BackupManager {
         } finally {
             tempGzFile.delete()
         }
+    }
+
+    /** V-015/V-016: Compares every table count and transaction amount sum between expected and decoded backup payloads. */
+    internal fun verifyBackupPayloadIntegrity(
+        expected: List<GzipJsonWorkerPayload>,
+        actual: GzipJsonBackupPayload
+    ): Boolean {
+        if (actual.workers.size != expected.size) return false
+        val actualByName = actual.workers.associateBy { it.workerName.trim().lowercase(Locale.US) }
+        for (exp in expected) {
+            val act = actualByName[exp.workerName.trim().lowercase(Locale.US)] ?: return false
+            if (act.transactions.size != exp.transactions.size) return false
+            if (act.salaryHistories.size != exp.salaryHistories.size) return false
+            if (act.leaves.size != exp.leaves.size) return false
+            if (act.pieceTypes.size != exp.pieceTypes.size) return false
+            if (act.spendingHistories.size != exp.spendingHistories.size) return false
+            if (act.accountClosures.size != exp.accountClosures.size) return false
+            val expSum = exp.transactions.sumOf { it.amount }
+            val actSum = act.transactions.sumOf { it.amount }
+            if (kotlin.math.abs(expSum - actSum) > 0.01) return false
+        }
+        return true
     }
 
     private fun buildFullBackupZipInternal(
@@ -1242,14 +1265,45 @@ object BackupManager {
     }
 
     private fun extractArchiveToDirectory(archiveFile: File, destDir: File): Map<String, File> {
+        val maxEntries = 500
+        val maxTotalBytes = 100L * 1024L * 1024L // 100 MB
+        val maxEntryBytes = 50L * 1024L * 1024L // 50 MB
+        val maxRatio = 50L
+        val archiveSize = archiveFile.length().coerceAtLeast(1L)
+
+        fun copyBounded(input: java.io.InputStream, output: FileOutputStream, runningTotal: Long): Long {
+            val buf = ByteArray(8192)
+            var entryBytes = 0L
+            var total = runningTotal
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                entryBytes += n
+                total += n
+                if (entryBytes > maxEntryBytes || total > maxTotalBytes ||
+                    (archiveSize > 4096L && total > archiveSize * maxRatio)
+                ) {
+                    throw SecurityException("تم رفض الأرشيف المضغوط: الحجم بعد فك الضغط يتجاوز الحد الآمن.")
+                }
+                output.write(buf, 0, n)
+            }
+            return total
+        }
+
         val extracted = linkedMapOf<String, File>()
         destDir.mkdirs()
         try {
+            var entryCount = 0
+            var totalBytes = 0L
             ZipFile(archiveFile).use { zip ->
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw SecurityException("تم رفض الأرشيف المضغوط: عدد الملفات الداخلية يتجاوز الحد الآمن ($maxEntries).")
+                    }
                     val entryName = entry.name.replace('\\', '/').trimStart('/')
                     if (entryName.isBlank() || entryName.contains("..")) continue
                     val outFile = File(destDir, entryName)
@@ -1259,7 +1313,7 @@ object BackupManager {
                     outFile.parentFile?.mkdirs()
                     BufferedInputStream(zip.getInputStream(entry)).use { input ->
                         FileOutputStream(outFile).use { output ->
-                            input.copyTo(output)
+                            totalBytes = copyBounded(input, output, totalBytes)
                             output.fd.sync()
                         }
                     }
@@ -1267,15 +1321,23 @@ object BackupManager {
                 }
             }
             return extracted
+        } catch (se: SecurityException) {
+            throw se
         } catch (t: Throwable) {
             Log.w(TAG_BACKUP_RESTORE, "ZipFile read failed (${t.message}), retrying via ZipInputStream")
             extracted.clear()
         }
 
+        var entryCount = 0
+        var totalBytes = 0L
         ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
             var entry: ZipEntry? = zis.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory) {
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw SecurityException("تم رفض الأرشيف المضغوط: عدد الملفات الداخلية يتجاوز الحد الآمن ($maxEntries).")
+                    }
                     val entryName = entry.name.replace('\\', '/').trimStart('/')
                     if (entryName.isNotBlank() && !entryName.contains("..")) {
                         val outFile = File(destDir, entryName)
@@ -1284,7 +1346,7 @@ object BackupManager {
                         if (canonicalOut.startsWith(canonicalDest + File.separator)) {
                             outFile.parentFile?.mkdirs()
                             FileOutputStream(outFile).use { output ->
-                                zis.copyTo(output)
+                                totalBytes = copyBounded(zis, output, totalBytes)
                                 output.fd.sync()
                             }
                             extracted[entryName] = outFile
@@ -1473,8 +1535,9 @@ object BackupManager {
                     .map { com.example.util.AccountClosure.fromEntity(it) }
             )
         } catch (t: Throwable) {
-            Log.w(TAG_BACKUP_RESTORE, "captureLiveWorkerSnapshot skipped for '$workerName': ${t.message}")
-            null
+            // V-017: Never drop a live worker silently during backup/restore snapshot capture.
+            Log.e(TAG_BACKUP_RESTORE, "captureLiveWorkerSnapshot failed for '$workerName': ${t.message}", t)
+            throw IllegalStateException("تعذر قراءة بيانات العامل ($workerName) قبل الاستعادة: ${t.localizedMessage ?: "خطأ في قاعدة البيانات"}", t)
         }
     }
 
@@ -2152,22 +2215,10 @@ object BackupManager {
                             val sObj = root.optJSONObject("settings")
                                 ?: throw IllegalStateException("ملف JSON لا يحتوي على بيانات الإعدادات.")
 
-                            val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
-                            targetDbsTouched.add(dbName)
-                            val targetDbFile = context.getDatabasePath(dbName)
-                            if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
-                                val rb = File(rollbackDir, dbName)
-                                AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
-                                backedUpDbFiles[dbName] = rb
-                            }
-
-                            AppDatabase.cleanupJournalSidecars(targetDbFile)
-                            if (targetDbFile.exists()) {
-                                targetDbFile.delete()
-                            }
-
-                            val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
                             val localGlobalPrefs = com.example.util.AppPreferencesStore.load(context)
+                            val backupRequestedLock = sObj.optBoolean("securityEnabled", false)
+                            val deviceHadLock = context.getSharedPreferences("app_security_prefs", Context.MODE_PRIVATE)
+                                .getBoolean("security_enabled", false)
                             val restoredSettings = SalarySettings(
                                 id = 1,
                                 monthlySalary = sObj.optDouble("monthlySalary", 150000.0),
@@ -2184,6 +2235,8 @@ object BackupManager {
                                 employeeName = targetWorkerName,
                                 voiceEnabled = localGlobalPrefs.voiceEnabled,
                                 openingBalance = sObj.optDouble("openingBalance", 0.0),
+                                securityEnabled = false,
+                                securityPin = "",
                                 autoAddDailySpending = sObj.optBoolean("autoAddDailySpending", false),
                                 isSpendingDeductedFromSalary = sObj.optBoolean("isSpendingDeductedFromSalary", true),
                                 isWorkPaused = sObj.optBoolean("isWorkPaused", false),
@@ -2195,9 +2248,9 @@ object BackupManager {
                                 contactEmail = sObj.optString("contactEmail", ""),
                                 employeeNotes = sObj.optString("employeeNotes", "")
                             )
-                            roomDb.salaryDao().insertOrUpdateSalarySettings(restoredSettings)
-                            roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
 
+                            // V-009: Stage & parse all records in memory BEFORE touching the DB, then apply in ONE transaction.
+                            val stagedCurrencies = mutableListOf<CurrencyItem>()
                             val curArr = root.optJSONArray("currencies")
                             if (curArr != null) {
                                 for (i in 0 until curArr.length()) {
@@ -2205,8 +2258,8 @@ object BackupManager {
                                     val cId = cObj.optString("id", "").trim()
                                     val cName = cObj.optString("name", "").trim()
                                     if (cId.isNotBlank() && cName.isNotBlank()) {
-                                        roomDb.currencyDao().insertCurrency(
-                                            com.example.data.CurrencyItem(
+                                        stagedCurrencies.add(
+                                            CurrencyItem(
                                                 id = cId,
                                                 name = cName,
                                                 symbol = cObj.optString("symbol", cName.take(3)),
@@ -2218,7 +2271,7 @@ object BackupManager {
                                 }
                             }
 
-                            var totalOps = 0
+                            val stagedTransactions = mutableListOf<Transaction>()
                             val txArr = root.optJSONArray("transactions")
                             if (txArr != null) {
                                 for (i in 0 until txArr.length()) {
@@ -2226,7 +2279,7 @@ object BackupManager {
                                     val txType = tObj.optString("type", "").trim()
                                     if (txType.isBlank()) continue
                                     val txUuid = tObj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() }
-                                    roomDb.transactionDao().insertTransaction(
+                                    stagedTransactions.add(
                                         Transaction(
                                             type = txType,
                                             amount = tObj.optDouble("amount", 0.0),
@@ -2240,10 +2293,10 @@ object BackupManager {
                                             lockedClosureUuid = tObj.optString("lockedClosureUuid", "").trim().takeIf { it.isNotBlank() }
                                         )
                                     )
-                                    totalOps++
                                 }
                             }
 
+                            val stagedPieceTypes = mutableListOf<PieceType>()
                             val ptArr = root.optJSONArray("pieceTypes")
                             if (ptArr != null) {
                                 for (i in 0 until ptArr.length()) {
@@ -2251,16 +2304,36 @@ object BackupManager {
                                     val pName = pObj.optString("name", "").trim()
                                     if (pName.isBlank()) continue
                                     val ptUuid = pObj.optString("clientUuid", "").trim().ifBlank { UUID.randomUUID().toString() }
-                                    roomDb.pieceTypeDao().insertPieceType(
+                                    stagedPieceTypes.add(
                                         PieceType(
                                             name = pName,
                                             unitPrice = pObj.optDouble("unitPrice", 0.0),
                                             clientUuid = ptUuid
                                         )
                                     )
-                                    totalOps++
                                 }
                             }
+
+                            val dbName = AppDatabase.getDatabaseNameForUser(targetWorkerName)
+                            targetDbsTouched.add(dbName)
+                            val targetDbFile = context.getDatabasePath(dbName)
+                            if (targetDbFile.exists() && !backedUpDbFiles.containsKey(dbName)) {
+                                val rb = File(rollbackDir, dbName)
+                                AppDatabase.copyFileAtomic(targetDbFile, rb, verifySqliteHeader = false)
+                                backedUpDbFiles[dbName] = rb
+                            }
+
+                            val roomDb = AppDatabase.getDatabaseForUser(context, targetWorkerName)
+                            roomDb.withTransaction {
+                                roomDb.transactionDao().deleteAllTransactions()
+                                roomDb.pieceTypeDao().deleteAllPieceTypes()
+                                roomDb.salaryDao().insertOrUpdateSalarySettings(restoredSettings)
+                                roomDb.currencyDao().insertCurrencies(SalaryRepository.DEFAULT_CURRENCIES)
+                                stagedCurrencies.forEach { roomDb.currencyDao().insertCurrency(it) }
+                                stagedTransactions.forEach { roomDb.transactionDao().insertTransaction(it) }
+                                stagedPieceTypes.forEach { roomDb.pieceTypeDao().insertPieceType(it) }
+                            }
+                            val totalOps = stagedTransactions.size + stagedPieceTypes.size
 
                             testAfterCopyBeforeVerifyHook?.invoke()
 
@@ -2285,12 +2358,19 @@ object BackupManager {
                             }
                             editor.commit()
 
+                            // V-010/V-011: Explicit notice whenever lock state changes or PIN is intentionally skipped.
+                            val lockNotice = if (backupRequestedLock || deviceHadLock) {
+                                " تنبيه: لم يُستورد رمز القفل (PIN) من النسخة الاحتياطية؛ يمكنك ضبطه أو تغييره من الإعدادات."
+                            } else {
+                                ""
+                            }
+
                             Log.d(TAG_BACKUP_RESTORE, "Restored legacy JSON worker '$targetWorkerName' (ops=$totalOps)")
                             RestoreOutcome.Success(
                                 restoredWorkers = listOf(targetWorkerName),
                                 activeWorker = targetWorkerName,
                                 totalOperations = totalOps,
-                                message = "✅ تم استعادة حساب العامل ($targetWorkerName) من ملف JSON بنجاح ($totalOps عملية)!"
+                                message = "✅ تم استعادة حساب العامل ($targetWorkerName) من ملف JSON بنجاح ($totalOps عملية)!$lockNotice"
                             )
                         }
                     }

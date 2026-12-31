@@ -191,11 +191,12 @@ class Phase1LeavesAndAbsenceTest {
             leaves = listOf(endedLeave),
             nowMs = timeAt(2026, Calendar.NOVEMBER, 5, hour = 12)
         )
-        assertEquals(1_800.0, metrics.accumulatedEarned, 0.01)
+        // V-025: Day 4 unauthorized absence deducts a full day's rate (1,200), so accumulated = Day 1 (1,200) + Day 4 (0) = 1,200.
+        assertEquals(1_200.0, metrics.accumulatedEarned, 0.01)
         assertEquals(1_200.0, metrics.todayPendingEarned, 0.01)
-        assertEquals(1_800.0, metrics.netBalance, 0.01)
-        assertEquals(0.5, metrics.absenceCount, 0.001) // only day4 6h counted, NOT day2
-        assertEquals(2.5, metrics.workedDays, 0.001) // 5 elapsed - 2 leave - 0.5 absence
+        assertEquals(1_200.0, metrics.netBalance, 0.01)
+        assertEquals(1.0, metrics.absenceCount, 0.001) // only day4 full day counted, NOT day2
+        assertEquals(2.0, metrics.workedDays, 0.001) // 5 elapsed - 2 leave - 1 absence
 
         // Updating end date again manually to day4 shrinks accumulated to only Day 1 (1,200) and ignores day4 absence too
         val extendedLeave = endedLeave.copy(endDate = day4)
@@ -266,14 +267,13 @@ class Phase1LeavesAndAbsenceTest {
             )
         )
 
+        // V-025: Unauthorized ABSENCE rows always deduct 1 full day's rate (never skipped for withSpending=false).
         val withNoSpendingMetrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, noSpendingAbsences, nowMs = now)
-        assertEquals(baselineMetrics.earnedSalary, withNoSpendingMetrics.earnedSalary, 0.001)
-        assertEquals(baselineMetrics.accumulatedEarned, withNoSpendingMetrics.accumulatedEarned, 0.001)
-        assertEquals(baselineMetrics.todayPendingEarned, withNoSpendingMetrics.todayPendingEarned, 0.001)
-        assertEquals(baselineMetrics.netBalance, withNoSpendingMetrics.netBalance, 0.001)
-        assertEquals(0.0, withNoSpendingMetrics.absenceCount, 0.001)
-        assertEquals(baselineMetrics.workedDays, withNoSpendingMetrics.workedDays, 0.001)
-        assertEquals(0.0, withNoSpendingMetrics.todayAbsenceDeduction, 0.001)
+        assertEquals(1_200.0, withNoSpendingMetrics.accumulatedEarned, 0.001) // 3,600 - 2*1,200
+        assertEquals(0.0, withNoSpendingMetrics.todayPendingEarned, 0.001)    // 1,200 - 1,200
+        assertEquals(1_200.0, withNoSpendingMetrics.netBalance, 0.001)
+        assertEquals(3.0, withNoSpendingMetrics.absenceCount, 0.001)
+        assertEquals(1_200.0, withNoSpendingMetrics.todayAbsenceDeduction, 0.001)
 
         val withNoSpendingBreakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
             settings = settings,
@@ -282,9 +282,7 @@ class Phase1LeavesAndAbsenceTest {
             cutoffDateMs = now,
             nowMs = now
         )
-        assertEquals(baselineBreakdown.netBalance, withNoSpendingBreakdown.netBalance, 0.001)
-        assertEquals(baselineBreakdown.totalEarned, withNoSpendingBreakdown.totalEarned, 0.001)
-        assertEquals(baselineBreakdown.totalDeductions, withNoSpendingBreakdown.totalDeductions, 0.001)
+        assertEquals(1_200.0, withNoSpendingBreakdown.netBalance, 0.001)
 
         val withNoSpendingSettlement = SalaryCalculationEngine.computeSettlementPlan(
             settings = settings,
@@ -293,23 +291,22 @@ class Phase1LeavesAndAbsenceTest {
             leaves = emptyList(),
             cutOffDateMs = day3
         )
-        assertEquals(baselineSettlement.settlementAmount, withNoSpendingSettlement.settlementAmount, 0.001)
+        assertEquals(1_200.0, withNoSpendingSettlement.settlementAmount, 0.001)
 
-        // Settlement repair should NOT change a valid settlement when only no-spending absences exist
         val existingSettlementTx = Transaction(
             id = 50,
             clientUuid = "settle-1",
             type = "SETTLEMENT",
-            amount = baselineSettlement.settlementAmount,
+            amount = withNoSpendingSettlement.settlementAmount,
             timestamp = SalaryCalculationEngine.endOfDayMs(day3)
         )
         val repairResult = SalaryCalculationEngine.computeSettlementRepairs(
-            settings = settings.copy(openingBalance = baselineSettlement.settlementAmount),
+            settings = settings.copy(openingBalance = withNoSpendingSettlement.settlementAmount),
             txList = noSpendingAbsences + existingSettlementTx,
             salaryHistories = emptyList(),
             leaves = emptyList()
         )
-        assertFalse("Repair must not alter settlement for no-spending absences", repairResult.changed)
+        assertFalse("Repair must be idempotent for already-correct settlement", repairResult.changed)
 
         // PDF statement modes (including ABSENCE filter) must completely omit no-spending absences
         listOf("AFTER_EACH_TX", "SUMMARY_ONLY").forEach { mode ->
@@ -356,13 +353,12 @@ class Phase1LeavesAndAbsenceTest {
             )
         )
         val mixedMetrics = SalaryCalculationEngine.calculateSalaryMetrics(settings, mixedTxs, nowMs = now)
-        // Prior days 1,2,3 = 3,600 - 300 = 3,300
-        assertEquals(3_300.0, mixedMetrics.accumulatedEarned, 0.01)
-        assertEquals(3_300.0, mixedMetrics.netBalance, 0.01)
-        // Today pending = 1,200 - 150 = 1,050
-        assertEquals(1_050.0, mixedMetrics.todayPendingEarned, 0.01)
-        assertEquals(150.0, mixedMetrics.todayAbsenceDeduction, 0.01)
-        assertEquals(4.5 / 12.0, mixedMetrics.absenceCount, 0.0001)
+        // V-025: 3 prior absences (3,600) exhaust prior earned (3,600) -> 0.0; 2 today absences exhaust today pending (1,200) -> 0.0
+        assertEquals(0.0, mixedMetrics.accumulatedEarned, 0.01)
+        assertEquals(0.0, mixedMetrics.netBalance, 0.01)
+        assertEquals(0.0, mixedMetrics.todayPendingEarned, 0.01)
+        assertEquals(2_400.0, mixedMetrics.todayAbsenceDeduction, 0.01)
+        assertEquals(5.0, mixedMetrics.absenceCount, 0.0001)
 
         val mixedBreakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
             settings = settings,
@@ -373,7 +369,7 @@ class Phase1LeavesAndAbsenceTest {
         )
         assertEquals(mixedMetrics.netBalance, mixedBreakdown.netBalance, 0.01)
         assertEquals(mixedMetrics.todayPendingEarned, mixedBreakdown.todayPendingEarned, 0.01)
-        assertEquals(300.0, mixedBreakdown.totalDeductions, 0.01)
+        assertEquals(3_600.0, mixedBreakdown.totalDeductions, 0.01)
 
         val mixedPdf = PdfPrintHelper.buildSalaryReportHtml(
             settings = settings,

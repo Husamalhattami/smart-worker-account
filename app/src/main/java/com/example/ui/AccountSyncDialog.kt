@@ -132,7 +132,7 @@ fun AccountSyncDialog(
     val maxWorkers = remember(account?.accountTier, account?.maxWorkers) {
         account?.let { SyncManager.getMaxAllowedWorkers(it) } ?: 1
     }
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
+    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.US) }
     val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
 
     val primaryEmail = remember(account?.email) {

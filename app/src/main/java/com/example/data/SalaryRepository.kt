@@ -153,6 +153,12 @@ class SalaryRepository(
         accountClosureDao?.updateSyncState(clientUuid, syncState)
     }
 
+    suspend fun reopenClosureLocally(closureUuid: String) {
+        checkWriteAllowed()
+        accountClosureDao?.markClosureReopened(closureUuid)
+        transactionDao.clearLockedClosureUuid(closureUuid)
+    }
+
     suspend fun getAllPieceTypesDirect(): List<PieceType> {
         return try {
             pieceTypeDao.getAllPieceTypesDirect()

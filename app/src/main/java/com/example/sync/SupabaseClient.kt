@@ -152,6 +152,13 @@ data class AdminUserDto(
     val devices: List<AdminDeviceDto> = emptyList()
 )
 
+data class ReopenPeriodResult(
+    val ok: Boolean,
+    val closureId: String = "",
+    val error: String = "",
+    val unlockedCount: Int = 0
+)
+
 data class PushUserNotificationResult(
     val ok: Boolean,
     val deduped: Boolean = false,
@@ -627,6 +634,13 @@ interface SupabaseTransport {
         workMode: String,
         snapshotJson: JSONObject
     ): TransportCallResult<CloseWorkerPeriodResult> = TransportCallResult.NotConfigured
+
+    suspend fun reopenAccountPeriod(
+        context: Context,
+        session: SupabaseSession,
+        closureId: String,
+        reason: String
+    ): TransportCallResult<ReopenPeriodResult> = TransportCallResult.NotConfigured
 
     suspend fun pushUserNotification(
         context: Context,
@@ -2752,6 +2766,44 @@ object SupabaseClient : SupabaseTransport {
                 } else {
                     TransportCallResult.HttpError(502, "Invalid allocated employee number: ${raw.data}", false)
                 }
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun reopenAccountPeriod(
+        context: Context,
+        session: SupabaseSession,
+        closureId: String,
+        reason: String
+    ): TransportCallResult<ReopenPeriodResult> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanId = closureId.trim()
+        val cleanReason = reason.trim()
+        if (cleanId.isBlank() || cleanReason.length < 4) {
+            return TransportCallResult.HttpError(400, "22023: Reason must be at least 4 characters", false)
+        }
+        val params = JSONObject()
+            .put("p_closure_id", cleanId)
+            .put("p_reason", cleanReason)
+        return when (val raw = callRpcRaw(session, "reopen_account_period", params)) {
+            is TransportCallResult.Success -> {
+                val obj = try {
+                    JSONObject(raw.data.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val ok = obj.optBoolean("ok", !obj.has("error"))
+                TransportCallResult.Success(
+                    ReopenPeriodResult(
+                        ok = ok,
+                        closureId = obj.optString("closure_id", cleanId).trim(),
+                        error = obj.optString("error", "").trim(),
+                        unlockedCount = obj.optInt("unlocked_count", 0).coerceAtLeast(0)
+                    )
+                )
             }
             is TransportCallResult.HttpError -> raw
             is TransportCallResult.NetworkError -> raw

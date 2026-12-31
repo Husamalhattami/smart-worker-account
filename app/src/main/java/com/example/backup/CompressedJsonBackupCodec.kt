@@ -92,16 +92,38 @@ object CompressedJsonBackupCodec {
         return baos.toByteArray()
     }
 
-    fun decompressGzipToJson(gzipBytes: ByteArray): String {
-        GZIPInputStream(ByteArrayInputStream(gzipBytes)).use { gz ->
-            return gz.bufferedReader(Charsets.UTF_8).readText().trimStart('\uFEFF')
+    const val MAX_DECOMPRESSED_BYTES = 50L * 1024L * 1024L // 50 MB hard cap
+    const val MAX_COMPRESSION_RATIO = 50L // Reject > 50:1 expansion ratio (gzip bomb protection)
+
+    private fun readGzipWithLimits(inputStream: java.io.InputStream, compressedSizeBytes: Long): String {
+        val maxAllowedByRatio = if (compressedSizeBytes > 1024L) {
+            minOf(MAX_DECOMPRESSED_BYTES, compressedSizeBytes * MAX_COMPRESSION_RATIO)
+        } else {
+            MAX_DECOMPRESSED_BYTES
         }
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var totalRead = 0L
+        GZIPInputStream(inputStream).use { gz ->
+            while (true) {
+                val read = gz.read(buffer)
+                if (read < 0) break
+                totalRead += read
+                if (totalRead > MAX_DECOMPRESSED_BYTES || totalRead > maxAllowedByRatio) {
+                    throw SecurityException("تم رفض الملف المضغوط: حجم البيانات بعد فك الضغط يتجاوز الحد الآمن.")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name()).trimStart('\uFEFF')
+    }
+
+    fun decompressGzipToJson(gzipBytes: ByteArray): String {
+        return readGzipWithLimits(ByteArrayInputStream(gzipBytes), gzipBytes.size.toLong())
     }
 
     fun decompressGzipFileToJson(file: File): String {
-        GZIPInputStream(FileInputStream(file).buffered()).use { gz ->
-            return gz.bufferedReader(Charsets.UTF_8).readText().trimStart('\uFEFF')
-        }
+        return readGzipWithLimits(FileInputStream(file).buffered(), file.length())
     }
 
     fun encodeToGzipBytes(payload: GzipJsonBackupPayload): ByteArray {

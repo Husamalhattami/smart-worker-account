@@ -19,7 +19,8 @@ import android.content.SharedPreferences
 data class AppGlobalPreferences(
     val appLanguage: String = AppPreferencesStore.DEFAULT_LANGUAGE,
     val themeMode: String = AppPreferencesStore.DEFAULT_THEME_MODE,
-    val voiceEnabled: Boolean = AppPreferencesStore.DEFAULT_VOICE_ENABLED
+    val voiceEnabled: Boolean = AppPreferencesStore.DEFAULT_VOICE_ENABLED,
+    val payRestDay: Boolean = AppPreferencesStore.DEFAULT_PAY_REST_DAY
 )
 
 object AppPreferencesStore {
@@ -28,11 +29,13 @@ object AppPreferencesStore {
     const val DEFAULT_LANGUAGE = "ar"
     const val DEFAULT_THEME_MODE = "SYSTEM"
     const val DEFAULT_VOICE_ENABLED = false
+    const val DEFAULT_PAY_REST_DAY = true
 
     private const val KEY_INITIALIZED = "global_prefs_initialized_v1"
     private const val KEY_APP_LANGUAGE = "app_language"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_VOICE_ENABLED = "voice_enabled"
+    private const val KEY_PAY_REST_DAY = "pay_rest_day"
 
     fun prefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -64,13 +67,15 @@ object AppPreferencesStore {
             return AppGlobalPreferences(
                 appLanguage = DEFAULT_LANGUAGE,
                 themeMode = DEFAULT_THEME_MODE,
-                voiceEnabled = DEFAULT_VOICE_ENABLED
+                voiceEnabled = DEFAULT_VOICE_ENABLED,
+                payRestDay = prefs.getBoolean(KEY_PAY_REST_DAY, DEFAULT_PAY_REST_DAY)
             )
         }
         return AppGlobalPreferences(
             appLanguage = normalizeLanguage(prefs.getString(KEY_APP_LANGUAGE, DEFAULT_LANGUAGE)),
             themeMode = normalizeThemeMode(prefs.getString(KEY_THEME_MODE, DEFAULT_THEME_MODE)),
-            voiceEnabled = prefs.getBoolean(KEY_VOICE_ENABLED, DEFAULT_VOICE_ENABLED)
+            voiceEnabled = prefs.getBoolean(KEY_VOICE_ENABLED, DEFAULT_VOICE_ENABLED),
+            payRestDay = prefs.getBoolean(KEY_PAY_REST_DAY, DEFAULT_PAY_REST_DAY)
         )
     }
 
@@ -92,6 +97,11 @@ object AppPreferencesStore {
 
     fun isVoiceEnabled(context: Context): Boolean = isVoiceEnabled(prefs(context))
 
+    fun isPayRestDay(prefs: SharedPreferences): Boolean =
+        prefs.getBoolean(KEY_PAY_REST_DAY, DEFAULT_PAY_REST_DAY)
+
+    fun isPayRestDay(context: Context): Boolean = isPayRestDay(prefs(context))
+
     /**
      * Persists the user's explicit choices and marks global preferences as initialized.
      */
@@ -99,17 +109,20 @@ object AppPreferencesStore {
         prefs: SharedPreferences,
         appLanguage: String,
         themeMode: String,
-        voiceEnabled: Boolean
+        voiceEnabled: Boolean,
+        payRestDay: Boolean = prefs.getBoolean(KEY_PAY_REST_DAY, DEFAULT_PAY_REST_DAY)
     ): AppGlobalPreferences {
         val normalized = AppGlobalPreferences(
             appLanguage = normalizeLanguage(appLanguage),
             themeMode = normalizeThemeMode(themeMode),
-            voiceEnabled = voiceEnabled
+            voiceEnabled = voiceEnabled,
+            payRestDay = payRestDay
         )
         prefs.edit()
             .putString(KEY_APP_LANGUAGE, normalized.appLanguage)
             .putString(KEY_THEME_MODE, normalized.themeMode)
             .putBoolean(KEY_VOICE_ENABLED, normalized.voiceEnabled)
+            .putBoolean(KEY_PAY_REST_DAY, normalized.payRestDay)
             .putBoolean(KEY_INITIALIZED, true)
             .commit()
         return normalized
@@ -119,8 +132,15 @@ object AppPreferencesStore {
         context: Context,
         appLanguage: String,
         themeMode: String,
-        voiceEnabled: Boolean
-    ): AppGlobalPreferences = save(prefs(context), appLanguage, themeMode, voiceEnabled)
+        voiceEnabled: Boolean,
+        payRestDay: Boolean = prefs(context).getBoolean(KEY_PAY_REST_DAY, DEFAULT_PAY_REST_DAY)
+    ): AppGlobalPreferences = save(prefs(context), appLanguage, themeMode, voiceEnabled, payRestDay)
+
+    fun setPayRestDay(context: Context, payRestDay: Boolean): AppGlobalPreferences {
+        val p = prefs(context)
+        p.edit().putBoolean(KEY_PAY_REST_DAY, payRestDay).commit()
+        return load(p)
+    }
 
     /**
      * One-time migration for existing users upgrading from per-worker Room settings.

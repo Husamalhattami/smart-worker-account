@@ -1,0 +1,353 @@
+package com.example
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.backup.BackupManager
+import com.example.backup.CompressedJsonBackupCodec
+import com.example.backup.GzipJsonBackupPayload
+import com.example.backup.GzipJsonWorkerPayload
+import com.example.data.LeaveRecord
+import com.example.data.SalaryHistory
+import com.example.data.SalarySettings
+import com.example.data.Transaction
+import com.example.sync.SyncManager
+import com.example.util.ArabicNumbersToWords
+import com.example.util.LeaveUtils
+import com.example.util.SalaryCalculationEngine
+import com.example.util.SecurePrefsHelper
+import com.example.util.WeeklyWorkSchedule
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.zip.GZIPOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class OwnerBatchFixesTest {
+
+    private fun dateMs(year: Int, month1Based: Int, day: Int, hour: Int = 0): Long {
+        return Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month1Based - 1)
+            set(Calendar.DAY_OF_MONTH, day)
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    // -------------------------------------------------------------------------
+    // Calc 1 & 2: dailyRate = monthlySalary / 30; entitlement = dailyRate * work days
+    // 31d @ 150,000 = 155,000 | 30d = 150,000 | 29d = 145,000
+    // -------------------------------------------------------------------------
+    @Test
+    fun calc1_and_2_monthlyEntitlement_usesFixedDivisor30_for29_30_31Days() {
+        val cases = listOf(
+            Triple(2024, 1, 155_000.0),  // 31 days -> 31 * 5,000 = 155,000
+            Triple(2024, 4, 150_000.0),  // 30 days -> 30 * 5,000 = 150,000
+            Triple(2024, 2, 145_000.0)   // 29 days (leap year) -> 29 * 5,000 = 145,000
+        )
+        for ((year, month, expected) in cases) {
+            val start = dateMs(year, month, 1)
+            val cal = Calendar.getInstance().apply { timeInMillis = start }
+            val nextMonthFirst = cal.apply { add(Calendar.MONTH, 1) }.timeInMillis
+            val settings = SalarySettings(
+                monthlySalary = 150_000.0,
+                startWorkDate = start,
+                stopWorkDate = null
+            )
+            // nowMs = first day of next month so every day in the target month is < todayMidnightMs (accumulated)
+            val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+                settings = settings,
+                txList = emptyList(),
+                nowMs = nextMonthFirst
+            )
+            // Note: nextMonthFirst itself is in todayPendingEarned; accumulatedEarned is strictly the target month!
+            assertEquals("dailyRate for $year-$month", 5_000.0, metrics.dailyRate, 0.01)
+            assertEquals("entitlement for $year-$month", expected, metrics.accumulatedEarned, 0.01)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Calc 3 (V-023): Absence priced at its own effective date's salary rate
+    // Month 1: 120,000 (4,000/day), 2 absences = 8,000
+    // Month 2: 150,000 (5,000/day), 2 absences = 10,000
+    // -------------------------------------------------------------------------
+    @Test
+    fun calc3_v023_absenceUsesHistoricalDailyRateAtAbsenceDate() {
+        val m1Start = dateMs(2024, 4, 1)   // 30 days @ 4,000 = 120,000
+        val m2Start = dateMs(2024, 5, 1)   // 31 days @ 5,000 = 155,000
+        val nowMs = dateMs(2024, 6, 1)
+        val settings = SalarySettings(
+            monthlySalary = 150_000.0,
+            startWorkDate = m1Start
+        )
+        val histories = listOf(
+            SalaryHistory(id = 1, monthlySalary = 120_000.0, dailyRate = 4_000.0, effectiveStartDate = m1Start, updatedAt = m1Start),
+            SalaryHistory(id = 2, monthlySalary = 150_000.0, dailyRate = 5_000.0, effectiveStartDate = m2Start, updatedAt = m2Start)
+        )
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "abs-m1-1", type = "ABSENCE", amount = 0.0, timestamp = dateMs(2024, 4, 5, 12)),
+            Transaction(id = 2, clientUuid = "abs-m1-2", type = "ABSENCE", amount = 0.0, timestamp = dateMs(2024, 4, 10, 12)),
+            Transaction(id = 3, clientUuid = "abs-m2-1", type = "ABSENCE", amount = 0.0, timestamp = dateMs(2024, 5, 5, 12)),
+            Transaction(id = 4, clientUuid = "abs-m2-2", type = "ABSENCE", amount = 0.0, timestamp = dateMs(2024, 5, 12, 12))
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = txs,
+            salaryHistories = histories,
+            nowMs = nowMs
+        )
+        val expectedGross = 120_000.0 + 155_000.0
+        val expectedAbsenceDed = (2 * 4_000.0) + (2 * 5_000.0) // 8,000 + 10,000 = 18,000
+        assertEquals(expectedAbsenceDed, metrics.totalAbsenceDeduction, 0.01)
+        assertEquals(expectedGross - expectedAbsenceDed, metrics.accumulatedEarned, 0.01)
+    }
+
+    // -------------------------------------------------------------------------
+    // Calc 4 (V-024): Rest day pay is a setting; diff = 1 daily rate per rest day
+    // -------------------------------------------------------------------------
+    @Test
+    fun calc4_v024_payRestDaySettingControlsRestDayAccrual() {
+        // April 2024 has 4 Fridays: Apr 5, 12, 19, 26
+        val start = dateMs(2024, 4, 1)
+        val nowMs = dateMs(2024, 5, 1)
+        val settings = SalarySettings(monthlySalary = 150_000.0, startWorkDate = start) // 5,000/day
+        val schedules = listOf(
+            WeeklyWorkSchedule(
+                name = "Work Days",
+                hoursPerDay = 8.0,
+                daysOfWeek = setOf(
+                    Calendar.SATURDAY, Calendar.SUNDAY, Calendar.MONDAY,
+                    Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY
+                ),
+                isActive = true
+            ),
+            WeeklyWorkSchedule(
+                name = "Friday Rest",
+                hoursPerDay = 0.0,
+                daysOfWeek = setOf(Calendar.FRIDAY),
+                isActive = false
+            )
+        )
+        val paid = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = emptyList(),
+            nowMs = nowMs,
+            weeklySchedules = schedules,
+            payRestDay = true
+        )
+        val unpaid = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = emptyList(),
+            nowMs = nowMs,
+            weeklySchedules = schedules,
+            payRestDay = false
+        )
+        assertEquals(150_000.0, paid.accumulatedEarned, 0.01)
+        assertEquals(150_000.0 - (4 * 5_000.0), unpaid.accumulatedEarned, 0.01)
+        assertEquals(4 * 5_000.0, paid.accumulatedEarned - unpaid.accumulatedEarned, 0.01)
+    }
+
+    // -------------------------------------------------------------------------
+    // Calc 5 (V-025): Unauthorized absence always deducts full day rate + spending;
+    // Authorized leave incurs no wage deduction, only spending is deducted.
+    // Absence without shift snapshot is NEVER dropped!
+    // -------------------------------------------------------------------------
+    @Test
+    fun calc5_v025_unauthorizedVsAuthorizedAbsence_andNoSnapshotRequired() {
+        val start = dateMs(2024, 4, 1)
+        val nowMs = dateMs(2024, 4, 11) // 10 accumulated days (Apr 1..10) @ 5,000 = 50,000
+        val settings = SalarySettings(
+            monthlySalary = 150_000.0,
+            startWorkDate = start,
+            isSpendingDeductedFromSalary = true
+        )
+        val absDay = dateMs(2024, 4, 3, 12)
+        // Unauthorized absence WITHOUT shift snapshot + 1,000 spending
+        val unauthorizedTxs = listOf(
+            Transaction(id = 1, clientUuid = "abs-no-snap", type = "ABSENCE", amount = 0.0, withSpending = false, timestamp = absDay),
+            Transaction(id = 2, clientUuid = "sp-1", type = "SPENDING", amount = 1_000.0, timestamp = absDay)
+        )
+        val unauthMetrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = unauthorizedTxs,
+            nowMs = nowMs,
+            shiftSnapshots = emptyMap()
+        )
+        assertEquals(5_000.0, unauthMetrics.totalAbsenceDeduction, 0.01)
+        assertEquals(1_000.0, unauthMetrics.totalSpendings, 0.01)
+        assertEquals(50_000.0 - 5_000.0 - 1_000.0, unauthMetrics.netBalance, 0.01)
+
+        // Authorized leave on the same day + 1,000 spending (and an ABSENCE row on that leave day should not double-deduct)
+        val leaves = listOf(
+            LeaveRecord(id = 1, startDate = dateMs(2024, 4, 3), endDate = dateMs(2024, 4, 3))
+        )
+        val authMetrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = unauthorizedTxs,
+            leaves = leaves,
+            nowMs = nowMs,
+            shiftSnapshots = emptyMap()
+        )
+        assertEquals(0.0, authMetrics.totalAbsenceDeduction, 0.01)
+        assertEquals(1_000.0, authMetrics.totalSpendings, 0.01)
+        // 9 worked days (45,000) - 1,000 spending = 44,000 (leave day itself not earned, no extra absence penalty)
+        assertEquals(45_000.0 - 1_000.0, authMetrics.netBalance, 0.01)
+    }
+
+    // -------------------------------------------------------------------------
+    // V-043: PBKDF2 120k hash, legacy pbkdf2$ compatibility, 5-attempt lockout
+    // -------------------------------------------------------------------------
+    @Test
+    fun v043_pinHashUses120kIterations_andLocksOutAfter5Failures() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        SecurePrefsHelper.resetPinLockout(context)
+
+        val hash = SecurePrefsHelper.hashPin("1234")
+        assertTrue("Expected pbkdf2v2$120000$ prefix, got $hash", hash.startsWith("pbkdf2v2\$120000\$"))
+        assertTrue(SecurePrefsHelper.verifyPin("1234", hash))
+        assertFalse(SecurePrefsHelper.verifyPin("9999", hash))
+
+        repeat(4) {
+            assertFalse(SecurePrefsHelper.verifyPinWithLockout(context, "0000", hash))
+            assertFalse(SecurePrefsHelper.isPinLockedOut(context))
+        }
+        // 5th failed attempt triggers lockout
+        assertFalse(SecurePrefsHelper.verifyPinWithLockout(context, "0000", hash))
+        assertTrue(SecurePrefsHelper.isPinLockedOut(context))
+        // Even the correct PIN is rejected while locked out
+        assertFalse(SecurePrefsHelper.verifyPinWithLockout(context, "1234", hash))
+
+        SecurePrefsHelper.resetPinLockout(context)
+        assertTrue(SecurePrefsHelper.verifyPinWithLockout(context, "1234", hash))
+    }
+
+    // -------------------------------------------------------------------------
+    // V-045: BootReceiver must not be exported
+    // -------------------------------------------------------------------------
+    @Test
+    fun v045_bootReceiverIsNotExportedInManifest() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        val idx = manifest.indexOf("BootReceiver")
+        assertTrue("BootReceiver declaration missing", idx >= 0)
+        val snippet = manifest.substring(idx, minOf(manifest.length, idx + 220))
+        assertTrue("BootReceiver must declare android:exported=\"false\"", snippet.contains("android:exported=\"false\""))
+    }
+
+    // -------------------------------------------------------------------------
+    // V-013 / V-014: High-ratio gzip bomb rejected with Arabic SecurityException
+    // -------------------------------------------------------------------------
+    @Test
+    fun v013_v014_gzipBombRejectedWithArabicSecurityException() {
+        val hugePayload = ByteArray(2 * 1024 * 1024) { 'A'.code.toByte() }
+        val baos = ByteArrayOutputStream()
+        GZIPOutputStream(baos).use { it.write(hugePayload) }
+        val gzipBytes = baos.toByteArray()
+        assertTrue("Test payload should compress > 50:1", hugePayload.size.toLong() / gzipBytes.size.toLong() > 50L)
+        try {
+            CompressedJsonBackupCodec.decompressGzipToJson(gzipBytes)
+            fail("Expected SecurityException for gzip bomb")
+        } catch (e: SecurityException) {
+            assertTrue("Message should be Arabic: ${e.message}", e.message?.contains("رفض") == true)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // V-015 / V-016: Backup payload integrity checks counts and transaction sum
+    // -------------------------------------------------------------------------
+    @Test
+    fun v015_v016_backupIntegrityChecksCountsAndTxSum() {
+        val tx1 = Transaction(id = 1, clientUuid = "tx-1", type = "SPENDING", amount = 1000.0, timestamp = 1_700_000_000_000L)
+        val tx2 = Transaction(id = 2, clientUuid = "tx-2", type = "DRAW", amount = 2500.0, timestamp = 1_700_000_100_000L)
+        val expectedWorker = GzipJsonWorkerPayload(
+            workerName = "Ahmed",
+            employeeName = "Ahmed",
+            settings = SalarySettings(employeeName = "Ahmed"),
+            transactions = listOf(tx1, tx2),
+            salaryHistories = emptyList(),
+            leaves = emptyList(),
+            pieceTypes = emptyList(),
+            currencies = emptyList(),
+            spendingHistories = emptyList(),
+            accountClosures = emptyList()
+        )
+        val matchingPayload = GzipJsonBackupPayload(
+            createdAtMs = 1_700_000_200_000L,
+            activeUser = "Ahmed",
+            registeredUsers = listOf("Ahmed"),
+            workers = listOf(expectedWorker)
+        )
+        assertTrue(BackupManager.verifyBackupPayloadIntegrity(listOf(expectedWorker), matchingPayload))
+
+        val missingTxPayload = matchingPayload.copy(
+            workers = listOf(expectedWorker.copy(transactions = listOf(tx1)))
+        )
+        assertFalse(BackupManager.verifyBackupPayloadIntegrity(listOf(expectedWorker), missingTxPayload))
+
+        val badSumPayload = matchingPayload.copy(
+            workers = listOf(expectedWorker.copy(transactions = listOf(tx1, tx2.copy(amount = 9999.0))))
+        )
+        assertFalse(BackupManager.verifyBackupPayloadIntegrity(listOf(expectedWorker), badSumPayload))
+    }
+
+    // -------------------------------------------------------------------------
+    // V-012: Invalid leave dates rejected
+    // -------------------------------------------------------------------------
+    @Test
+    fun v012_leaveUtilsRejectsInvalidStartOrEndDates() {
+        val dayMs = dateMs(2024, 4, 10)
+        val invalidZero = LeaveRecord(id = 1, startDate = 0L, endDate = dayMs)
+        val invalidReversed = LeaveRecord(id = 2, startDate = dateMs(2024, 4, 15), endDate = dateMs(2024, 4, 10))
+        assertFalse(LeaveUtils.isDayInLeave(dayMs, listOf(invalidZero, invalidReversed)))
+        assertEquals(0, LeaveUtils.calculateLeaveDays(invalidZero))
+        assertEquals(0, LeaveUtils.calculateLeaveDays(invalidReversed))
+    }
+
+    // -------------------------------------------------------------------------
+    // V-003: Reopen period validation & error 55000 mapping
+    // -------------------------------------------------------------------------
+    @Test
+    fun v003_reopenAccountPeriodValidationAnd55000Mapping() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val shortReason = SyncManager.reopenAccountPeriod(
+            context = context,
+            workerKey = "test_worker_v003",
+            closureId = "closure-1",
+            reason = "no",
+            isLocalOnlyClosure = true
+        )
+        assertFalse(shortReason.success)
+        assertEquals("22023", shortReason.errorCode)
+
+        val mapped55000 = SyncManager.mapReopenClosureError("55000: not latest closure")
+        assertTrue(mapped55000.contains("أحدث"))
+    }
+
+    // -------------------------------------------------------------------------
+    // V-028 / V-035 / V-029: Overflow-safe ArabicNumbersToWords & Latin digits
+    // -------------------------------------------------------------------------
+    @Test
+    fun v028_v035_v029_overflowSafeArabicWordsAndLatinDateDigits() {
+        val billionWords = ArabicNumbersToWords.convert(3_000_000_000L)
+        assertTrue("Expected مليارات in: $billionWords", billionWords.contains("مليارات"))
+        val minIntWords = ArabicNumbersToWords.convert(Int.MIN_VALUE)
+        assertTrue(minIntWords.startsWith("ناقص"))
+
+        val formatted = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(dateMs(2024, 4, 15)))
+        assertEquals("2024/04/15", formatted)
+    }
+}

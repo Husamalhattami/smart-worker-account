@@ -102,7 +102,7 @@ class Stage2SecurityAndDashboardTest {
         // Plaintext PIN key must be scrubbed from prefs, worker SQLite, and JSON backup exports
         assertFalse("Legacy plaintext security_pin key must be removed", secPrefs.contains("security_pin"))
         val storedHash = secPrefs.getString("security_pin_hash", "").orEmpty()
-        assertTrue(storedHash.startsWith("pbkdf2$") || storedHash.startsWith("sha256$"))
+        assertTrue(storedHash.startsWith("pbkdf2v2\$") || storedHash.startsWith("pbkdf2\$"))
         assertFalse(storedHash.contains("7391"))
 
         val cleanedWorker = workerDb.salaryDao().getSalarySettingsDirect()!!

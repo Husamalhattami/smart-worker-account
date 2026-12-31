@@ -670,6 +670,31 @@ object SyncManager {
                         val now = wallClockProvider()
                         if (acked.isNotEmpty()) {
                             dao.markSynced(acked.toList(), now)
+                            // V-002: propagate SYNCED state back into each worker's local transactions table.
+                            val ackedTxByWorker = linkedMapOf<String, MutableList<String>>()
+                            batch.forEach { qItem ->
+                                if (qItem.eventId in acked && qItem.entityType == "TRANSACTION") {
+                                    val txUuid = try {
+                                        JSONObject(qItem.payloadJson).optString("client_uuid", "").trim()
+                                    } catch (_: Exception) {
+                                        ""
+                                    }
+                                    val workerKey = workerBarrierKeyForItem(qItem).orEmpty()
+                                    if (txUuid.isNotBlank()) {
+                                        ackedTxByWorker.getOrPut(workerKey) { mutableListOf() }.add(txUuid)
+                                    }
+                                }
+                            }
+                            ackedTxByWorker.forEach { (wKey, uuids) ->
+                                try {
+                                    val dbKey = wKey.takeIf { it.isNotBlank() && it != "default" }
+                                    AppDatabase.getDatabaseForUser(context, dbKey)
+                                        .transactionDao()
+                                        .markTransactionsSynced(uuids)
+                                } catch (t: Throwable) {
+                                    Log.w("SyncManager", "markTransactionsSynced failed for worker=$wKey: ${t.message}")
+                                }
+                            }
                             totalSynced += acked.size
                         }
                         val unacked = batchIds.filterNot { acked.contains(it) }
@@ -3956,9 +3981,7 @@ object SyncManager {
                                     )
                             })
                         )
-                    // NOTE: Live Supabase `worker_transactions` has no `locked_closure_uuid` column.
-                    // Never drop missing historical rows (`existing == null`) inside closed periods during recovery;
-                    // only protect EXISTING locked rows from reverse mutation/deletion.
+                    // Protect EXISTING locked rows from reverse mutation/deletion while preserving missing historical rows during recovery.
                     if (existingIsLocked) {
                         if (existing != null && !existing.isDeleted) txCount++
                         return@forEach
@@ -4575,7 +4598,8 @@ object SyncManager {
             isAdmin = if (session.isAnonymous) {
                 false
             } else {
-                server.isAdmin || (current.isAdmin && current.supabaseUserId == session.userId)
+                // V-048: Always trust server-verified admin status (never keep a stale local flag if revoked).
+                server.isAdmin
             },
             lastSyncAt = server.serverNow,
             lastServerVerifiedAt = server.serverNow,
@@ -5566,6 +5590,7 @@ object SyncManager {
             .put("piece_quantity", t.pieceQuantity)
             .put("piece_unit_price", t.pieceUnitPrice)
             .put("with_spending", t.withSpending)
+            .put("locked_closure_uuid", t.lockedClosureUuid?.trim()?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
             .put("is_deleted", isDeleted)
             .put("updated_at_ms", t.updatedAt.coerceAtLeast(wallClockProvider()))
             .toString()
@@ -5675,7 +5700,11 @@ object SyncManager {
             return PushUserNotificationResult(ok = false, error = "RATE_LIMITED", retryAfterSeconds = remainingSec)
         }
         if (!isInternetAvailable(context)) return null
-        val session = transport.getSavedSession(context)
+        val session = try {
+            transport.getSavedSession(context)
+        } catch (_: Throwable) {
+            null
+        }
         if (session == null || session.isAnonymous || session.accessToken.isBlank()) {
             return null
         }
@@ -5718,5 +5747,103 @@ object SyncManager {
             }
             TransportCallResult.NotConfigured -> null
         }
+    }
+
+    data class ReopenClosureOutcome(
+        val success: Boolean,
+        val message: String,
+        val errorCode: String = ""
+    )
+
+    fun mapReopenClosureError(rawMessage: String): String {
+        return when {
+            rawMessage.contains("55000") -> "لا يمكن فتح إقفال قديم ما دام هناك إقفال أحدث منه."
+            rawMessage.contains("42501") -> "لا تملك صلاحية فتح هذا الإقفال."
+            rawMessage.contains("P0002") -> "لم يتم العثور على سجل الإقفال المطلوب."
+            rawMessage.contains("28000") -> "يرجى تسجيل الدخول أولاً لفتح الإقفال."
+            rawMessage.contains("22023") -> "يجب إدخال سبب واضح لا يقل عن 4 أحرف."
+            else -> "تعذّر فتح الإقفال حالياً. يرجى المحاولة لاحقاً."
+        }
+    }
+
+    suspend fun reopenAccountPeriod(
+        context: Context,
+        workerKey: String,
+        closureId: String,
+        reason: String,
+        isLocalOnlyClosure: Boolean = false
+    ): ReopenClosureOutcome {
+        val cleanId = closureId.trim()
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 4) {
+            return ReopenClosureOutcome(
+                success = false,
+                message = "يجب إدخال سبب واضح لا يقل عن 4 أحرف.",
+                errorCode = "22023"
+            )
+        }
+        val dbKey = workerKey.ifBlank { "default" }
+        val roomDb = AppDatabase.getDatabaseForUser(context, dbKey)
+
+        if (!isLocalOnlyClosure) {
+            val session = transport.getSavedSession(context)
+            if (session == null || session.isAnonymous || session.accessToken.isBlank()) {
+                return ReopenClosureOutcome(
+                    success = false,
+                    message = "يرجى تسجيل الدخول أولاً لفتح الإقفال السحابي.",
+                    errorCode = "28000"
+                )
+            }
+            if (!isInternetAvailable(context)) {
+                return ReopenClosureOutcome(
+                    success = false,
+                    message = "يتطلب فتح الإقفال اتصالاً بالإنترنت لتوثيقه على الخادم.",
+                    errorCode = "NETWORK"
+                )
+            }
+            when (val res = transport.reopenAccountPeriod(context, session, cleanId, cleanReason)) {
+                is TransportCallResult.Success -> {
+                    if (!res.data.ok) {
+                        val mapped = mapReopenClosureError(res.data.error)
+                        return ReopenClosureOutcome(false, mapped, res.data.error)
+                    }
+                }
+                is TransportCallResult.HttpError -> {
+                    val mapped = mapReopenClosureError(res.message)
+                    return ReopenClosureOutcome(false, mapped, res.code.toString())
+                }
+                is TransportCallResult.NetworkError -> {
+                    return ReopenClosureOutcome(
+                        success = false,
+                        message = "تعذّر الاتصال بالخادم أثناء فتح الإقفال.",
+                        errorCode = "NETWORK"
+                    )
+                }
+                TransportCallResult.NotConfigured -> {
+                    return ReopenClosureOutcome(
+                        success = false,
+                        message = "الخدمة السحابية غير مهيأة حالياً.",
+                        errorCode = "NOT_CONFIGURED"
+                    )
+                }
+            }
+        }
+
+        val allClosures = roomDb.accountClosureDao().getAllClosuresDirect()
+        val target = allClosures.firstOrNull { it.clientUuid == cleanId }
+        val latestLocked = allClosures.filter { it.isLocked }.maxByOrNull { it.periodEndMs }
+        if (target != null && latestLocked != null && target.clientUuid != latestLocked.clientUuid && target.periodEndMs < latestLocked.periodEndMs) {
+            return ReopenClosureOutcome(
+                success = false,
+                message = "لا يمكن فتح إقفال قديم ما دام هناك إقفال أحدث منه.",
+                errorCode = "55000"
+            )
+        }
+        roomDb.accountClosureDao().markClosureReopened(cleanId)
+        roomDb.transactionDao().clearLockedClosureUuid(cleanId)
+        return ReopenClosureOutcome(
+            success = true,
+            message = "تم فتح الإقفال بنجاح وإلغاء قفل المعاملات المرتبطة به."
+        )
     }
 }

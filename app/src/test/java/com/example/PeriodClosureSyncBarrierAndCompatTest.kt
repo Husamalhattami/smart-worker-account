@@ -235,7 +235,9 @@ class PeriodClosureSyncBarrierAndCompatTest {
                 onProcessBatch = { events ->
                     events.forEach { ev ->
                         assertNotEquals("ACCOUNT_CLOSURE must NEVER enter process_sync_batch", "ACCOUNT_CLOSURE", ev.entityType)
-                        assertFalse("txPayload must NOT send locked_closure_uuid", ev.payloadJson.contains("locked_closure_uuid"))
+                        if (ev.entityType == "TRANSACTION") {
+                            assertTrue("txPayload must include locked_closure_uuid (V-003)", ev.payloadJson.contains("locked_closure_uuid"))
+                        }
                         val clientUuid = try {
                             JSONObject(ev.payloadJson).optString("client_uuid", ev.eventId).ifBlank { ev.eventId }
                         } catch (_: Exception) {
