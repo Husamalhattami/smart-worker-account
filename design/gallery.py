@@ -6,7 +6,8 @@ from PIL import Image, ImageDraw
 import screens as SC
 
 SRC = "design/screens"
-OUT = "deliverables/design/screens"
+OUT = "deliverables/design/pairs"
+FULL = "deliverables/design/screens"
 BG = (244, 247, 245)
 INK = (14, 23, 32)
 MUT = (104, 117, 127)
@@ -36,6 +37,7 @@ def pair(name, night, day, pw=660, pad=26, head=96):
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
+    os.makedirs(FULL, exist_ok=True)
     files = []
     for i, (name, _) in enumerate(SC.SCREENS, start=1):
         n = f"{SRC}/{name}_night.png"
@@ -43,4 +45,9 @@ if __name__ == "__main__":
         p = pair(name, n, d)
         p.save(f"{OUT}/{name}.png")
         files.append(f"{OUT}/{name}.png")
-    print("pairs", len(files))
+        # full-resolution originals, one file per theme, never downscaled
+        for src, tag in ((n, "night"), (d, "day")):
+            base = os.path.basename(src).replace("_night", "").replace("_day", "")
+            stem = os.path.splitext(base)[0]
+            Image.open(src).save(f"{FULL}/{stem}_{tag}.png")
+    print("pairs", len(files), "full", len(os.listdir(FULL)))

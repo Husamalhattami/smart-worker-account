@@ -3,7 +3,7 @@ import os, sys, glob
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ar as AR
 from PIL import Image, ImageDraw
-SRC = "deliverables/design/screens"
+SRC = "deliverables/design/pairs"
 BG=(244,247,245); INK=(14,23,32); MUT=(104,117,127); GREEN=(14,159,110)
 files = sorted(glob.glob(SRC+"/*.png"))
 PW=250
