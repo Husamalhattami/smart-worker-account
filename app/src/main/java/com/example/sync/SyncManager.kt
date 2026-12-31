@@ -5639,4 +5639,84 @@ object SyncManager {
             .put("updated_at_ms", wallClockProvider())
             .toString()
     }
+
+    private const val TAG_NOTIFICATIONS = "UserNotifications"
+
+    @Volatile
+    private var cloudNotificationBackoffUntilMs: Long = 0L
+
+    internal fun resetCloudNotificationBackoffForTests() {
+        cloudNotificationBackoffUntilMs = 0L
+    }
+
+    internal suspend fun pushUserNotificationToCloud(
+        context: Context,
+        templateKey: String,
+        title: String,
+        body: String,
+        templateVars: Map<String, String> = emptyMap(),
+        dedupeSeed: String? = null
+    ): PushUserNotificationResult? {
+        val cleanKey = templateKey.trim().uppercase(java.util.Locale.US)
+        if (!com.example.util.AppNotificationHelper.isAllowedForCloudPush(cleanKey)) {
+            Log.d(TAG_NOTIFICATIONS, "pushUserNotificationToCloud skipped blocked/server-only template: $cleanKey")
+            return null
+        }
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanTitle.isBlank() || cleanBody.isBlank()) {
+            Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud skipped empty title/body (22023) for $cleanKey")
+            return null
+        }
+        val now = wallClockProvider()
+        if (now < cloudNotificationBackoffUntilMs) {
+            val remainingSec = ((cloudNotificationBackoffUntilMs - now) / 1000L).toInt().coerceAtLeast(1)
+            Log.d(TAG_NOTIFICATIONS, "pushUserNotificationToCloud deferred due to RATE_LIMITED backoff (${remainingSec}s left)")
+            return PushUserNotificationResult(ok = false, error = "RATE_LIMITED", retryAfterSeconds = remainingSec)
+        }
+        if (!isInternetAvailable(context)) return null
+        val session = transport.getSavedSession(context)
+        if (session == null || session.isAnonymous || session.accessToken.isBlank()) {
+            return null
+        }
+        return when (
+            val res = transport.pushUserNotification(
+                context = context,
+                session = session,
+                templateKey = cleanKey,
+                title = cleanTitle,
+                body = cleanBody,
+                templateVars = templateVars,
+                dedupeSeed = dedupeSeed?.trim()?.takeIf { it.isNotBlank() }
+            )
+        ) {
+            is TransportCallResult.Success -> {
+                val result = res.data
+                if (!result.ok && result.error.equals("RATE_LIMITED", ignoreCase = true)) {
+                    val waitSec = result.retryAfterSeconds.takeIf { it > 0 } ?: 300
+                    cloudNotificationBackoffUntilMs = now + (waitSec * 1000L)
+                    Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud hit RATE_LIMITED; backing off ${waitSec}s")
+                } else if (result.deduped) {
+                    Log.d(TAG_NOTIFICATIONS, "pushUserNotificationToCloud deduped $cleanKey (id=${result.notificationId})")
+                }
+                result
+            }
+            is TransportCallResult.HttpError -> {
+                val msg = res.message
+                when {
+                    msg.contains("28000") -> Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud unauthenticated (28000) for $cleanKey")
+                    msg.contains("42501") -> Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud forbidden template (42501) for $cleanKey")
+                    msg.contains("P0002") -> Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud missing profile/template (P0002) for $cleanKey")
+                    msg.contains("22023") || msg.contains("22001") -> Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud invalid field length/empty for $cleanKey")
+                    else -> Log.w(TAG_NOTIFICATIONS, "pushUserNotificationToCloud failed (${res.code}) for $cleanKey")
+                }
+                null
+            }
+            is TransportCallResult.NetworkError -> {
+                Log.d(TAG_NOTIFICATIONS, "pushUserNotificationToCloud network unavailable for $cleanKey")
+                null
+            }
+            TransportCallResult.NotConfigured -> null
+        }
+    }
 }

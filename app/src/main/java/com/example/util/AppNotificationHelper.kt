@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.launch
 
 /**
  * مخزن دائم لمنع تكرار الإشعارات والاحتفاظ بآخر حالة اشتراك متتبَّعة عبر SharedPreferences.
@@ -169,6 +170,41 @@ object AppNotificationHelper {
         }
     }
 
+    val ALLOWED_CLOUD_TEMPLATE_KEYS: Set<String> = setOf(
+        MessageTemplateId.WELCOME.name,
+        MessageTemplateId.REFERRAL_INVITATION.name,
+        MessageTemplateId.REFERRAL_REGISTERED.name,
+        MessageTemplateId.SUBSCRIPTION_ACTIVATED.name,
+        MessageTemplateId.SUBSCRIPTION_EXPIRING_3_DAYS.name,
+        MessageTemplateId.SUBSCRIPTION_EXPIRED.name,
+        MessageTemplateId.SUBSCRIPTION_RENEWED.name,
+        MessageTemplateId.PAYMENT_FAILED.name,
+        MessageTemplateId.NEW_DEVICE_LOGIN.name,
+        MessageTemplateId.ACCOUNT_UPDATED.name,
+        MessageTemplateId.SYNC_SUCCESS.name,
+        MessageTemplateId.SYNC_FAILED.name,
+        MessageTemplateId.BACKUP_CREATED.name,
+        MessageTemplateId.BACKUP_RESTORED.name,
+        MessageTemplateId.BACKUP_RESTORE_FAILED.name,
+        MessageTemplateId.DEVICE_LINKED.name,
+        MessageTemplateId.DEVICE_UNLINKED.name
+    )
+
+    internal fun isAllowedForCloudPush(templateKey: String): Boolean {
+        val normalized = templateKey.trim().uppercase(java.util.Locale.US)
+        if (normalized.startsWith("ADMIN_") ||
+            normalized.startsWith("REFERRAL_REWARD_") ||
+            normalized.startsWith("OTP_")
+        ) {
+            return false
+        }
+        return normalized in ALLOWED_CLOUD_TEMPLATE_KEYS
+    }
+
+    private val cloudPushScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
     fun notifyFromTemplate(
         context: Context,
         notificationId: Int,
@@ -177,20 +213,34 @@ object AppNotificationHelper {
         vars: Map<String, String>,
         actionExtra: String = "open_account_status"
     ): MessageDispatchOutcome {
-        val dispatcher = createDispatcher(context)
+        val appCtx = context.applicationContext
+        val dispatcher = createDispatcher(appCtx)
         return dispatcher.dispatchOnce(
             eventKey = eventKey,
             templateId = templateId,
             vars = vars,
             targetChannel = MessageChannel.IN_APP,
             deliver = { rendered ->
-                postSystemNotification(
-                    context = context,
+                val localRes = postSystemNotification(
+                    context = appCtx,
                     notificationId = notificationId,
                     title = rendered.title,
                     body = rendered.body,
                     actionExtra = actionExtra
                 )
+                if (isAllowedForCloudPush(templateId.name)) {
+                    cloudPushScope.launch {
+                        com.example.sync.SyncManager.pushUserNotificationToCloud(
+                            context = appCtx,
+                            templateKey = templateId.name,
+                            title = rendered.title,
+                            body = rendered.body,
+                            templateVars = vars,
+                            dedupeSeed = eventKey.takeIf { it.isNotBlank() }
+                        )
+                    }
+                }
+                localRes
             }
         )
     }

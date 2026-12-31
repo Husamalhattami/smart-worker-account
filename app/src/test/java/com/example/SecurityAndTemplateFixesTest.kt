@@ -44,6 +44,7 @@ class SecurityAndTemplateFixesTest {
     @After
     fun tearDown() {
         SecurePrefsHelper.setTestKeyProviderForTests(null)
+        SyncManager.resetCloudNotificationBackoffForTests()
         SyncManager.resetTestHooks()
     }
 
@@ -241,5 +242,101 @@ class SecurityAndTemplateFixesTest {
         )
         assertTrue(res is com.example.sync.AuthActionResult.Error)
         assertTrue((res as com.example.sync.AuthActionResult.Error).message.contains("OAUTH-TOKEN-IN-URI-BLOCKED"))
+    }
+
+    @Test
+    fun pushUserNotificationEnforcesAllowlistDedupeSeedAndRateLimitBackoff() = runBlocking {
+        // 1. Exactly 17 allowed templates; all ADMIN_*, REFERRAL_REWARD_*, OTP_* blocked.
+        val allIds = MessageTemplateId.entries
+        assertEquals(17, com.example.util.AppNotificationHelper.ALLOWED_CLOUD_TEMPLATE_KEYS.size)
+        allIds.forEach { id ->
+            val allowed = com.example.util.AppNotificationHelper.isAllowedForCloudPush(id.name)
+            val expectedBlocked = id.name.startsWith("ADMIN_") ||
+                id.name.startsWith("REFERRAL_REWARD_") ||
+                id.name.startsWith("OTP_")
+            assertEquals("Mismatch for template ${id.name}", !expectedBlocked, allowed)
+        }
+
+        val session = SupabaseSession(
+            accessToken = "jwt-ok",
+            refreshToken = "rt-ok",
+            userId = "user-notif-1",
+            expiresAtMs = System.currentTimeMillis() + 3_600_000L,
+            isAnonymous = false,
+            email = "u@example.com"
+        )
+        var calls = 0
+        var lastSeed: String? = null
+        var nextReturn = com.example.sync.PushUserNotificationResult(
+            ok = true,
+            deduped = true,
+            notificationId = "n-1",
+            templateVersion = 3
+        )
+        var currentNow = 1_767_000_000_000L
+        val transport = object : FakeSupabaseTransport() {
+            override fun getSavedSession(context: Context): SupabaseSession = session
+            override suspend fun pushUserNotification(
+                context: Context,
+                session: SupabaseSession,
+                templateKey: String,
+                title: String,
+                body: String,
+                templateVars: Map<String, String>,
+                dedupeSeed: String?
+            ): com.example.sync.TransportCallResult<com.example.sync.PushUserNotificationResult> {
+                calls++
+                lastSeed = dedupeSeed
+                return com.example.sync.TransportCallResult.Success(nextReturn)
+            }
+        }
+        SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { currentNow })
+
+        // 2. Blocked template never hits RPC
+        assertNull(SyncManager.pushUserNotificationToCloud(context, "ADMIN_NOTIFICATION", "t", "b", emptyMap(), "tx:1"))
+        assertNull(SyncManager.pushUserNotificationToCloud(context, "REFERRAL_REWARD_GRANTED", "t", "b", emptyMap(), "tx:2"))
+        assertNull(SyncManager.pushUserNotificationToCloud(context, "OTP_ACTIVATION", "t", "b", emptyMap(), "tx:3"))
+        assertEquals(0, calls)
+
+        // 3. Empty title/body never hits RPC (22023)
+        assertNull(SyncManager.pushUserNotificationToCloud(context, "BACKUP_CREATED", "   ", "b", emptyMap(), "tx:4"))
+        assertEquals(0, calls)
+
+        // 4. Allowed template forwards dedupe seed and parses deduped + template_version
+        val res1 = SyncManager.pushUserNotificationToCloud(
+            context,
+            "BACKUP_CREATED",
+            "تم إنشاء نسخة",
+            "تم حفظ النسخة الاحتياطية",
+            mapOf("DATE" to "2026-12-31"),
+            "tx:abc-123"
+        )
+        assertNotNull(res1)
+        assertTrue(res1!!.ok)
+        assertTrue(res1.deduped)
+        assertEquals(3, res1.templateVersion)
+        assertEquals("tx:abc-123", lastSeed)
+        assertEquals(1, calls)
+
+        // 5. RATE_LIMITED sets backoff for retry_after_seconds and blocks immediate retries
+        nextReturn = com.example.sync.PushUserNotificationResult(ok = false, error = "RATE_LIMITED", retryAfterSeconds = 300)
+        val rlRes = SyncManager.pushUserNotificationToCloud(context, "SYNC_SUCCESS", "تمت المزامنة", "اكتملت", emptyMap(), "tx:rl1")
+        assertNotNull(rlRes)
+        assertFalse(rlRes!!.ok)
+        assertEquals("RATE_LIMITED", rlRes.error)
+        assertEquals(2, calls)
+
+        currentNow += 10_000L
+        val deferred = SyncManager.pushUserNotificationToCloud(context, "SYNC_SUCCESS", "تمت المزامنة", "اكتملت", emptyMap(), "tx:rl2")
+        assertNotNull(deferred)
+        assertEquals("RATE_LIMITED", deferred!!.error)
+        assertEquals("Must not hit server during backoff window", 2, calls)
+
+        // 6. After backoff expires, calls resume cleanly
+        currentNow += 300_000L
+        nextReturn = com.example.sync.PushUserNotificationResult(ok = true, notificationId = "n-2", templateVersion = 3)
+        val resumed = SyncManager.pushUserNotificationToCloud(context, "SYNC_SUCCESS", "تمت المزامنة", "اكتملت", emptyMap(), "tx:rl3")
+        assertTrue(resumed?.ok == true)
+        assertEquals(3, calls)
     }
 }

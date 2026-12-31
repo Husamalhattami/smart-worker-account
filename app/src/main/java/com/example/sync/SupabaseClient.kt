@@ -152,6 +152,15 @@ data class AdminUserDto(
     val devices: List<AdminDeviceDto> = emptyList()
 )
 
+data class PushUserNotificationResult(
+    val ok: Boolean,
+    val deduped: Boolean = false,
+    val error: String = "",
+    val retryAfterSeconds: Int = 0,
+    val notificationId: String = "",
+    val templateVersion: Int? = null
+)
+
 data class AdminPlanDto(
     val id: String,
     val code: String,
@@ -618,6 +627,16 @@ interface SupabaseTransport {
         workMode: String,
         snapshotJson: JSONObject
     ): TransportCallResult<CloseWorkerPeriodResult> = TransportCallResult.NotConfigured
+
+    suspend fun pushUserNotification(
+        context: Context,
+        session: SupabaseSession,
+        templateKey: String,
+        title: String,
+        body: String,
+        templateVars: Map<String, String> = emptyMap(),
+        dedupeSeed: String? = null
+    ): TransportCallResult<PushUserNotificationResult> = TransportCallResult.NotConfigured
 
     suspend fun createCheckoutPayment(
         context: Context,
@@ -2733,6 +2752,67 @@ object SupabaseClient : SupabaseTransport {
                 } else {
                     TransportCallResult.HttpError(502, "Invalid allocated employee number: ${raw.data}", false)
                 }
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun pushUserNotification(
+        context: Context,
+        session: SupabaseSession,
+        templateKey: String,
+        title: String,
+        body: String,
+        templateVars: Map<String, String>,
+        dedupeSeed: String?
+    ): TransportCallResult<PushUserNotificationResult> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanKey = templateKey.trim().uppercase(java.util.Locale.US)
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanKey.isBlank() || cleanTitle.isBlank() || cleanBody.isBlank()) {
+            return TransportCallResult.HttpError(400, "22023: Notification key, title, and body are required", false)
+        }
+        val varsJson = JSONObject()
+        templateVars.forEach { (k, v) ->
+            if (k.isNotBlank()) varsJson.put(k, v)
+        }
+        val cleanSeed = dedupeSeed?.trim().orEmpty()
+        val params = JSONObject()
+            .put("p_template_key", cleanKey)
+            .put("p_title", cleanTitle)
+            .put("p_body", cleanBody)
+            .put("p_template_vars", varsJson)
+            .put("p_dedupe_seed", if (cleanSeed.isNotBlank()) cleanSeed else JSONObject.NULL)
+        return when (val raw = callRpcRaw(session, "push_user_notification", params)) {
+            is TransportCallResult.Success -> {
+                val obj = try {
+                    JSONObject(raw.data.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val ok = obj.optBoolean("ok", !obj.has("error"))
+                val deduped = obj.optBoolean("deduped", false)
+                val err = obj.optString("error", "").trim()
+                val retryAfter = obj.optInt("retry_after_seconds", 0).coerceAtLeast(0)
+                val notifId = obj.optString("id", obj.optString("notification_id", "")).trim()
+                val version = if (obj.has("template_version") && !obj.isNull("template_version")) {
+                    obj.optInt("template_version")
+                } else {
+                    null
+                }
+                TransportCallResult.Success(
+                    PushUserNotificationResult(
+                        ok = ok,
+                        deduped = deduped,
+                        error = err,
+                        retryAfterSeconds = retryAfter,
+                        notificationId = notifId,
+                        templateVersion = version
+                    )
+                )
             }
             is TransportCallResult.HttpError -> raw
             is TransportCallResult.NetworkError -> raw
