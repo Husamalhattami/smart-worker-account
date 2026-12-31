@@ -16,6 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageDraw
 import render as R
+import ar as ARS
 
 A4W, A4H = 1240, 1754        # logical A4 (150 dpi equivalent)
 MX = 64
@@ -58,14 +59,32 @@ class Canvas:
     def line(self, pts, fill=LINE, width=1):
         self.d.line(self._pts(pts), fill=fill, width=max(1, round(width * self.s)))
 
+    def _flat(self):
+        prev = ARS.SCALE
+        ARS.SCALE = 1.0
+        return prev
+
     def text(self, xy, t, size, col, an="ra", bold=False):
-        R.text(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+        prev = self._flat()
+        try:
+            R.text(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+        finally:
+            ARS.SCALE = prev
 
     def num(self, xy, t, size, col, an="la", bold=True):
-        R.num(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+        prev = self._flat()
+        try:
+            R.num(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+        finally:
+            ARS.SCALE = prev
 
     def tw(self, t, size, bold=False):
-        return R.tw(t, size * self.s, bold) / self.s
+        prev = self._flat()
+        try:
+            w = R.tw(t, size * self.s, bold)
+        finally:
+            ARS.SCALE = prev
+        return w / self.s
 
 
 def money(v):
@@ -121,8 +140,27 @@ ROWS = [
     ("20/07/2026", "صرفة", DAILY, 1500, None, None),
     ("21/07/2026", "صرفة", DAILY, 1500, None, None),
     ("22/07/2026", "صرفة", DAILY, 1500, None, None),
-    ("23/07/2026", "صرفة", DAILY, 1500, None, None),
 ]
+
+ABSENT = {7, 12, 19, 24, 31}
+EXTRA = {10: ("شنطة وأغراض", 25500), 16: ("حق محمد خالد", 500),
+         19: ("توفية حق فاتن", 250), 25: ("حبل وشنطة", 10000)}
+
+
+def july():
+    """All 31 days of July, so the month close adds up to the last row."""
+    out = [("07/07/2026", "رصيد افتتاحي / سابق", None, None, None, None)]
+    for d in range(7, 32):
+        day = f"{d:02d}/07/2026"
+        if d in ABSENT:
+            out.append((day, "غياب كامل — بلا استحقاق", None, None, None, DAILY))
+        else:
+            out.append((day, "صرفة", DAILY, 1500, None, None))
+        if d in EXTRA:
+            name, amount = EXTRA[d]
+            out.append((day, name, DAILY if d not in ABSENT else None, amount, None, None))
+    return out
+
 
 COLS = [  # header, width, colour
     ("التاريخ", 178, None),
@@ -145,7 +183,29 @@ def _cell_x():
     return xs
 
 
-def page1(width=None, scale=2, rows=None):
+def month_band(c, y, rows, bal, label="07/2026"):
+    """The end-of-month report: one block, five numbers, nothing to add up."""
+    acc = sum(r[2] or 0 for r in rows)
+    spd = sum(r[3] or 0 for r in rows)
+    wdr = sum(r[4] or 0 for r in rows)
+    ab = sum(r[5] or 0 for r in rows)
+    c.text((RIGHT, y), f"ملخص نهاية شهر {label}", 25, INK, "ra", bold=True)
+    c.text((RIGHT, y + 34), "أرقام الشهر كاملة، بلا حاجة لجمع الأسطر", 18, MUT, "ra")
+    c.text((MX, y + 34), "يُطبع مرة واحدة في آخر كل شهر", 18, MUT, "la")
+    y += 66
+    c.rrect([MX, y, RIGHT, y + 96], 10, fill="#F1F6F3", outline="#D7E7DD", width=2)
+    cells = [("استحقاق الشهر", acc, GREEN), ("صرفيات", -spd, BLUE),
+             ("سحبيات", -wdr, VIOLET), ("غياب", -ab, AMBER), ("رصيد الإقفال", bal, INK)]
+    cw = (RIGHT - MX) / len(cells)
+    for i, (k, v, col) in enumerate(cells):
+        cx = RIGHT - cw * i - cw / 2
+        c.text((cx, y + 16), k, 18, MUT, "ca")
+        c.num((cx, y + 48), money(v), 25, col, "ma", bold=True)
+    return y + 96
+
+
+def page1(width=None, scale=2, rows=None, close=False, month_label="07/2026", month_rows=None,
+          page_label="صفحة 1 من 8", note="يتبع…"):
     """Draw page one. Returns the image at `width` px wide if given."""
     global TABLE_TOP
     c = Canvas(Image.new("RGB", (round(A4W * scale), round(A4H * scale)), "#FFFFFF"), scale)
@@ -246,11 +306,16 @@ def page1(width=None, scale=2, rows=None):
         c.line([(MX, y + rh), (RIGHT, y + rh)], LINE, 1)
         y += rh
 
+    if close:
+        # totals come from the whole month, not from the rows visible on this page
+        y = month_band(c, y + 20, month_rows if month_rows is not None else july(),
+                       bal, month_label)
+
     # ---------- footer ----------
     c.line([(MX, 1690), (RIGHT, 1690)], LINE, 2)
-    c.text((A4W / 2, 1706), "صفحة 1 من 4", 21, MUT, "ca")
+    c.text((A4W / 2, 1706), page_label, 21, MUT, "ca")
     c.text((RIGHT, 1706), f"{EMPLOYEE} · كشف حساب", 19, MUT, "ra")
-    c.text((MX, 1706), "يتبع…", 19, MUT, "la")
+    c.text((MX, 1706), note, 19, MUT, "la")
 
     im = c.im
     if width and width != im.width:
@@ -263,6 +328,11 @@ if __name__ == "__main__":
     os.makedirs(out, exist_ok=True)
     hd = page1(scale=2)                      # 2480 x 3508 — A4 at 300 dpi
     hd.save(f"{out}/05_statement_new.png")
+    full = july()
+    tail = [r for r in full if r[0] >= "20/07/2026"]
+    last = page1(scale=2, rows=tail, close=True, month_rows=full,
+                 page_label="صفحة 8 من 8", note="نهاية الشهر")
+    last.save(f"{out}/05d_month_close.png")
     # two crops at native resolution, so zooming on a phone stays sharp
     top = round(1000 * 2)
     hd.crop((0, 0, hd.width, round(700 * 2))).save(f"{out}/05b_statement_head.png")

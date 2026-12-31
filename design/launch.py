@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 W, H = R.W, R.H
 
-BG_DAY = "#0E9F6E"
+BG_DAY = "#0E1B17"   # one dark field for both themes, like the reference app
 BG_NIGHT = "#06140E"
 FG_ON = "#FFFFFF"
 
@@ -47,7 +47,7 @@ def frame(k, mode):
 
     elif k == 1:            # 300 ms — bars filling, name arriving
         bars(d, cx, cy, [1.0, 0.62, 0.24], FG_ON, faint)
-        R.text(d, (cx, cy + 210), "حساب العامل الذكي", 44, FG_ON, "ca", bold=True)
+        R.text(d, (cx, cy + 210), "حساب العامل الذكي", 44, R.mix(FG_ON, bg, 0.45), "ca", bold=True)
 
     elif k == 2:            # 700 ms — full mark, the line starts, the number climbs
         bars(d, cx, cy, [1.0, 1.0, 1.0], FG_ON, faint)

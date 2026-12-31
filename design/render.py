@@ -7,6 +7,59 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ar as AR
 from PIL import Image, ImageDraw
 W, H = 1080, 2340
+SCALE = 1.0
+
+
+def set_scale(k):
+    """Render every screen at k times the logical size (2 = sharp when zoomed)."""
+    global SCALE
+    SCALE = float(k)
+    AR.SCALE = float(k)
+
+
+class Sd:
+    """Draws in logical units on an image that is SCALE times bigger."""
+
+    def __init__(self, im):
+        self._image = im
+        self._d = ImageDraw.Draw(im)
+        self.s = SCALE
+
+    def _b(self, box):
+        return [v * self.s for v in box]
+
+    def _p(self, pts):
+        pts = list(pts)
+        if pts and not isinstance(pts[0], (tuple, list)):
+            it = iter(pts)
+            pts = list(zip(it, it))
+        return [(x * self.s, y * self.s) for x, y in pts]
+
+    def _w(self, width):
+        return max(1, round((width or 1) * self.s))
+
+    def rectangle(self, box, fill=None, outline=None, width=1):
+        self._d.rectangle(self._b(box), fill=fill, outline=outline, width=self._w(width))
+
+    def rounded_rectangle(self, box, radius=0, fill=None, outline=None, width=1, **kw):
+        self._d.rounded_rectangle(self._b(box), radius=radius * self.s, fill=fill,
+                                  outline=outline, width=self._w(width), **kw)
+
+    def ellipse(self, box, fill=None, outline=None, width=1):
+        self._d.ellipse(self._b(box), fill=fill, outline=outline, width=self._w(width))
+
+    def line(self, pts, fill=None, width=1, **kw):
+        self._d.line(self._p(pts), fill=fill, width=self._w(width), **kw)
+
+    def arc(self, box, start, end, fill=None, width=1):
+        self._d.arc(self._b(box), start, end, fill=fill, width=self._w(width))
+
+    def polygon(self, pts, fill=None, outline=None):
+        self._d.polygon(self._p(pts), fill=fill, outline=outline)
+
+
+def new_canvas(colour):
+    return Image.new("RGB", (round(W * SCALE), round(H * SCALE)), colour)
 
 THEMES = {
     "night": dict(
@@ -126,8 +179,8 @@ def status_bar(d, th):
 
 def home(mode="night"):
     th = THEMES[mode]
-    im = Image.new("RGB", (W, H), th["bg"])
-    d = ImageDraw.Draw(im)
+    im = new_canvas(th["bg"])
+    d = Sd(im)
     M = 48
     status_bar(d, th)
 
@@ -264,8 +317,8 @@ if __name__ == "__main__":
 def sheet(mode="night"):
     """The one dialog frame every operation will use (bottom sheet)."""
     th = THEMES[mode]
-    im = Image.new("RGB", (W, H), th["bg"])
-    d = ImageDraw.Draw(im)
+    im = new_canvas(th["bg"])
+    d = Sd(im)
     M = 48
     status_bar(d, th)
     d.rounded_rectangle([0, 520, W, H], radius=44, fill=th["surface"])
@@ -313,6 +366,14 @@ def sheet(mode="night"):
     text(d, (W - M - 32, y + 16), "تاريخ العملية", 26, th["muted"])
     text(d, (W - M - 32, y + 56), "31/12/2026", 30, th["text"])
     icon_cal(d, M + 55, y + 56, th["muted"])
+
+    # what the balance becomes, so the sheet is not mostly empty surface
+    y = 1450
+    card(d, [M, y, W - M, y + 132], th, r=26, fill=th["surface2"], outline=th["surface2"])
+    text(d, (W - M - 34, y + 22), "الرصيد بعد الحفظ", 27, th["muted"])
+    text(d, (W - M - 34, y + 64), "236,750 ريال يمني", 34, th["text"], "ra", bold=True)
+    d.ellipse([M + 34, y + 50, M + 66, y + 82], fill=th["accent"])
+    text(d, (M + 100, y + 44), "ينخفض 1,500", 26, th["muted"], "la")
 
     fy = H - 190
     d.rounded_rectangle([W - M - 470, fy, W - M, fy + 118], radius=59, fill=th["accent"])

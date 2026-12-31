@@ -12,6 +12,10 @@ from PIL import ImageFont
 FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 _cache = {}
 
+# Draw in one logical space; multiply coordinates and font sizes on the way out.
+# render.set_scale(2) gives every screen at 2160 x 4680.
+SCALE = 1.0
+
 
 def _font(size, bold=False):
     key = (size, bold)
@@ -25,7 +29,7 @@ def _shape(text):
 
 
 def width(text, size, bold=False):
-    return _font(size, bold).getlength(_shape(text))
+    return _font(size * SCALE, bold).getlength(_shape(text)) / SCALE
 
 
 def draw(img, xy, text, size, color, anchor="right", bold=False):
@@ -34,9 +38,9 @@ def draw(img, xy, text, size, color, anchor="right", bold=False):
         return 0
     d = ImageDraw.Draw(img)
     a = {"right": "ra", "center": "ma", "left": "la"}[anchor]
-    kw = dict(font=_font(size, bold), fill=color, anchor=a)
+    kw = dict(font=_font(size * SCALE, bold), fill=color, anchor=a)
     if bold:
-        kw["stroke_width"] = 1
+        kw["stroke_width"] = max(1, round(SCALE))
         kw["stroke_fill"] = color
-    d.text(xy, _shape(text), **kw)
+    d.text((xy[0] * SCALE, xy[1] * SCALE), _shape(text), **kw)
     return width(text, size, bold)

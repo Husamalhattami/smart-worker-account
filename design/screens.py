@@ -23,11 +23,11 @@ _BASE = {}
 
 def screen(mode, title, subtitle=None, close=False, modal=False):
     th = THEMES[mode]
-    base = Image.new("RGB", (W, H), th["bg"])
-    R.status_bar(ImageDraw.Draw(base), th)
+    base = R.new_canvas(th["bg"])
+    R.status_bar(R.Sd(base), th)
     _BASE["im"] = base
-    im = Image.new("RGBA", (W, H), (0, 0, 0, 0)) if modal else base
-    d = ImageDraw.Draw(im)
+    im = Image.new("RGBA", base.size, (0, 0, 0, 0)) if modal else base
+    d = R.Sd(im)
     y = 200 if modal else 96
     text(d, (W - M, y), title, 44, th["text"], "ra", bold=True)
     if subtitle:
@@ -103,7 +103,7 @@ def finish(d, th, y_end):
     if layer is None or layer.mode != "RGBA":
         return base if base is not None else layer
     # a sheet always touches the bottom edge; only its top corners are round
-    dd = ImageDraw.Draw(base)
+    dd = R.Sd(base)
     dd.rounded_rectangle([0, 120, W, H + 60], radius=44, fill=th["surface"])
     dd.rounded_rectangle([W / 2 - 60, 148, W / 2 + 60, 158], radius=6, fill=th["line"])
     base.paste(layer, (0, 0), layer)
@@ -543,11 +543,12 @@ def report_pdf(mode):
     im, d, th, y = screen(mode, "كشف الحساب", "PDF جاهز للمشاركة")
     y += 24
     pw = 660
-    page = ST.page1(pw)
-    ph = page.height
+    sc = R.SCALE
+    page = ST.page1(round(pw * sc))
+    ph = page.height / sc
     x0 = (W - pw) / 2
     card(d, [x0 - 26, y, x0 + pw + 26, y + ph + 26 + 64], th, r=30)
-    im.paste(page, (int(x0), int(y + 26)))
+    im.paste(page, (round(x0 * sc), round((y + 26) * sc)))
     d.rectangle([x0, y + 26, x0 + pw - 1, y + 26 + ph - 1], outline=th["line"])
     text(d, (W / 2, y + ph + 58), "صفحة 1 من 4 · اضغط للمعاينة", 24, th["muted"], "ca")
     y += ph + 26 + 64 + 26
@@ -597,6 +598,7 @@ SCREENS = [
 
 if __name__ == "__main__":
     os.makedirs("design/screens", exist_ok=True)
+    R.set_scale(2)          # 2160 x 4680 — stays sharp when zoomed
     for name, fn in SCREENS:
         fn("night").save(f"design/screens/{name}_night.png")
         fn("day").save(f"design/screens/{name}_day.png")
