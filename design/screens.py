@@ -102,9 +102,9 @@ def finish(d, th, y_end):
     base = _BASE.get("im")
     if layer is None or layer.mode != "RGBA":
         return base if base is not None else layer
-    bottom = min(H - 30, int(y_end) + 56)
+    # a sheet always touches the bottom edge; only its top corners are round
     dd = ImageDraw.Draw(base)
-    dd.rounded_rectangle([0, 120, W, bottom], radius=44, fill=th["surface"])
+    dd.rounded_rectangle([0, 120, W, H + 60], radius=44, fill=th["surface"])
     dd.rounded_rectangle([W / 2 - 60, 148, W / 2 + 60, 158], radius=6, fill=th["line"])
     base.paste(layer, (0, 0), layer)
     return base
@@ -184,21 +184,93 @@ def nav(d, th, active=0):
 
 
 # ---------------------------------------------------------------- screens
+def mark(d, cx, cy, col, faint, bw=200, h=26, gap=16):
+    """The brand mark: three bars, the same ones the home screen draws."""
+    total = 3 * h + 2 * gap
+    y = cy - total / 2
+    for frac in (1.0, 0.66, 0.38):
+        x0 = cx + bw / 2
+        d.rounded_rectangle([x0 - bw, y, x0, y + h], radius=h / 2, fill=faint)
+        d.rounded_rectangle([x0 - bw * frac, y, x0, y + h], radius=h / 2, fill=col)
+        y += h + gap
+
+
+def icon_eye(d, cx, cy, c):
+    d.arc([cx - 22, cy - 16, cx + 22, cy + 16], 200, 340, fill=c, width=3)
+    d.arc([cx - 22, cy - 16, cx + 22, cy + 16], 20, 160, fill=c, width=3)
+    d.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=c)
+
+
+def icon_finger(d, cx, cy, c):
+    for i, r in enumerate((10, 17, 24)):
+        d.arc([cx - r, cy - r - 4, cx + r, cy + r - 4], 200, 340, fill=c, width=3)
+
+
 def login(mode):
-    im, d, th, y = screen(mode, "تسجيل الدخول", "بياناتك ومزامنتك محفوظة بأمان", close=True, modal=True)
-    y += 30
-    d.ellipse([W / 2 - 60, y, W / 2 + 60, y + 120], outline=th["line"], width=2)
-    icon_doc(d, W / 2, y + 60, th["accent"])
-    y += 170
-    y = seg(d, th, y, ["لدي حساب", "حساب جديد"], 0) + 18
-    y = tabs(d, th, y, ["البريد", "الهاتف", "Google"], 0) + 18
-    y = field(d, th, y, "البريد الإلكتروني", "husam@example.com")
-    y = field(d, th, y, "كلمة المرور", "••••••••")
-    y += 10
-    text(d, (W / 2, y + 14), "نسيت كلمة المرور؟", 26, th["accent"], "center")
-    y += 76
-    btn(d, th, [M, y, W - M, y + 108], "تسجيل الدخول")
-    return finish(d, th, y + 108)
+    """Front door: one primary action, one shortcut, everything else demoted."""
+    im, d, th, y = screen(mode, "", "")
+    y = 210
+    mark(d, W / 2, y, th["accent"], th["surface2"])
+    text(d, (W / 2, y + 120), "حساب العامل الذكي", 40, th["text"], "ca", bold=True)
+    text(d, (W / 2, y + 180), "سجّل دخولك لمتابعة رصيدك", 26, th["muted"], "ca")
+
+    y += 300
+    y = field(d, th, y, "البريد الإلكتروني", "husam@example.com", icon=icon_doc)
+    y = field(d, th, y, "كلمة المرور", "••••••••", icon=icon_eye)
+    y += 4
+    text(d, (M + 8, y + 16), "نسيت كلمة المرور؟", 25, th["accent"], "la")
+    y += 84
+
+    btn(d, th, [M, y, W - M, y + 100], "تسجيل الدخول")
+    y += 124
+    # one shortcut, quieter than the primary
+    d.rounded_rectangle([M, y, W - M, y + 92], radius=46, outline=th["line"], width=2)
+    icon_finger(d, W / 2 + 150, y + 44, th["accent"])
+    text(d, (W / 2 + 110, y + 24), "الدخول بالبصمة", 29, th["text"], "ra")
+    y += 130
+
+    text(d, (W / 2, y), "أو", 24, th["muted"], "ca")
+    d.line([M, y + 34, W / 2 - 40, y + 34], fill=th["line"], width=2)
+    d.line([W / 2 + 40, y + 34, W - M, y + 34], fill=th["line"], width=2)
+    y += 66
+    half = (W - 2 * M - 16) / 2
+    btn(d, th, [M, y, M + half, y + 84], "الهاتف", "ghost", 27)
+    btn(d, th, [M + half + 16, y, W - M, y + 84], "Google", "ghost", 27)
+
+    y = H - 250
+    text(d, (W / 2, y), "ليس لديك حساب؟", 26, th["muted"], "ca")
+    text(d, (W / 2, y + 46), "إنشاء حساب جديد", 27, th["accent"], "ca", bold=True)
+    text(d, (W / 2, y + 118), "بياناتك ومزامنتك محفوظة بأمان", 22, th["muted"], "ca")
+    return finish(d, th, H - 20)
+
+
+def verify(mode):
+    """The second step of a phone sign-in: four digits and a countdown."""
+    im, d, th, y = screen(mode, "رمز التحقق", "أرسلناه إلى 77•••3570", close=True, modal=True)
+    y += 40
+    mark(d, W / 2, y + 40, th["accent"], th["surface2"], bw=120, h=16, gap=10)
+    y += 190
+    text(d, (W - M, y), "أدخل الرمز المكوّن من أربعة أرقام", 27, th["muted"], "ra")
+    y += 60
+    bw2 = (W - 2 * M - 3 * 20) / 4
+    for i in range(4):
+        x0 = W - M - bw2 - i * (bw2 + 20)
+        on = (i == 1)          # the first empty box carries the cursor
+        card(d, [x0, y, x0 + bw2, y + 118], th, r=22,
+             outline=th["accent"] if on else th["line"],
+             w=3 if on else 2)
+        if i == 0:
+            num(d, (x0 + bw2 / 2, y + 30), "1", 44, th["text"], "ma")
+        elif on:
+            d.rounded_rectangle([x0 + bw2 / 2 - 3, y + 40, x0 + bw2 / 2 + 3, y + 80],
+                                radius=3, fill=th["accent"])
+    y += 160
+    text(d, (W - M, y), "إعادة الإرسال بعد 0:42", 25, th["muted"], "ra")
+    text(d, (W - M, y + 54), "لم يصلك الرمز؟ تحقّق من رقم الهاتف", 24, th["muted"], "ra")
+    # the action sits where the thumb is, not under the content
+    btn(d, th, [M, H - 300, W - M, H - 200], "تأكيد الرمز")
+    text(d, (W / 2, H - 150), "غيّر الرقم", 26, th["accent"], "ca")
+    return finish(d, th, H - 40)
 
 
 def plans(mode):
@@ -520,6 +592,7 @@ SCREENS = [
     ("15_إنشاء_حساب", signup),
     ("16_معلومات_المطور", about),
     ("17_معاينة_التقرير", report_pdf),
+    ("18_رمز_التحقق", verify),
 ]
 
 if __name__ == "__main__":
