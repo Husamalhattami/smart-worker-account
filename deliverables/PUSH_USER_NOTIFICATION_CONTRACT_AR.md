@@ -77,3 +77,23 @@ supabase.rpc("push_user_notification", buildJsonObject {
 ---
 
 *فريق تطبيق حساب العامل الذكي*
+
+---
+
+## الربط من التطبيق — تحقّق
+
+**الالتزام:** `1dfc4cd` (2026-12-31 14:01) — 4 ملفات، +310/−3.
+
+| البند | الدليل |
+|---|---|
+| استدعاء RPC بالأسماء الصحيحة | `SupabaseClient.kt:2789` — المعاملات الخمسة مطابقة حرفياً، والبذرة الفارغة تُرسل `NULL` |
+| قراءة الاستجابة كاملة | `ok`, `deduped`, `error`, `retry_after_seconds`, `template_version`, و`id` |
+| قائمة الـ17 | `ALLOWED_CLOUD_TEMPLATE_KEYS` في `AppNotificationHelper.kt` — **17 مفتاحاً مطابقة للقائمة في القاعدة حرفياً** |
+| حجب المحظور قبل الشبكة | `isAllowedForCloudPush` يرفض `ADMIN_*` و`REFERRAL_REWARD_*` و`OTP_*` |
+| البذرة = `eventKey` | `dedupeSeed = eventKey.takeIf { it.isNotBlank() }` |
+| الإيقاف عند `RATE_LIMITED` | `SyncManager.kt:5695` يقرأ `retry_after_seconds` ويؤجّل، والافتراضي 300 ثانية |
+| عدم كتابة REST مباشرة | صفر إشارة إلى `rest/v1/user_notifications` |
+| الاختبار | `pushUserNotificationEnforcesAllowlistDedupeSeedAndRateLimitBackoff` — يتأكد أن المحظور **لا يُرسل أي طلب** (`assertEquals(0, calls)`) |
+| الاختبارات الكلية | **301** (كانت 300) |
+
+**الحكم: الربط مطابق للعقد.** لم يبقَ على المطوّر شيء.
