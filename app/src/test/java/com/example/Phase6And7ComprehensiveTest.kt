@@ -315,9 +315,9 @@ class Phase6And7ComprehensiveTest {
 
         assertTrue("HTML must declare RTL direction", html.contains("dir=\"rtl\"") || html.contains("dir='rtl'"))
         assertTrue("HTML must include pre-settlement history", html.contains("تصفية سابقة"))
-        assertTrue("HTML must reflect 6,000 deduction for 3h Friday absence", html.contains("6,000") || html.contains("6000"))
+        assertTrue("V-025: HTML must reflect full-day 12,000 deduction for unauthorized Friday absence", html.contains("12,000") || html.contains("12000"))
         assertTrue("HTML must include financial Friday absence", html.contains("غياب جمعة مالي"))
-        assertFalse("HTML must exclude without-spending absence completely", html.contains("غياب بدون صرفية مخفي"))
+        assertTrue("V-025: HTML must include unauthorized absence for engine parity", html.contains("غياب بدون صرفية مخفي"))
     }
 
     @Test

@@ -103,7 +103,7 @@ class LocalWeeklyWorkScheduleTest {
         assertEquals(3.0, metrics.absenceCount, 0.01)
         assertEquals(40_000.0, metrics.accumulatedEarned, 0.01)
 
-        // PDF report reflects Friday holiday label with zero deduction
+        // V-025: PDF report deducts 1 full day's rate (10,000) for every unauthorized ABSENCE (matching engine)
         val html = PdfPrintHelper.buildSalaryReportHtml(
             settings = settings,
             transactions = txs,
@@ -116,7 +116,8 @@ class LocalWeeklyWorkScheduleTest {
             nowMs = nextSatMs,
             weeklySchedules = scheduleWithFriHoliday
         )
-        assertTrue(html.contains("عطلة أسبوعية"))
+        assertTrue(html.contains("خصم غياب (يوم كامل)"))
+        assertTrue(html.contains("-10,000") || html.contains("-10000"))
 
         val absOnlyHtml = PdfPrintHelper.buildSalaryReportHtml(
             settings = settings,
@@ -130,7 +131,8 @@ class LocalWeeklyWorkScheduleTest {
             nowMs = nextSatMs,
             weeklySchedules = scheduleWithFriHoliday
         )
-        assertTrue(absOnlyHtml.contains("عطلة أسبوعية"))
+        assertTrue(absOnlyHtml.contains("خصم غياب (يوم كامل)"))
+        assertTrue(absOnlyHtml.contains("-10,000") || absOnlyHtml.contains("-10000"))
     }
 
     @Test

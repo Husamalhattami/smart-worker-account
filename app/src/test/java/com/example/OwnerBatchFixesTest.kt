@@ -13,6 +13,7 @@ import com.example.data.Transaction
 import com.example.sync.SyncManager
 import com.example.util.ArabicNumbersToWords
 import com.example.util.LeaveUtils
+import com.example.util.PdfPrintHelper
 import com.example.util.SalaryCalculationEngine
 import com.example.util.SecurePrefsHelper
 import com.example.util.WeeklyWorkSchedule
@@ -349,5 +350,111 @@ class OwnerBatchFixesTest {
 
         val formatted = SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(dateMs(2024, 4, 15)))
         assertEquals("2024/04/15", formatted)
+    }
+
+    // -------------------------------------------------------------------------
+    // Parity: PdfPrintHelper final balance MUST match SalaryCalculationEngine
+    // for identical data (no shift snapshot, salary history, leave, spending,
+    // and both payRestDay = true and payRestDay = false).
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun pdfPrintHelper_matchesSalaryCalculationEngine_forAllModesAndPayRestDay() {
+        val m1Start = dateMs(2024, 4, 1) // 30 days in April 2024 (4 Fridays: 5,12,19,26)
+        val nowMs = dateMs(2024, 5, 1)   // Every day of April is accumulated (< todayMidnightMs)
+        val settings = SalarySettings(
+            employeeName = "خالد",
+            monthlySalary = 150_000.0,
+            startWorkDate = m1Start,
+            isSpendingDeductedFromSalary = true,
+            currency = "ريال يمني"
+        )
+        val histories = listOf(
+            SalaryHistory(id = 1, monthlySalary = 120_000.0, dailyRate = 4_000.0, effectiveStartDate = dateMs(2024, 4, 1), updatedAt = dateMs(2024, 4, 1)),
+            SalaryHistory(id = 2, monthlySalary = 150_000.0, dailyRate = 5_000.0, effectiveStartDate = dateMs(2024, 4, 16), updatedAt = dateMs(2024, 4, 16))
+        )
+        val leaves = listOf(
+            LeaveRecord(id = 1, startDate = dateMs(2024, 4, 8), endDate = dateMs(2024, 4, 8), reason = "إجازة رسمية")
+        )
+        val schedules = listOf(
+            WeeklyWorkSchedule(
+                name = "Work Days",
+                hoursPerDay = 8.0,
+                daysOfWeek = setOf(
+                    Calendar.SATURDAY, Calendar.SUNDAY, Calendar.MONDAY,
+                    Calendar.TUESDAY, Calendar.WEDNESDAY, Calendar.THURSDAY
+                ),
+                isActive = true
+            ),
+            WeeklyWorkSchedule(
+                name = "Friday Rest",
+                hoursPerDay = 0.0,
+                daysOfWeek = setOf(Calendar.FRIDAY),
+                isActive = false
+            )
+        )
+        val txs = listOf(
+            // Unauthorized absence WITHOUT shift snapshot & withSpending = false during 4,000/day period
+            Transaction(id = 1, clientUuid = "abs-no-snap-1", type = "ABSENCE", amount = 2.0, withSpending = false, timestamp = dateMs(2024, 4, 3, 12)),
+            // Unauthorized absence WITHOUT shift snapshot during 5,000/day period
+            Transaction(id = 2, clientUuid = "abs-no-snap-2", type = "ABSENCE", amount = 0.0, withSpending = true, timestamp = dateMs(2024, 4, 20, 12)),
+            // Spending on authorized leave day (must still deduct 1,000)
+            Transaction(id = 3, clientUuid = "sp-leave", type = "SPENDING", amount = 1_000.0, timestamp = dateMs(2024, 4, 8, 12)),
+            // Spending on unauthorized absence day (must still deduct 1,500)
+            Transaction(id = 4, clientUuid = "sp-abs", type = "SPENDING", amount = 1_500.0, timestamp = dateMs(2024, 4, 3, 15))
+        )
+
+        for (payRestDay in listOf(true, false)) {
+            val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+                settings = settings,
+                txList = txs,
+                salaryHistories = histories,
+                leaves = leaves,
+                nowMs = nowMs,
+                weeklySchedules = schedules,
+                shiftSnapshots = emptyMap(),
+                payRestDay = payRestDay
+            )
+            // Expected math:
+            // Days 1..15 (15 days @ 4k = 60k) minus Apr 8 leave (4k) = 56k; Days 16..30 (15 days @ 5k = 75k) => 131k
+            // If payRestDay = false: subtract Fri Apr 5 (4k), Fri Apr 12 (4k), Fri Apr 19 (5k), Fri Apr 26 (5k) = -18k => 113k
+            // Absences: Apr 3 (-4k) + Apr 20 (-5k) = -9k; Spendings: -2.5k
+            val expectedEarned = if (payRestDay) 131_000.0 else 113_000.0
+            val expectedNet = expectedEarned - 9_000.0 - 2_500.0
+            assertEquals("Engine netBalance (payRestDay=$payRestDay)", expectedNet, metrics.netBalance, 0.01)
+
+            val htmlAfterTx = PdfPrintHelper.buildSalaryReportHtml(
+                settings = settings,
+                transactions = txs,
+                metrics = metrics,
+                balanceDisplayMode = "AFTER_EACH_TX",
+                salaryHistories = histories,
+                leaves = leaves,
+                nowMs = nowMs,
+                weeklySchedules = schedules,
+                shiftSnapshots = emptyMap(),
+                payRestDay = payRestDay
+            )
+            val htmlSummary = PdfPrintHelper.buildSalaryReportHtml(
+                settings = settings,
+                transactions = txs,
+                metrics = metrics,
+                balanceDisplayMode = "SUMMARY_ONLY",
+                salaryHistories = histories,
+                leaves = leaves,
+                nowMs = nowMs,
+                weeklySchedules = schedules,
+                shiftSnapshots = emptyMap(),
+                payRestDay = payRestDay
+            )
+            val formattedNet = String.format(Locale.US, "%,d", expectedNet.toLong())
+            val plainNet = expectedNet.toLong().toString()
+            val htmlHasNetAfter = htmlAfterTx.contains(formattedNet) || htmlAfterTx.contains(plainNet)
+            val htmlHasNetSummary = htmlSummary.contains(formattedNet) || htmlSummary.contains(plainNet)
+            assertTrue("AFTER_EACH_TX PDF (payRestDay=$payRestDay) must contain exact engine net $formattedNet", htmlHasNetAfter)
+            assertTrue("SUMMARY_ONLY PDF (payRestDay=$payRestDay) must contain exact engine net $formattedNet", htmlHasNetSummary)
+            assertTrue("AFTER_EACH_TX PDF (payRestDay=$payRestDay) must show full-day deduction -4,000", htmlAfterTx.contains("-4,000") || htmlAfterTx.contains("-4000"))
+            assertTrue("AFTER_EACH_TX PDF (payRestDay=$payRestDay) must show full-day deduction -5,000", htmlAfterTx.contains("-5,000") || htmlAfterTx.contains("-5000"))
+        }
     }
 }

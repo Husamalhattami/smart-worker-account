@@ -208,7 +208,10 @@ object SalaryCalculationEngine {
 
             // V-025: Authorized leave days incur no wage deduction; unauthorized ABSENCE always deducts a full day's rate.
             val validAbsenceTxs = activeTxList.filter { tx ->
-                tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+                val txDayMs = startOfDayMs(tx.timestamp)
+                val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                    WorkScheduleResolver.resolveForDay(txDayMs, weeklySchedules).isHoliday
+                tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(txDayMs, activeLeaves) && !isUnpaidRestDay
             }
 
             var totalAbsenceDaysEquiv = settings.priorAbsenceCount.toDouble()

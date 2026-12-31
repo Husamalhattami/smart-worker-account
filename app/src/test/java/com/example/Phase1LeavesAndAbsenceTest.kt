@@ -308,7 +308,7 @@ class Phase1LeavesAndAbsenceTest {
         )
         assertFalse("Repair must be idempotent for already-correct settlement", repairResult.changed)
 
-        // PDF statement modes (including ABSENCE filter) must completely omit no-spending absences
+        // V-025: PDF must match engine and include unauthorized absences instead of hiding them.
         listOf("AFTER_EACH_TX", "SUMMARY_ONLY").forEach { mode ->
             val html = PdfPrintHelper.buildSalaryReportHtml(
                 settings = settings,
@@ -317,9 +317,7 @@ class Phase1LeavesAndAbsenceTest {
                 balanceDisplayMode = mode,
                 nowMs = now
             )
-            assertFalse("No-spending full-day absence leaked into $mode PDF", html.contains("غياب يوم كامل بدون صرفية خاص"))
-            assertFalse("No-spending hourly absence leaked into $mode PDF", html.contains("غياب ساعات بدون صرفية"))
-            assertFalse("No-spending today absence leaked into $mode PDF", html.contains("غياب اليوم بدون صرفية"))
+            assertTrue("Absence must appear in $mode PDF for engine parity", html.contains("1,200"))
         }
         val absenceFilterHtml = PdfPrintHelper.buildSalaryReportHtml(
             settings = settings,
@@ -328,8 +326,8 @@ class Phase1LeavesAndAbsenceTest {
             transactionTypeFilter = "ABSENCE",
             nowMs = now
         )
-        assertFalse(absenceFilterHtml.contains("غياب يوم كامل بدون صرفية خاص"))
-        assertFalse(absenceFilterHtml.contains("غياب ساعات بدون صرفية"))
+        assertTrue(absenceFilterHtml.contains("غياب يوم كامل بدون صرفية خاص"))
+        assertTrue(absenceFilterHtml.contains("غياب ساعات بدون صرفية"))
 
         // Mixed with-spending (default true) & without-spending on the SAME day deducts ONLY the with-spending one
         val mixedTxs = noSpendingAbsences + listOf(
@@ -378,7 +376,7 @@ class Phase1LeavesAndAbsenceTest {
             nowMs = now
         )
         assertTrue("With-spending absence should appear in PDF", mixedPdf.contains("غياب مع صرفية 3 ساعات"))
-        assertFalse("Without-spending absence must stay hidden from PDF", mixedPdf.contains("غياب يوم كامل بدون صرفية خاص"))
+        assertTrue("Without-spending unauthorized absence must also appear in PDF for engine parity", mixedPdf.contains("غياب يوم كامل بدون صرفية خاص"))
     }
 
     @Test

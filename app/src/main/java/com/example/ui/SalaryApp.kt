@@ -1259,7 +1259,8 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     companyPhone = pdfCompanyPhone,
                     weeklySchedules = pdfWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
-                    workShifts = activeWorkShifts
+                    workShifts = activeWorkShifts,
+                    payRestDay = appPreferencesState.payRestDay
                 )
             },
             onPrint = { startDate, endDate, showSummary, balanceMode, typeFilter ->
@@ -1286,6 +1287,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     weeklySchedules = pdfWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
+                    payRestDay = appPreferencesState.payRestDay,
                     onSuccess = {
                         AdMobManager.showInterstitialAd(activity)
                     }
@@ -1334,6 +1336,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                     weeklySchedules = activeWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
+                    payRestDay = appPreferencesState.payRestDay,
                     onSuccess = { AdMobManager.showInterstitialAd(activity) }
                 )
             }
