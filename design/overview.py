@@ -26,6 +26,10 @@ def sheet(items, path, title):
             im.paste(s,(x+k*(PW+14),y+26))
             d.rectangle([x+k*(PW+14),y+26,x+k*(PW+14)+PW-1,y+26+s.height-1],outline=(212,220,216))
     im.save(path); return im
-sheet(files[:8],"deliverables/design/00_gallery_1.png","الواجهات 1–8 في الوضعين")
-sheet(files[8:],"deliverables/design/00_gallery_2.png","الواجهات 9–16 في الوضعين")
+total = len(files)
+for i in range(0, total, 8):
+    chunk = files[i:i + 8]
+    lo, hi = i + 1, i + len(chunk)
+    sheet(chunk, f"deliverables/design/00_gallery_{i // 8 + 1}.png",
+          f"الواجهات {lo}–{hi} من {total} في الوضعين")
 print("ok")

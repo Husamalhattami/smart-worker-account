@@ -5,6 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import render as R
+import statement as ST
 from PIL import Image, ImageDraw
 
 W, H, M = R.W, R.H, 48
@@ -465,6 +466,42 @@ def about(mode):
     return finish(d, th, y + 168)
 
 
+def report_pdf(mode):
+    """The statement as the user receives it, previewed inside the app."""
+    im, d, th, y = screen(mode, "كشف الحساب", "PDF جاهز للمشاركة")
+    y += 24
+    pw = 660
+    page = ST.page1(pw)
+    ph = page.height
+    x0 = (W - pw) / 2
+    card(d, [x0 - 26, y, x0 + pw + 26, y + ph + 26 + 64], th, r=30)
+    im.paste(page, (int(x0), int(y + 26)))
+    d.rectangle([x0, y + 26, x0 + pw - 1, y + 26 + ph - 1], outline=th["line"])
+    text(d, (W / 2, y + ph + 58), "صفحة 1 من 4 · اضغط للمعاينة", 24, th["muted"], "ca")
+    y += ph + 26 + 64 + 26
+
+    card(d, [M, y, W - M, y + 158], th, r=26)
+    facts = [("النطاق الزمني", "7 يوليو – 31 ديسمبر 2026"),
+             ("العمليات", "214 عملية"),
+             ("الصفحات", "4 صفحات"),
+             ("حجم الملف", "412 كيلوبايت")]
+    colw = (W - 2 * M) / 2
+    for i, (k, v) in enumerate(facts):
+        r = W - M - 28 - (i % 2) * colw
+        cy = y + 24 + (i // 2) * 74
+        text(d, (r, cy), k, 23, th["muted"], "ra")
+        text(d, (r, cy + 30), v, 26, th["text"], "ra", bold=True)
+
+    y += 182
+    btn(d, th, [M, y, W - M, y + 88], "مشاركة الملف", "primary")
+    y += 104
+    half = (W - 2 * M - 16) / 2
+    btn(d, th, [M, y, M + half, y + 80], "حفظ في الجهاز", "ghost", 27)
+    btn(d, th, [M + half + 16, y, W - M, y + 80], "طباعة", "ghost", 27)
+    nav(d, th, 2)
+    return finish(d, th, y + 80)
+
+
 SCREENS = [
     ("01_الرئيسية", lambda m: R.home(m)),
     ("02_العمليات", operations),
@@ -482,6 +519,7 @@ SCREENS = [
     ("14_اختيار_الخطة", plans),
     ("15_إنشاء_حساب", signup),
     ("16_معلومات_المطور", about),
+    ("17_معاينة_التقرير", report_pdf),
 ]
 
 if __name__ == "__main__":
