@@ -5,6 +5,10 @@ The shipped PDF sets its ledger body at 6.7 pt and repeats «ريال يمني»
 cell. This page keeps the same information at 10.5 pt equivalent, prints the
 currency once, puts the minus before the number, and gives every money column
 the same colour the app uses for that operation type.
+
+Everything below is written in one logical space (A4 = 1240 x 1754) and drawn
+through `Canvas`, which multiplies every coordinate and font size by `S`. S = 2
+gives a 2480 x 3508 page — A4 at 300 dpi, sharp enough to zoom into on a phone.
 """
 import os
 import sys
@@ -13,9 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageDraw
 import render as R
 
-A4 = (1240, 1754)          # A4 at 150 dpi
-MX = 64                    # side margin
-RIGHT = A4[0] - MX         # 1176
+A4W, A4H = 1240, 1754        # logical A4 (150 dpi equivalent)
+MX = 64
+RIGHT = A4W - MX
 
 INK = "#0E1720"
 MUT = "#68757F"
@@ -23,10 +27,45 @@ LINE = "#DDE5E0"
 HEAD = "#0E1720"
 ZEBRA = "#F6F9F7"
 GREEN = "#0E9F6E"
-RED = "#D93A40"
 BLUE = "#2E86DE"
 VIOLET = "#7C5CE0"
 AMBER = "#C77A12"
+DASH = "#C7D2CB"
+
+
+class Canvas:
+    """ImageDraw + R.text in logical units, scaled by S on the way out."""
+
+    def __init__(self, im, s):
+        self.im = im
+        self.d = ImageDraw.Draw(im)
+        self.s = s
+
+    def _box(self, b):
+        return [round(v * self.s) for v in b]
+
+    def _pts(self, pts):
+        return [(round(x * self.s), round(y * self.s)) for x, y in pts]
+
+    def rect(self, box, fill=None):
+        self.d.rectangle(self._box(box), fill=fill)
+
+    def rrect(self, box, r, fill=None, outline=None, width=2):
+        self.d.rounded_rectangle(self._box(box), radius=round(r * self.s),
+                                 fill=fill, outline=outline,
+                                 width=max(1, round(width * self.s)))
+
+    def line(self, pts, fill=LINE, width=1):
+        self.d.line(self._pts(pts), fill=fill, width=max(1, round(width * self.s)))
+
+    def text(self, xy, t, size, col, an="ra", bold=False):
+        R.text(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+
+    def num(self, xy, t, size, col, an="la", bold=True):
+        R.num(self.d, (xy[0] * self.s, xy[1] * self.s), t, size * self.s, col, an, bold)
+
+    def tw(self, t, size, bold=False):
+        return R.tw(t, size * self.s, bold) / self.s
 
 
 def money(v):
@@ -74,7 +113,7 @@ ROWS = [
     ("23", "يوليو", "صرفة", DAILY, 1500, None, None),
 ]
 
-COLS = [  # right edge, width, header, colour
+COLS = [  # header, width, colour
     ("التاريخ", 170, None),
     ("البيان", 330, None),
     ("مستحقات +", 110, GREEN),
@@ -83,6 +122,8 @@ COLS = [  # right edge, width, header, colour
     ("غياب −", 92, AMBER),
     ("الرصيد", 190, None),
 ]
+
+TABLE_TOP = 0.0   # filled in by page1 so callers can crop the table
 
 
 def _cell_x():
@@ -93,22 +134,21 @@ def _cell_x():
     return xs
 
 
-def page1(width=A4[0], rows=None):
-    """Draw page one of the statement and return it at `width` pixels wide."""
-    scale = width / A4[0]
-    im = Image.new("RGB", A4, "#FFFFFF")
-    d = ImageDraw.Draw(im)
+def page1(width=None, scale=2, rows=None):
+    """Draw page one. Returns the image at `width` px wide if given."""
+    global TABLE_TOP
+    c = Canvas(Image.new("RGB", (round(A4W * scale), round(A4H * scale)), "#FFFFFF"), scale)
 
     # ---------- brand band ----------
-    d.rectangle([0, 0, A4[0], 132], fill=GREEN)
-    R.text(d, (RIGHT, 26), "كشف حساب مالي شامل", 42, "#FFFFFF", "ra", bold=True)
-    R.text(d, (RIGHT, 82), "تطبيق حساب العامل الذكي", 22, "#D8F3E6", "ra")
-    R.text(d, (MX, 26), "31 ديسمبر 2026", 24, "#FFFFFF", "la")
-    R.text(d, (MX, 62), "من 7 يوليو 2026", 20, "#D8F3E6", "la")
+    c.rect([0, 0, A4W, 132], GREEN)
+    c.text((RIGHT, 26), "كشف حساب مالي شامل", 42, "#FFFFFF", "ra", bold=True)
+    c.text((RIGHT, 82), "تطبيق حساب العامل الذكي", 22, "#D8F3E6", "ra")
+    c.text((MX, 26), "31 ديسمبر 2026", 24, "#FFFFFF", "la")
+    c.text((MX, 62), "من 7 يوليو 2026", 20, "#D8F3E6", "la")
 
     # ---------- employee facts ----------
     box_top, box_bot = 164, 344
-    d.rounded_rectangle([MX, box_top, RIGHT, box_bot], radius=14, outline=LINE, width=2)
+    c.rrect([MX, box_top, RIGHT, box_bot], 14, outline=LINE, width=2)
     facts = [
         ("الموظف", EMPLOYEE), ("رقم الهاتف", PHONE), ("أول يوم عمل", FIRST_DAY),
         ("الراتب الشهري", f"{money(MONTHLY)} ريال"), ("الأجر اليومي", f"{money(DAILY)} ريال"),
@@ -118,14 +158,14 @@ def page1(width=A4[0], rows=None):
     for i, (k, v) in enumerate(facts):
         cx_right = RIGHT - 24 - (i % 3) * span
         cy = box_top + 26 + (i // 3) * 82
-        R.text(d, (cx_right, cy), k, 19, MUT, "ra")
-        R.text(d, (cx_right, cy + 28), v, 27, INK, "ra", bold=True)
+        c.text((cx_right, cy), k, 19, MUT, "ra")
+        c.text((cx_right, cy + 28), v, 27, INK, "ra", bold=True)
 
     # ---------- period summary ----------
     y = 380
-    R.text(d, (RIGHT, y), f"ملخص الفترة · {DAYS_WORKED} يوم عمل", 30, INK, "ra", bold=True)
+    c.text((RIGHT, y), f"ملخص الفترة · {DAYS_WORKED} يوم عمل", 30, INK, "ra", bold=True)
     y += 46
-    summary = [  # amount, colour of its operation type
+    summary = [  # label, amount, colour of its operation type
         ("المستحقات المتراكمة (أيام + سابقة)", 530000, GREEN),
         ("إجمالي الصرفيات", -160500, BLUE),
         ("خصم الغياب (22 يوم)", -110000, AMBER),
@@ -137,47 +177,46 @@ def page1(width=A4[0], rows=None):
     for i, (k, v, col) in enumerate(summary):
         cx_right = RIGHT - (i % 2) * col_w
         cy = y + (i // 2) * 44
-        R.text(d, (cx_right, cy), k, 21, MUT, "ra")
-        # the amount sits immediately left of its own label, never at the column edge
-        vx = cx_right - R.tw(k, 21) - 18
-        R.num(d, (vx, cy - 2), money(v), 23, col, "ra")
+        c.text((cx_right, cy), k, 21, MUT, "ra")
+        vx = cx_right - c.tw(k, 21) - 18
+        c.num((vx, cy - 2), money(v), 23, col, "ra")
 
     # ---------- total bar ----------
     y += 3 * 44 + 18
-    d.rounded_rectangle([MX, y, RIGHT, y + 88], radius=12, fill=GREEN)
-    R.text(d, (RIGHT - 28, y + 28), "الإجمالي المستحق لك", 26, "#FFFFFF", "ra")
-    R.text(d, (MX + 28, y + 22), "ريال يمني", 22, "#D8F3E6", "la")
-    R.num(d, (MX + 28 + R.tw("ريال يمني", 22) + 16, y + 14), "238,250", 40, "#FFFFFF", "la")
+    c.rrect([MX, y, RIGHT, y + 88], 12, fill=GREEN)
+    c.text((RIGHT - 28, y + 28), "الإجمالي المستحق لك", 26, "#FFFFFF", "ra")
+    c.text((MX + 28, y + 22), "ريال يمني", 22, "#D8F3E6", "la")
+    c.num((MX + 28 + c.tw("ريال يمني", 22) + 16, y + 14), "238,250", 40, "#FFFFFF", "la")
 
     # ---------- ledger ----------
     y += 88 + 26
-    R.text(d, (RIGHT, y), "كل المبالغ بالريال اليمني · السالب خصم", 19, MUT, "ra")
+    c.text((RIGHT, y), "كل المبالغ بالريال اليمني · السالب خصم", 19, MUT, "ra")
     y += 32
+    TABLE_TOP = y
     xs = _cell_x()
     hh = 58
-    d.rounded_rectangle([MX, y, RIGHT, y + hh], radius=8, fill=HEAD)
+    c.rrect([MX, y, RIGHT, y + hh], 8, fill=HEAD)
     for i, (label, _, col) in enumerate(COLS):
         xr, xl = xs[i]
-        R.text(d, ((xr + xl) / 2, y + 14), label, 21, "#FFFFFF", "ca")
+        c.text(((xr + xl) / 2, y + 14), label, 21, "#FFFFFF", "ca")
         if col:
-            d.rounded_rectangle([xl + 18, y + hh - 10, xr - 18, y + hh - 5], radius=3, fill=col)
+            c.rrect([xl + 18, y + hh - 10, xr - 18, y + hh - 5], 3, fill=col)
     y += hh
 
     rh = 40
     bal = OPENING
     body = rows if rows is not None else ROWS
     for i, (day, month, desc, acc, spd, wd, absd) in enumerate(body):
-        if acc is not None:
+        if acc:
             bal += acc
-        if spd is not None:
+        if spd:
             bal -= spd
-        if wd is not None:
+        if wd:
             bal -= wd
-        if absd is not None:
+        if absd:
             bal -= absd
         if i % 2 == 0:
-            d.rectangle([MX, y, RIGHT, y + rh], fill=ZEBRA)
-        DASH = "#C7D2CB"
+            c.rect([MX, y, RIGHT, y + rh], ZEBRA)
         cells = [
             (f"{day} {month}", INK, "ra"),
             (desc, INK, "ra"),
@@ -189,26 +228,33 @@ def page1(width=A4[0], rows=None):
         ]
         for j, (t, col, an) in enumerate(cells):
             xr, xl = xs[j]
-            px = xr - 14 if an == "ra" else xl + 14
             if an == "la":
-                R.num(d, (px, y + 8), t, 21, col, "la", bold=(j == len(cells) - 1))
+                c.num((xl + 14, y + 8), t, 21, col, "la", bold=(j == len(cells) - 1))
             else:
-                R.text(d, (px, y + 8), t, 20, col, "ra")
-        d.line([MX, y + rh, RIGHT, y + rh], fill=LINE, width=1)
+                c.text((xr - 14, y + 8), t, 20, col, "ra")
+        c.line([(MX, y + rh), (RIGHT, y + rh)], LINE, 1)
         y += rh
 
     # ---------- footer ----------
-    d.line([MX, 1690, RIGHT, 1690], fill=LINE, width=2)
-    R.text(d, (A4[0] / 2, 1706), "صفحة 1 من 4", 21, MUT, "ca")
-    R.text(d, (RIGHT, 1706), f"{EMPLOYEE} · كشف حساب", 19, MUT, "ra")
-    R.text(d, (MX, 1706), "يتبع…", 19, MUT, "la")
+    c.line([(MX, 1690), (RIGHT, 1690)], LINE, 2)
+    c.text((A4W / 2, 1706), "صفحة 1 من 4", 21, MUT, "ca")
+    c.text((RIGHT, 1706), f"{EMPLOYEE} · كشف حساب", 19, MUT, "ra")
+    c.text((MX, 1706), "يتبع…", 19, MUT, "la")
 
-    if scale != 1:
-        im = im.resize((width, int(width * A4[1] / A4[0])), Image.LANCZOS)
+    im = c.im
+    if width and width != im.width:
+        im = im.resize((width, round(width * A4H / A4W)), Image.LANCZOS)
     return im
 
 
 if __name__ == "__main__":
-    os.makedirs("deliverables/design", exist_ok=True)
-    page1().save("deliverables/design/05_statement_new.png")
-    print("statement ok")
+    out = "deliverables/design"
+    os.makedirs(out, exist_ok=True)
+    hd = page1(scale=2)                      # 2480 x 3508 — A4 at 300 dpi
+    hd.save(f"{out}/05_statement_new.png")
+    # two crops at native resolution, so zooming on a phone stays sharp
+    top = round(1000 * 2)
+    hd.crop((0, 0, hd.width, round(700 * 2))).save(f"{out}/05b_statement_head.png")
+    hd.crop((0, round(TABLE_TOP * 2) - 140, hd.width, round(TABLE_TOP * 2) + 700)).save(
+        f"{out}/05c_statement_table.png")
+    print("statement ok", hd.size)
