@@ -44,6 +44,7 @@ private enum class AdminTab(val title: String, val tag: String) {
     PAYMENTS("المدفوعات", "admin_tab_payments"),
     REFERRALS("الدعوات", "admin_tab_referrals"),
     PLANS("الباقات", "admin_tab_plans"),
+    CODES("الأكواد", "admin_tab_codes"),
     TRIAL("التجربة والدفع", "admin_tab_trial"),
     AUDIT("السجل", "admin_tab_audit")
 }
@@ -451,6 +452,7 @@ fun AdminDashboardDialog(
                             AdminTab.PAYMENTS -> Icons.Default.Payments
                             AdminTab.REFERRALS -> Icons.Default.CardGiftcard
                             AdminTab.PLANS -> Icons.Default.WorkspacePremium
+                            AdminTab.CODES -> Icons.Default.VpnKey
                             AdminTab.TRIAL -> Icons.Default.Tune
                             AdminTab.AUDIT -> Icons.Default.History
                         }
@@ -656,6 +658,14 @@ fun AdminDashboardDialog(
                                     }
                                 }
                             )
+                            AdminTab.CODES -> Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .testTag("admin_codes_tab_content")
+                            ) {
+                                AdminActivationCodesPanel(isOnline = isOnline)
+                            }
                             AdminTab.TRIAL -> AdminTrialConfigTab(
                                 config = snapshot.trialConfig,
                                 isBusy = isLoading,

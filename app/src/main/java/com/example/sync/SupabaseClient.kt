@@ -3322,6 +3322,101 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    data class AdminActivationCodeItemDto(
+        val code: String,
+        val seatsCount: Int,
+        val durationDays: Int,
+        val expiresAt: String,
+        val redeemedAt: String = "",
+        val redeemedByEmail: String = "",
+        val note: String = "",
+        val createdAt: String = ""
+    )
+
+    data class AdminActivationCodeListResult(
+        val ok: Boolean,
+        val items: List<AdminActivationCodeItemDto> = emptyList(),
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun parseAdminActivationCodeListResponse(json: JSONObject): AdminActivationCodeListResult {
+        val ok = json.optBoolean("ok", false)
+        if (!ok) {
+            val err = json.optString("error", "UNKNOWN")
+            return AdminActivationCodeListResult(
+                ok = false,
+                errorCode = err,
+                messageAr = mapIssueActivationCodeError(err)
+            )
+        }
+        val arr = json.optJSONArray("items") ?: JSONArray()
+        val items = buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val redeemedRaw = if (obj.isNull("redeemed_at")) "" else obj.optString("redeemed_at", "").trim()
+                val emailRaw = if (obj.isNull("redeemed_by_email")) "" else obj.optString("redeemed_by_email", "").trim()
+                val noteRaw = if (obj.isNull("note")) "" else obj.optString("note", "").trim()
+                add(
+                    AdminActivationCodeItemDto(
+                        code = obj.optString("code", "").trim(),
+                        seatsCount = obj.optInt("seats_count", 1),
+                        durationDays = obj.optInt("duration_days", 0),
+                        expiresAt = if (obj.isNull("expires_at")) "" else obj.optString("expires_at", "").trim(),
+                        redeemedAt = redeemedRaw,
+                        redeemedByEmail = emailRaw,
+                        note = noteRaw,
+                        createdAt = if (obj.isNull("created_at")) "" else obj.optString("created_at", "").trim()
+                    )
+                )
+            }
+        }
+        return AdminActivationCodeListResult(ok = true, items = items)
+    }
+
+    suspend fun listAdminActivationCodes(
+        context: Context,
+        limit: Int = 100
+    ): AdminActivationCodeListResult {
+        val safeLimit = limit.coerceIn(1, 500)
+        val session = getSavedSession(context)
+            ?: return AdminActivationCodeListResult(
+                ok = false,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapIssueActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject().put("p_limit", safeLimit)
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "admin_list_activation_codes", params)) {
+                is TransportCallResult.Success -> parseAdminActivationCodeListResponse(res.data)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.code == 403 || res.message.contains("42501") || res.message.contains("Forbidden", ignoreCase = true) -> "FORBIDDEN"
+                        res.code == 404 -> "RPC_MISSING"
+                        else -> "HTTP_${res.code}"
+                    }
+                    val msg = if (mappedCode == "RPC_MISSING") {
+                        "قائمة الأكواد غير متاحة على الخادم بعد (admin_list_activation_codes — HTTP 404)."
+                    } else {
+                        mapIssueActivationCodeError(mappedCode)
+                    }
+                    AdminActivationCodeListResult(ok = false, errorCode = mappedCode, messageAr = msg)
+                }
+                is TransportCallResult.NetworkError -> AdminActivationCodeListResult(
+                    ok = false,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapIssueActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> AdminActivationCodeListResult(
+                    ok = false,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapIssueActivationCodeError("NOT_CONFIGURED")
+                )
+            }
+        }
+    }
+
     private fun parseProfileRowToAccountStatus(row: JSONObject, session: SupabaseSession): ServerAccountStatus {
         val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
         val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L
