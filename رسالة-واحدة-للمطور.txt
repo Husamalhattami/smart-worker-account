@@ -1,0 +1,65 @@
+رسالة واحدة — كل المطلوب منك مرتّباً بالأولوية. أي بند لا يُرفع على GitHub = غير منفّذ.
+
+────────────────────────────────────────
+(1) تحذير عاجل — لا تُشغّل هذا الملف على قاعدة الإنتاج
+────────────────────────────────────────
+supabase/migrations/20270101_disable_phone_verification_gate.sql
+
+فحصتُ قاعدة الإنتاج مباشرةً (المشروع uhltmyilhsjusssvughr):
+• public.build_account_status_payload غير موجود إطلاقاً على الإنتاج.
+• public.process_sync_batch موجود بطول 34,525 حرفاً ولا يحتوي أي بوابة هاتف.
+• البوابة الفعلية داخل public.compat_account_status_payload بهذا السطر:
+      'requires_phone_verification', NOT v_verified
+
+النتيجة: ملفك لا يفعل شيئاً على الإنتاج، ولو شُغّل سيستبدل process_sync_batch الحيّ بنسخة المستودع
+ويُخاطر بكسر المزامنة. البوابة الحقيقية عُطّلت من طرفي على الإنتاج، والنسخة الاحتياطية محفوظة في
+db-backup/ والهجرة المطابقة في المستودع: 20270102_disable_phone_gate_live_compat_payload.sql
+
+────────────────────────────────────────
+(2) شاشة إصدار الأكواد — أولوية أولى (طلب المالك)
+────────────────────────────────────────
+الخادم جاهز على الإنتاج: public.issue_activation_code(p_code, p_seats_count, p_duration_days, p_expires_at, p_note)
+SECURITY DEFINER + أدمن فقط، ترجع CODE_EXISTS / INVALID_PARAMETERS / INVALID_EXPIRY.
+
+المطلوب في التطبيق — تبويب جديد «الأكواد» داخل AdminDashboardDialog:
+• عدد المقاعد: أزرار 1 / 3 / 5 + إدخال حر (1..50)
+• المدة بالأيام: أزرار 30 / 90 / 180 / 365 + إدخال حر
+• «صلاحية الكود» (يُستخدم قبل): افتراضي 30 يوماً من اليوم — منفصلة تماماً عن مدة الاشتراك وبعنوان واضح
+• ملاحظة اختيارية (اسم الزبون/الجهة) → p_note
+• زر «إصدار الكود»
+• توليد الكود في العميل: "SW-" + 8 خانات من A-Z و2-9 مع حذف O/0/I/1، uppercase، وإعادة محاولة واحدة عند CODE_EXISTS
+• عند النجاح: بطاقة كبيرة بالكود + زر «نسخ» + زر «إرسال واتساب» (wa.me/967778383570?text=...) + زر «مشاركة»
+• أسفل الشاشة قائمة الأكواد — تحتاج دالة خادم جديدة لأن الجدول ممنوع على العميل (REVOKE ALL + RLS بلا سياسات):
+      admin_list_activation_codes(p_limit integer DEFAULT 100)
+      SECURITY DEFINER + is_current_admin فقط
+      ترجع: code, seats_count, duration_days, expires_at, redeemed_at, redeemed_by_email, note, created_at
+      مرتبة بالأحدث، مع حالتَي «غير مستعمل» و«مستعمل — بواسطة … بتاريخ …».
+• اختبارات: كود صالح يُولّد ويُنسخ، رفض المقاعد<1 والمدد<1، رفض صلاحية في الماضي، عرض الحالة.
+
+────────────────────────────────────────
+(3) أعد مزامنة المستودع مع قاعدة الإنتاج
+────────────────────────────────────────
+المستودع يبني هجرات على دوال غير موجودة على الإنتاج. استخرج تعريفات الدوال الفعلية من قاعدة الإنتاج
+(pg_get_functiondef) وضعها كهجرات، وابدأ من هذه الفجوات المؤكدة:
+• غير موجودة على الإنتاج ويستدعيها التطبيق:
+  create_phone_link_challenge، complete_phone_link_challenge، record_cloud_backup_metadata،
+  build_account_status_payload.
+• موجودة على الإنتاج وغير ممثّلة في المستودع بأسمائها الحقيقية:
+  fetch_account_status، compat_account_status_payload، compat_account_status_payload_base،
+  compute_effective_profile_access، require_verified_contact_for_profile_insert.
+
+────────────────────────────────────────
+(4) الأزرار التي تفشل بصمت
+────────────────────────────────────────
+• «النسخ السحابي» يستدعي record_cloud_backup_metadata وهي غير موجودة → يفشل بـ 404.
+  إما أن تُنجز الدالة أو تُعطّل الزر حتى تُنجز.
+• «ربط الهاتف» يستدعي create_phone_link_challenge / complete_phone_link_challenge وهما غير موجودتين.
+  وبما أن التحقق بالهاتف أُلغي، احذف هذين المسارين من العميل بدل تركهما يفشلان.
+
+────────────────────────────────────────
+(5) عند النشر على Google Play
+────────────────────────────────────────
+• AAB موقّع بمفتاحك (versionCode 133 / versionName 1.3.3) + SHA-256.
+• سياسة الخصوصية داخل التطبيق: الرابط المضبوط سيصبح حياً على
+  https://husamalhattami.github.io/smart-worker-account/privacy/
+• معرّفات AdMob الحقيقية سأرسلها أنا؛ لا تختلق معرّفات، وأبقِ وحدات الاختبار حتى تصلك.
