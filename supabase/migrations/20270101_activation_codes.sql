@@ -125,6 +125,7 @@ DECLARE
     v_code_row public.activation_codes%ROWTYPE;
     v_profile public.profiles%ROWTYPE;
     v_new_max_workers integer;
+    v_new_account_tier text;
     v_new_access_until timestamptz;
 BEGIN
     IF v_uid IS NULL THEN
@@ -172,6 +173,10 @@ BEGIN
     END IF;
 
     v_new_max_workers := GREATEST(COALESCE(v_profile.max_workers, 1), 1) + v_code_row.seats_count;
+    v_new_account_tier := CASE
+        WHEN v_code_row.seats_count > 1 THEN 'ENTERPRISE'
+        ELSE COALESCE(NULLIF(upper(trim(COALESCE(v_profile.account_tier::text, ''))), ''), 'INDIVIDUAL')
+    END;
     v_new_access_until := GREATEST(now(), COALESCE(v_profile.access_until, now()))
                           + make_interval(days => v_code_row.duration_days);
 
@@ -182,6 +187,7 @@ BEGIN
 
     UPDATE public.profiles
        SET max_workers = v_new_max_workers,
+           account_tier = v_new_account_tier,
            access_until = v_new_access_until,
            account_status = 'ACTIVE',
            updated_at = now()
@@ -192,6 +198,7 @@ BEGIN
         'code', v_code_row.code,
         'seats_added', v_code_row.seats_count,
         'new_max_workers', v_new_max_workers,
+        'account_tier', v_new_account_tier,
         'duration_days', v_code_row.duration_days,
         'access_until', v_new_access_until,
         'redeemed_at', now()

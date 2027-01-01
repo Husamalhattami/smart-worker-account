@@ -70,21 +70,21 @@ private val SplashBarFractions = floatArrayOf(1.0f, 0.68f, 0.36f)
 private val CinematicEase = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
 /**
- * 5-second cinema-grade cold-start brand intro animation (inspired by modern fintech splash reels):
+ * Brand launch splash animation:
  * - Matches Android 12+ system splash background #0E1B17 seamlessly (zero white/jank frame).
- * - Lower-third subtle repeating monogram band cached once into a GPU Path layer with smooth upward fade.
- * - Phase 1 (0–900ms): Ambient emerald halo blooms & rounded squircle icon frame draws via PathMeasure sweep.
- * - Phase 2 (320–1450ms): 3 iconic ledger bars draw right-to-left with staggered ease + subtle spring settle.
- * - Phase 3 (1250–2000ms): Crisp diagonal light shimmer glides across the completed icon badge.
- * - Phase 4 (1700–2750ms): Badge glides gently upward into lockup position while Arabic/English brand title reveals.
- * - Phase 5 (2750–4450ms): Breathing halo hold beat, subtle second shimmer, and razor-thin emerald progress line.
- *   Main app content mounts quietly at ~2600ms so the exit is completely hitch-free.
- * - Phase 6 (4450–5000ms): Silky cross-fade + gentle lift into the Home screen.
- * - Total duration: 5,000ms. Tap after 1.2s allows quick skip for returning users.
+ * - First launch after install (`playFullIntro = true`): 5,000ms cinematic intro with PathMeasure sweep,
+ *   staggered RTL ledger bars, shimmers, Arabic/English brand title, and progress filament.
+ *   Main app content mounts quietly at 2,600ms so exit is completely hitch-free.
+ * - Returning launches (`playFullIntro = false`): fast <=1.2s splash (~1,020ms total) with early
+ *   `onReadyForContent()` at 200ms so daily app opening stays instant.
  */
+internal const val SPLASH_FULL_INTRO_DURATION_MS = 5000L
+internal const val SPLASH_RETURNING_DURATION_MS = 1020L
+
 @Composable
 fun LaunchSplashOverlay(
     isDark: Boolean,
+    playFullIntro: Boolean = true,
     onReadyForContent: () -> Unit = {},
     onFinished: () -> Unit
 ) {
@@ -117,21 +117,76 @@ fun LaunchSplashOverlay(
         exiting = true
         onReadyForContent()
         scope.launch {
+            val exitMs = if (playFullIntro) 480 else 280
             launch {
                 overlayScale.animateTo(
                     targetValue = 1.045f,
-                    animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = exitMs, easing = FastOutSlowInEasing)
                 )
             }
             overlayAlpha.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = exitMs, easing = FastOutSlowInEasing)
             )
             onFinished()
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(playFullIntro) {
+        if (!playFullIntro) {
+            // Fast returning-user splash: <= 1.2s total (~1,020ms), mounts main content early at 200ms
+            launch { patternAlpha.animateTo(0.85f, tween(320, easing = CinematicEase)) }
+            launch { haloAlpha.animateTo(0.55f, tween(340, easing = CinematicEase)) }
+            launch { haloScale.animateTo(1.0f, tween(380, easing = CinematicEase)) }
+            launch { badgeScale.animateTo(1.0f, tween(360, easing = CinematicEase)) }
+            launch { badgeOffsetY.animateTo(0f, tween(360, easing = CinematicEase)) }
+            launch { frameSweep.animateTo(1f, tween(340, easing = CinematicEase)) }
+            launch { badgeFillAlpha.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
+            launch { filamentProgress.animateTo(1f, tween(700, easing = LinearEasing)) }
+            launch {
+                delay(70)
+                bar0.animateTo(1f, tween(260, easing = CinematicEase))
+            }
+            launch {
+                delay(140)
+                bar1.animateTo(1f, tween(260, easing = CinematicEase))
+            }
+            launch {
+                delay(210)
+                bar2.animateTo(1f, tween(260, easing = CinematicEase))
+            }
+            launch {
+                delay(180)
+                titleProgress.animateTo(1f, tween(300, easing = CinematicEase))
+            }
+            launch {
+                delay(240)
+                enTitleAlpha.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+            }
+            launch {
+                delay(300)
+                taglineAlpha.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+            }
+            delay(200)
+            onReadyForContent()
+            delay(520)
+            if (!exiting) {
+                exiting = true
+                launch {
+                    overlayScale.animateTo(
+                        targetValue = 1.035f,
+                        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+                    )
+                }
+                overlayAlpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+                )
+                onFinished()
+            }
+            return@LaunchedEffect
+        }
+
         // Subtle lower-band monogram fade-in
         launch {
             delay(180)
@@ -265,8 +320,8 @@ fun LaunchSplashOverlay(
                 interactionSource = interactionSource,
                 indication = null
             ) {
-                // Allow tap-to-skip once the main logo reveal is finished
-                if (filamentProgress.value > 0.28f) {
+                // Allow tap-to-skip once the main logo reveal is finished (or immediately on returning launch)
+                if (!playFullIntro || filamentProgress.value > 0.28f) {
                     finishNow()
                 }
             }

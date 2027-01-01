@@ -1,7 +1,13 @@
 package com.example
 
+import com.example.sync.AccountStatus
+import com.example.sync.AccountTier
+import com.example.sync.LocalAccountEntity
 import com.example.sync.SupabaseClient
+import com.example.sync.SyncManager
 import com.example.ui.PRIVACY_POLICY_URL
+import com.example.ui.SPLASH_FULL_INTRO_DURATION_MS
+import com.example.ui.SPLASH_RETURNING_DURATION_MS
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -17,12 +23,13 @@ import org.robolectric.annotation.Config
 class ActivationCodeTest {
 
     @Test
-    fun parseActivationCodeRedeemResponse_successIncludesSeatsDurationAndTotal() {
+    fun parseActivationCodeRedeemResponse_successIncludesSeatsTierDurationAndTotal() {
         val json = JSONObject()
             .put("ok", true)
             .put("code", "SW-ABC123")
             .put("seats_added", 3)
             .put("new_max_workers", 4)
+            .put("account_tier", "ENTERPRISE")
             .put("duration_days", 120)
             .put("access_until", "2027-05-01T00:00:00Z")
 
@@ -32,11 +39,52 @@ class ActivationCodeTest {
         assertEquals("SW-ABC123", result.code)
         assertEquals(3, result.seatsAdded)
         assertEquals(4, result.newMaxWorkers)
+        assertEquals(AccountTier.ENTERPRISE, result.accountTier)
         assertEquals(120, result.durationDays)
         assertEquals("2027-05-01T00:00:00Z", result.accessUntil)
         assertTrue(result.messageAr.contains("+3 مقاعد"))
         assertTrue(result.messageAr.contains("120 يوماً"))
         assertTrue(result.messageAr.contains("4 مقاعد"))
+    }
+
+    @Test
+    fun redeemMultiSeatCode_upgradesEffectiveWorkerLimitAboveOne() {
+        val beforeAccount = LocalAccountEntity(
+            localUserId = "loc-seat-1",
+            supabaseUserId = "uid-seat-1",
+            deviceId = "dev-seat-1",
+            displayName = "عامل فردي",
+            accountTier = AccountTier.INDIVIDUAL,
+            maxWorkers = 1,
+            accountStatus = AccountStatus.TRIAL,
+            trialStartedAt = 1_700_000_000_000L,
+            accessUntil = 1_800_000_000_000L,
+            appVersion = "1.3.3",
+            createdAt = 1_700_000_000_000L
+        )
+        assertEquals(1, SyncManager.getMaxAllowedWorkers(beforeAccount))
+
+        val rpcJson = JSONObject()
+            .put("ok", true)
+            .put("code", "SW-SEATS3")
+            .put("seats_added", 3)
+            .put("new_max_workers", 4)
+            .put("account_tier", "ENTERPRISE")
+            .put("duration_days", 90)
+            .put("access_until", "2027-04-01T00:00:00Z")
+
+        val parsed = SupabaseClient.parseActivationCodeRedeemResponse(rpcJson, "SW-SEATS3")
+        val afterAccount = beforeAccount.copy(
+            accountTier = parsed.accountTier,
+            maxWorkers = parsed.newMaxWorkers,
+            accountStatus = AccountStatus.ACTIVE
+        )
+
+        assertTrue(
+            "Effective allowed workers must exceed 1 after redeeming a 3-seat code",
+            SyncManager.getMaxAllowedWorkers(afterAccount) > 1
+        )
+        assertEquals(4, SyncManager.getMaxAllowedWorkers(afterAccount))
     }
 
     @Test
@@ -64,7 +112,7 @@ class ActivationCodeTest {
     }
 
     @Test
-    fun activationCodesMigration_hasZeroTrustRlsAuditAndAtomicRowLock() {
+    fun activationCodesMigration_hasZeroTrustRlsAuditAtomicRowLockAndEnterpriseUpgrade() {
         val migrationFile = listOf(
             File("supabase/migrations/20270101_activation_codes.sql"),
             File("../supabase/migrations/20270101_activation_codes.sql")
@@ -89,7 +137,10 @@ class ActivationCodeTest {
             "CODE_ALREADY_USED",
             "CODE_EXPIRED",
             "CODE_NOT_FOUND",
-            "WHERE auth_user_id = v_uid"
+            "WHERE auth_user_id = v_uid",
+            "WHEN v_code_row.seats_count > 1 THEN 'ENTERPRISE'",
+            "account_tier = v_new_account_tier",
+            "'account_tier', v_new_account_tier"
         )
         for (fragment in requiredFragments) {
             assertTrue("Missing SQL contract fragment: $fragment", sql.contains(fragment))
@@ -97,8 +148,43 @@ class ActivationCodeTest {
     }
 
     @Test
-    fun storeReadiness_noFakePrivacyPolicyUrlAndNoAiStudioAssets() {
-        assertTrue("PRIVACY_POLICY_URL must remain blank until owner provides real URL", PRIVACY_POLICY_URL.isBlank())
+    fun disablePhoneVerificationGateMigration_existsWithOnlyAllowedFunctionsAndNoGrants() {
+        val migrationFile = listOf(
+            File("supabase/migrations/20270101_disable_phone_verification_gate.sql"),
+            File("../supabase/migrations/20270101_disable_phone_verification_gate.sql")
+        ).firstOrNull { it.exists() }
+
+        assertTrue("Migration 20270101_disable_phone_verification_gate.sql must exist", migrationFile != null)
+        val sql = migrationFile!!.readText()
+
+        assertTrue(sql.contains("BEGIN;"))
+        assertTrue(sql.contains("COMMIT;"))
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.build_account_status_payload("))
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.process_sync_batch("))
+        assertTrue(sql.contains("'requires_phone_verification', false"))
+        assertFalse("Must not contain GRANT", Regex("\\bGRANT\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql))
+        assertFalse("Must not contain REVOKE", Regex("\\bREVOKE\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql))
+        assertEquals(
+            2,
+            Regex("\\bCREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\b", RegexOption.IGNORE_CASE).findAll(sql).count()
+        )
+    }
+
+    @Test
+    fun splashDurations_fullIntroOnceAndReturningUnder1200ms() {
+        assertEquals(5000L, SPLASH_FULL_INTRO_DURATION_MS)
+        assertTrue("Returning splash must be <= 1200ms", SPLASH_RETURNING_DURATION_MS <= 1200L)
+        assertEquals("hasSeenIntro", MainActivity.KEY_HAS_SEEN_INTRO)
+    }
+
+    @Test
+    fun storeReadiness_validHttpsPrivacyPolicyUrlAndNoAiStudioAssets() {
+        assertTrue("PRIVACY_POLICY_URL must not be blank", PRIVACY_POLICY_URL.isNotBlank())
+        assertTrue("PRIVACY_POLICY_URL must start with https://", PRIVACY_POLICY_URL.startsWith("https://"))
+        assertEquals(
+            "https://husamalhattami.github.io/smart-worker-account/privacy/",
+            PRIVACY_POLICY_URL
+        )
         assertFalse(File("public/assets/aistudio").exists())
         assertFalse(File("../public/assets/aistudio").exists())
     }

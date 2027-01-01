@@ -11945,7 +11945,7 @@ fun DeveloperInfoDialog(
     }
 }
 
-const val PRIVACY_POLICY_URL: String = ""
+const val PRIVACY_POLICY_URL: String = "https://husamalhattami.github.io/smart-worker-account/privacy/"
 
 internal fun openPrivacyPolicy(context: Context) {
     val trimmed = PRIVACY_POLICY_URL.trim()

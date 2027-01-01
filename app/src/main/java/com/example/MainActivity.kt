@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
@@ -15,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +29,8 @@ class MainActivity : FragmentActivity() {
     private val viewModel: SalaryViewModel by viewModels()
 
     companion object {
+        private const val LAUNCH_PREFS_NAME = "smart_worker_launch_prefs"
+        const val KEY_HAS_SEEN_INTRO = "hasSeenIntro"
         // Cold-start guard: ensures splash animation plays ONCE per cold process launch only,
         // never replaying on resume, activity recreation, or screen navigation.
         @Volatile
@@ -49,6 +53,8 @@ class MainActivity : FragmentActivity() {
                 "SYSTEM" -> systemInDark
                 else -> systemInDark
             }
+            val launchPrefs = remember { getSharedPreferences(LAUNCH_PREFS_NAME, Context.MODE_PRIVATE) }
+            val playFullIntroThisLaunch = rememberSaveable { !launchPrefs.getBoolean(KEY_HAS_SEEN_INTRO, false) }
             var showSplash by rememberSaveable { mutableStateOf(!hasPlayedColdStartSplash) }
             var mountMainContent by rememberSaveable { mutableStateOf(hasPlayedColdStartSplash) }
 
@@ -76,8 +82,12 @@ class MainActivity : FragmentActivity() {
                     if (showSplash) {
                         LaunchSplashOverlay(
                             isDark = isDark,
+                            playFullIntro = playFullIntroThisLaunch,
                             onReadyForContent = { mountMainContent = true },
                             onFinished = {
+                                if (playFullIntroThisLaunch) {
+                                    launchPrefs.edit().putBoolean(KEY_HAS_SEEN_INTRO, true).apply()
+                                }
                                 hasPlayedColdStartSplash = true
                                 mountMainContent = true
                                 showSplash = false

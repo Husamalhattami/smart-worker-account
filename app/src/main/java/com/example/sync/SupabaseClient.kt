@@ -3070,6 +3070,7 @@ object SupabaseClient : SupabaseTransport {
         val code: String = "",
         val seatsAdded: Int = 0,
         val newMaxWorkers: Int = 0,
+        val accountTier: String = "",
         val durationDays: Int = 0,
         val accessUntil: String = "",
         val errorCode: String = "",
@@ -3093,6 +3094,7 @@ object SupabaseClient : SupabaseTransport {
         return if (ok) {
             val seatsAdded = json.optInt("seats_added", 0)
             val newMax = json.optInt("new_max_workers", 0)
+            val accountTier = json.optString("account_tier", "").trim().uppercase(Locale.US)
             val durationDays = json.optInt("duration_days", 0)
             val msg = buildString {
                 append("تم تفعيل الكود بنجاح")
@@ -3109,6 +3111,7 @@ object SupabaseClient : SupabaseTransport {
                 code = json.optString("code", fallbackCode),
                 seatsAdded = seatsAdded,
                 newMaxWorkers = newMax,
+                accountTier = accountTier,
                 durationDays = durationDays,
                 accessUntil = json.optString("access_until", ""),
                 messageAr = msg
