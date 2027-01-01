@@ -44,6 +44,7 @@ private enum class AdminTab(val title: String, val tag: String) {
     PAYMENTS("المدفوعات", "admin_tab_payments"),
     REFERRALS("الدعوات", "admin_tab_referrals"),
     PLANS("الباقات", "admin_tab_plans"),
+    CODES("الأكواد", "admin_tab_codes"),
     TRIAL("التجربة والدفع", "admin_tab_trial"),
     AUDIT("السجل", "admin_tab_audit")
 }
@@ -187,6 +188,7 @@ fun AdminDashboardDialog(
     var reviewingPayment by remember { mutableStateOf<AdminPaymentDto?>(null) }
     var viewingReferralsForUser by remember { mutableStateOf<AdminUserDto?>(null) }
     var grantingRewardForReferral by remember { mutableStateOf<AdminReferralDto?>(null) }
+    var showIssueActivationCodeModal by remember { mutableStateOf(false) }
     val locallyRewardedInvitedIds = remember { mutableStateListOf<String>() }
 
     val grantedInvitedIds = remember(snapshot?.referrals, snapshot?.adminActions, locallyRewardedInvitedIds.size) {
@@ -245,66 +247,60 @@ fun AdminDashboardDialog(
                         .padding(pad),
                     verticalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    // Header
+                    // Header (Screen 10)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isCompactHeight) 32.dp else 44.dp)
-                                    .background(EmeraldGreen.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AdminPanelSettings,
-                                    contentDescription = "إدارة النظام",
-                                    tint = EmeraldGreen,
-                                    modifier = Modifier.size(if (isCompactHeight) 20.dp else 26.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "إدارة النظام",
-                                    style = if (isCompactHeight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LocalAppColors.current.text
-                                )
-                                Text(
-                                    text = if (isOnline) "متصل بالخادم المركزي • التحكم بالصلاحيات والاشتراكات" else "لا يوجد اتصال بالإنترنت",
-                                    style = if (isCompactHeight) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = if (isOnline) EmeraldGreen else CrimsonRed
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "لوحة الإدارة",
+                                style = if (isCompactHeight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = com.example.ui.theme.LocalBrandColors.current.textPrimary
+                            )
+                            Text(
+                                text = if (isOnline) "المستخدمون والعمال والمدفوعات" else "لا يوجد اتصال بالإنترنت",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isOnline) com.example.ui.theme.LocalBrandColors.current.textSecondary else CrimsonRed
+                            )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = onRefresh,
-                                enabled = !isLoading,
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .testTag("admin_refresh_button")
-                            ) {
-                                if (isLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = EarnedBlue)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (isAuthorizedAdmin) {
+                                BrandCircleIconButton(
+                                    onClick = { showIssueActivationCodeModal = true },
+                                    contentDescription = "إصدار كود تفعيل",
+                                    testTag = "admin_issue_activation_code_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VpnKey,
+                                        contentDescription = "إصدار كود تفعيل",
+                                        tint = EmeraldGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
-                            TextButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.testTag("admin_close_button")
+                            BrandCircleIconButton(
+                                onClick = onRefresh,
+                                contentDescription = "تحديث البيانات",
+                                testTag = "admin_refresh_button"
                             ) {
-                                Text("إغلاق", color = LocalAppColors.current.textSub)
+                                if (isLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = com.example.ui.theme.LocalBrandColors.current.primary)
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = com.example.ui.theme.LocalBrandColors.current.textPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            BrandCircleIconButton(
+                                onClick = onDismiss,
+                                contentDescription = "إغلاق",
+                                testTag = "admin_close_button"
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = com.example.ui.theme.LocalBrandColors.current.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -456,6 +452,7 @@ fun AdminDashboardDialog(
                             AdminTab.PAYMENTS -> Icons.Default.Payments
                             AdminTab.REFERRALS -> Icons.Default.CardGiftcard
                             AdminTab.PLANS -> Icons.Default.WorkspacePremium
+                            AdminTab.CODES -> Icons.Default.VpnKey
                             AdminTab.TRIAL -> Icons.Default.Tune
                             AdminTab.AUDIT -> Icons.Default.History
                         }
@@ -661,6 +658,14 @@ fun AdminDashboardDialog(
                                     }
                                 }
                             )
+                            AdminTab.CODES -> Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .testTag("admin_codes_tab_content")
+                            ) {
+                                AdminActivationCodesPanel(isOnline = isOnline)
+                            }
                             AdminTab.TRIAL -> AdminTrialConfigTab(
                                 config = snapshot.trialConfig,
                                 isBusy = isLoading,
@@ -707,6 +712,13 @@ fun AdminDashboardDialog(
                 }
             },
             onDismiss = { editingUser = null }
+        )
+    }
+
+    if (showIssueActivationCodeModal) {
+        AdminIssueActivationCodeModal(
+            isOnline = isOnline,
+            onDismiss = { showIssueActivationCodeModal = false }
         )
     }
 
@@ -931,7 +943,7 @@ private fun AdminUsersTab(
     onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> },
     onViewUserReferrals: (referrer: AdminUserDto) -> Unit = {}
 ) {
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     var query by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("ALL") }
     var pendingQuickAction by remember { mutableStateOf<Triple<AdminUserDto, String, String>?>(null) }
@@ -1479,7 +1491,7 @@ private fun AdminPaymentsTab(
     onLoadMore: () -> Unit = {},
     onOpenReview: (AdminPaymentDto) -> Unit
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     var filter by remember { mutableStateOf("ALL") }
 
     val filtered = remember(payments, filter) {
@@ -1878,7 +1890,7 @@ private fun AdminAuditTab(
     isLoading: Boolean = false,
     onLoadMore: () -> Unit = {}
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     if (actions.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("لا توجد إجراءات مسجلة في السجل بعد", color = LocalAppColors.current.textMuted)

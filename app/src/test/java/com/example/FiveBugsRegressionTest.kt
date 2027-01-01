@@ -417,10 +417,10 @@ class FiveBugsRegressionTest {
         assertEquals(0, composeRule.onAllNodesWithText("نسخ سحابي الآن", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithText("استعادة من السحابة", substring = true).fetchSemanticsNodes().size)
 
-        // WelcomeSection: leaves button kept, NO duplicate print button
+        // WelcomeSection: duplicate leave button and print button removed (Batch 2 Section 7)
         composeRule.runOnUiThread { uiStage.value = "WELCOME" }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("manage_leaves_button").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("manage_leaves_button").fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithText("طباعة الكشف", substring = true).fetchSemanticsNodes().size)
     }
 }

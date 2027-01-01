@@ -11,7 +11,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class SupabaseSession(
     val accessToken: String,
@@ -150,6 +153,22 @@ data class AdminUserDto(
     val latestPlanName: String = "",
     val latestPlanPeriod: String = "",
     val devices: List<AdminDeviceDto> = emptyList()
+)
+
+data class ReopenPeriodResult(
+    val ok: Boolean,
+    val closureId: String = "",
+    val error: String = "",
+    val unlockedCount: Int = 0
+)
+
+data class PushUserNotificationResult(
+    val ok: Boolean,
+    val deduped: Boolean = false,
+    val error: String = "",
+    val retryAfterSeconds: Int = 0,
+    val notificationId: String = "",
+    val templateVersion: Int? = null
 )
 
 data class AdminPlanDto(
@@ -619,6 +638,23 @@ interface SupabaseTransport {
         snapshotJson: JSONObject
     ): TransportCallResult<CloseWorkerPeriodResult> = TransportCallResult.NotConfigured
 
+    suspend fun reopenAccountPeriod(
+        context: Context,
+        session: SupabaseSession,
+        closureId: String,
+        reason: String
+    ): TransportCallResult<ReopenPeriodResult> = TransportCallResult.NotConfigured
+
+    suspend fun pushUserNotification(
+        context: Context,
+        session: SupabaseSession,
+        templateKey: String,
+        title: String,
+        body: String,
+        templateVars: Map<String, String> = emptyMap(),
+        dedupeSeed: String? = null
+    ): TransportCallResult<PushUserNotificationResult> = TransportCallResult.NotConfigured
+
     suspend fun createCheckoutPayment(
         context: Context,
         session: SupabaseSession,
@@ -875,10 +911,18 @@ object SupabaseClient : SupabaseTransport {
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
         )
         val encVerifier = SecurePrefsHelper.encryptSecret(codeVerifier)
-        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
-            .commit()
+        if (encVerifier.isBlank()) {
+            Log.e(TAG_AUTH, "buildGoogleOAuthAuthorizeUrl: SecurePrefsHelper failed to encrypt PKCE verifier; clearing stored verifier")
+            context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_OAUTH_PKCE_VERIFIER)
+                .commit()
+        } else {
+            context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_OAUTH_PKCE_VERIFIER, encVerifier)
+                .commit()
+        }
         val base = baseUrl()
         val encodedRedirect = android.net.Uri.encode(redirectUri)
         return "$base/auth/v1/authorize?provider=google&redirect_to=$encodedRedirect" +
@@ -959,7 +1003,12 @@ object SupabaseClient : SupabaseTransport {
         val resolvedPhone = session.phone.trim()
             .ifBlank { claims?.optString("phone", "")?.trim().orEmpty() }
         val encAccess = SecurePrefsHelper.encryptSecret(session.accessToken)
-        val encRefresh = SecurePrefsHelper.encryptSecret(session.refreshToken)
+        val encRefresh = if (session.refreshToken.isNotBlank()) SecurePrefsHelper.encryptSecret(session.refreshToken) else ""
+        if (session.accessToken.isNotBlank() && encAccess.isBlank()) {
+            Log.e(TAG_AUTH, "saveSession aborted: AndroidKeyStore unavailable; clearing stored session so user must re-login")
+            clearSession(context)
+            return
+        }
         val committed = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ACCESS_TOKEN, encAccess)
             .putString(KEY_REFRESH_TOKEN, encRefresh)
@@ -2727,6 +2776,105 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    override suspend fun reopenAccountPeriod(
+        context: Context,
+        session: SupabaseSession,
+        closureId: String,
+        reason: String
+    ): TransportCallResult<ReopenPeriodResult> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanId = closureId.trim()
+        val cleanReason = reason.trim()
+        if (cleanId.isBlank() || cleanReason.length < 4) {
+            return TransportCallResult.HttpError(400, "22023: Reason must be at least 4 characters", false)
+        }
+        val params = JSONObject()
+            .put("p_closure_id", cleanId)
+            .put("p_reason", cleanReason)
+        return when (val raw = callRpcRaw(session, "reopen_account_period", params)) {
+            is TransportCallResult.Success -> {
+                val obj = try {
+                    JSONObject(raw.data.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val ok = obj.optBoolean("ok", !obj.has("error"))
+                TransportCallResult.Success(
+                    ReopenPeriodResult(
+                        ok = ok,
+                        closureId = obj.optString("closure_id", cleanId).trim(),
+                        error = obj.optString("error", "").trim(),
+                        unlockedCount = obj.optInt("unlocked_count", 0).coerceAtLeast(0)
+                    )
+                )
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    override suspend fun pushUserNotification(
+        context: Context,
+        session: SupabaseSession,
+        templateKey: String,
+        title: String,
+        body: String,
+        templateVars: Map<String, String>,
+        dedupeSeed: String?
+    ): TransportCallResult<PushUserNotificationResult> {
+        if (!isConfigured()) return TransportCallResult.NotConfigured
+        val cleanKey = templateKey.trim().uppercase(java.util.Locale.US)
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanKey.isBlank() || cleanTitle.isBlank() || cleanBody.isBlank()) {
+            return TransportCallResult.HttpError(400, "22023: Notification key, title, and body are required", false)
+        }
+        val varsJson = JSONObject()
+        templateVars.forEach { (k, v) ->
+            if (k.isNotBlank()) varsJson.put(k, v)
+        }
+        val cleanSeed = dedupeSeed?.trim().orEmpty()
+        val params = JSONObject()
+            .put("p_template_key", cleanKey)
+            .put("p_title", cleanTitle)
+            .put("p_body", cleanBody)
+            .put("p_template_vars", varsJson)
+            .put("p_dedupe_seed", if (cleanSeed.isNotBlank()) cleanSeed else JSONObject.NULL)
+        return when (val raw = callRpcRaw(session, "push_user_notification", params)) {
+            is TransportCallResult.Success -> {
+                val obj = try {
+                    JSONObject(raw.data.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    JSONObject()
+                }
+                val ok = obj.optBoolean("ok", !obj.has("error"))
+                val deduped = obj.optBoolean("deduped", false)
+                val err = obj.optString("error", "").trim()
+                val retryAfter = obj.optInt("retry_after_seconds", 0).coerceAtLeast(0)
+                val notifId = obj.optString("id", obj.optString("notification_id", "")).trim()
+                val version = if (obj.has("template_version") && !obj.isNull("template_version")) {
+                    obj.optInt("template_version")
+                } else {
+                    null
+                }
+                TransportCallResult.Success(
+                    PushUserNotificationResult(
+                        ok = ok,
+                        deduped = deduped,
+                        error = err,
+                        retryAfterSeconds = retryAfter,
+                        notificationId = notifId,
+                        templateVersion = version
+                    )
+                )
+            }
+            is TransportCallResult.HttpError -> raw
+            is TransportCallResult.NetworkError -> raw
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
     override suspend fun claimOrCheckGuestTrial(
         context: Context,
         installIdHash: String,
@@ -2917,6 +3065,358 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    data class ActivationCodeRedeemResult(
+        val ok: Boolean,
+        val code: String = "",
+        val seatsAdded: Int = 0,
+        val newMaxWorkers: Int = 0,
+        val accountTier: String = "",
+        val durationDays: Int = 0,
+        val accessUntil: String = "",
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun mapActivationCodeError(errorCode: String): String = when (errorCode.trim().uppercase(Locale.US)) {
+        "NOT_SIGNED_IN", "28000" -> "يرجى تسجيل الدخول إلى حسابك أولاً لتطبيق كود التفعيل."
+        "INVALID_CODE" -> "صيغة كود التفعيل غير صحيحة. تحقق من الحروف والأرقام."
+        "CODE_NOT_FOUND" -> "كود التفعيل غير موجود. تأكد من إدخاله كما صدر من الإدارة."
+        "CODE_ALREADY_USED" -> "هذا الكود مستهلك مسبقاً ولا يمكن استخدامه أكثر من مرة."
+        "CODE_EXPIRED" -> "انتهت صلاحية هذا الكود. يرجى طلب كود جديد من الإدارة."
+        "PROFILE_NOT_FOUND" -> "تعذر العثور على ملف حسابك في الخادم. سجّل الدخول أو أعد المحاولة."
+        "NOT_CONFIGURED" -> "الخدمة غير متصلة بالخادم حالياً."
+        "NETWORK_ERROR" -> "تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً."
+        else -> "تعذر تطبيق الكود حالياً. تحقق من صحته أو تواصل عبر باب «طلب تفعيل»."
+    }
+
+    fun parseActivationCodeRedeemResponse(json: JSONObject, fallbackCode: String): ActivationCodeRedeemResult {
+        val ok = json.optBoolean("ok", false)
+        return if (ok) {
+            val seatsAdded = json.optInt("seats_added", 0)
+            val newMax = json.optInt("new_max_workers", 0)
+            val accountTier = json.optString("account_tier", "").trim().uppercase(Locale.US)
+            val durationDays = json.optInt("duration_days", 0)
+            val msg = buildString {
+                append("تم تفعيل الكود بنجاح")
+                if (seatsAdded > 0) append(" (+$seatsAdded مقاعد")
+                if (durationDays > 0) {
+                    if (seatsAdded > 0) append(" • ") else append(" (")
+                    append("$durationDays يوماً")
+                }
+                if (seatsAdded > 0 || durationDays > 0) append(")")
+                if (newMax > 0) append(" — الإجمالي الآن: $newMax مقاعد.")
+            }
+            ActivationCodeRedeemResult(
+                ok = true,
+                code = json.optString("code", fallbackCode),
+                seatsAdded = seatsAdded,
+                newMaxWorkers = newMax,
+                accountTier = accountTier,
+                durationDays = durationDays,
+                accessUntil = json.optString("access_until", ""),
+                messageAr = msg
+            )
+        } else {
+            val err = json.optString("error", "UNKNOWN")
+            ActivationCodeRedeemResult(
+                ok = false,
+                code = fallbackCode,
+                errorCode = err,
+                messageAr = mapActivationCodeError(err)
+            )
+        }
+    }
+
+    suspend fun redeemActivationCode(context: Context, rawCode: String): ActivationCodeRedeemResult {
+        val normCode = rawCode.trim().uppercase(Locale.US)
+        if (normCode.length < 4) {
+            return ActivationCodeRedeemResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_CODE",
+                messageAr = mapActivationCodeError("INVALID_CODE")
+            )
+        }
+        val session = getSavedSession(context)
+            ?: return ActivationCodeRedeemResult(
+                ok = false,
+                code = normCode,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject().put("p_code", normCode)
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "redeem_activation_code", params)) {
+                is TransportCallResult.Success -> parseActivationCodeRedeemResponse(res.data, normCode)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.message.contains("CODE_ALREADY_USED", ignoreCase = true) -> "CODE_ALREADY_USED"
+                        res.message.contains("CODE_EXPIRED", ignoreCase = true) -> "CODE_EXPIRED"
+                        res.message.contains("CODE_NOT_FOUND", ignoreCase = true) -> "CODE_NOT_FOUND"
+                        else -> "HTTP_${res.code}"
+                    }
+                    ActivationCodeRedeemResult(
+                        ok = false,
+                        code = normCode,
+                        errorCode = mappedCode,
+                        messageAr = mapActivationCodeError(mappedCode)
+                    )
+                }
+                is TransportCallResult.NetworkError -> ActivationCodeRedeemResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> ActivationCodeRedeemResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapActivationCodeError("NOT_CONFIGURED")
+                )
+            }
+        }
+    }
+
+    data class ActivationCodeIssueResult(
+        val ok: Boolean,
+        val code: String = "",
+        val seatsCount: Int = 0,
+        val durationDays: Int = 0,
+        val expiresAt: String = "",
+        val issuedBy: String = "",
+        val issuedAt: String = "",
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun generateActivationCode(prefix: String = "SW"): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = java.security.SecureRandom()
+        val suffix = buildString(8) {
+            repeat(8) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        val cleanPrefix = prefix.trim().uppercase(Locale.US).ifBlank { "SW" }
+        return "$cleanPrefix-$suffix"
+    }
+
+    fun mapIssueActivationCodeError(errorCode: String): String = when (errorCode.trim().uppercase(Locale.US)) {
+        "NOT_SIGNED_IN", "28000" -> "يرجى تسجيل الدخول بحساب الأدمن أولاً لإصدار الأكواد."
+        "FORBIDDEN", "42501" -> "هذا الإجراء متاح لحسابات الأدمن المعتمدة فقط."
+        "INVALID_CODE" -> "صيغة الكود غير صحيحة (4 أحرف على الأقل)."
+        "INVALID_PARAMETERS" -> "عدد المقاعد ومدة التفعيل يجب أن يكونا 1 على الأقل."
+        "INVALID_EXPIRY" -> "تاريخ انتهاء صلاحية الكود يجب أن يكون في المستقبل."
+        "CODE_EXISTS" -> "هذا الكود موجود مسبقاً. اختر كوداً آخر أو اضغط توليد."
+        "NOT_CONFIGURED" -> "الخدمة غير متصلة بالخادم حالياً."
+        "NETWORK_ERROR" -> "تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً."
+        else -> "تعذر إصدار الكود حالياً. تحقق من البيانات وحاول مجدداً."
+    }
+
+    fun parseActivationCodeIssueResponse(json: JSONObject, fallbackCode: String): ActivationCodeIssueResult {
+        val ok = json.optBoolean("ok", false)
+        return if (ok) {
+            val code = json.optString("code", fallbackCode)
+            val seats = json.optInt("seats_count", 1)
+            val days = json.optInt("duration_days", 0)
+            val tierNote = if (seats > 1) " (يرقّي الحساب إلى ENTERPRISE)" else ""
+            ActivationCodeIssueResult(
+                ok = true,
+                code = code,
+                seatsCount = seats,
+                durationDays = days,
+                expiresAt = json.optString("expires_at", ""),
+                issuedBy = json.optString("issued_by", ""),
+                issuedAt = json.optString("issued_at", ""),
+                messageAr = "تم إصدار الكود $code بنجاح: $seats مقاعد • $days يوماً$tierNote."
+            )
+        } else {
+            val err = json.optString("error", "UNKNOWN")
+            ActivationCodeIssueResult(
+                ok = false,
+                code = fallbackCode,
+                errorCode = err,
+                messageAr = mapIssueActivationCodeError(err)
+            )
+        }
+    }
+
+    suspend fun issueActivationCode(
+        context: Context,
+        rawCode: String,
+        seatsCount: Int,
+        durationDays: Int,
+        expiresAtIso: String,
+        note: String = ""
+    ): ActivationCodeIssueResult {
+        val normCode = rawCode.trim().uppercase(Locale.US)
+        if (normCode.length < 4) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_CODE",
+                messageAr = mapIssueActivationCodeError("INVALID_CODE")
+            )
+        }
+        if (seatsCount < 1 || durationDays < 1) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_PARAMETERS",
+                messageAr = mapIssueActivationCodeError("INVALID_PARAMETERS")
+            )
+        }
+        if (expiresAtIso.isBlank()) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_EXPIRY",
+                messageAr = mapIssueActivationCodeError("INVALID_EXPIRY")
+            )
+        }
+        val session = getSavedSession(context)
+            ?: return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapIssueActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject()
+            .put("p_code", normCode)
+            .put("p_seats_count", seatsCount)
+            .put("p_duration_days", durationDays)
+            .put("p_expires_at", expiresAtIso.trim())
+            .put("p_note", note.trim().take(240))
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "issue_activation_code", params)) {
+                is TransportCallResult.Success -> parseActivationCodeIssueResponse(res.data, normCode)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.code == 403 || res.message.contains("42501") || res.message.contains("Forbidden", ignoreCase = true) -> "FORBIDDEN"
+                        res.message.contains("CODE_EXISTS", ignoreCase = true) -> "CODE_EXISTS"
+                        res.message.contains("INVALID_EXPIRY", ignoreCase = true) -> "INVALID_EXPIRY"
+                        res.message.contains("INVALID_PARAMETERS", ignoreCase = true) -> "INVALID_PARAMETERS"
+                        else -> "HTTP_${res.code}"
+                    }
+                    ActivationCodeIssueResult(
+                        ok = false,
+                        code = normCode,
+                        errorCode = mappedCode,
+                        messageAr = mapIssueActivationCodeError(mappedCode)
+                    )
+                }
+                is TransportCallResult.NetworkError -> ActivationCodeIssueResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapIssueActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> ActivationCodeIssueResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapIssueActivationCodeError("NOT_CONFIGURED")
+                )
+            }
+        }
+    }
+
+    data class AdminActivationCodeItemDto(
+        val code: String,
+        val seatsCount: Int,
+        val durationDays: Int,
+        val expiresAt: String,
+        val redeemedAt: String = "",
+        val redeemedByEmail: String = "",
+        val note: String = "",
+        val createdAt: String = ""
+    )
+
+    data class AdminActivationCodeListResult(
+        val ok: Boolean,
+        val items: List<AdminActivationCodeItemDto> = emptyList(),
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun parseAdminActivationCodeListResponse(json: JSONObject): AdminActivationCodeListResult {
+        val ok = json.optBoolean("ok", false)
+        if (!ok) {
+            val err = json.optString("error", "UNKNOWN")
+            return AdminActivationCodeListResult(
+                ok = false,
+                errorCode = err,
+                messageAr = mapIssueActivationCodeError(err)
+            )
+        }
+        val arr = json.optJSONArray("items") ?: JSONArray()
+        val items = buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val redeemedRaw = if (obj.isNull("redeemed_at")) "" else obj.optString("redeemed_at", "").trim()
+                val emailRaw = if (obj.isNull("redeemed_by_email")) "" else obj.optString("redeemed_by_email", "").trim()
+                val noteRaw = if (obj.isNull("note")) "" else obj.optString("note", "").trim()
+                add(
+                    AdminActivationCodeItemDto(
+                        code = obj.optString("code", "").trim(),
+                        seatsCount = obj.optInt("seats_count", 1),
+                        durationDays = obj.optInt("duration_days", 0),
+                        expiresAt = if (obj.isNull("expires_at")) "" else obj.optString("expires_at", "").trim(),
+                        redeemedAt = redeemedRaw,
+                        redeemedByEmail = emailRaw,
+                        note = noteRaw,
+                        createdAt = if (obj.isNull("created_at")) "" else obj.optString("created_at", "").trim()
+                    )
+                )
+            }
+        }
+        return AdminActivationCodeListResult(ok = true, items = items)
+    }
+
+    suspend fun listAdminActivationCodes(
+        context: Context,
+        limit: Int = 100
+    ): AdminActivationCodeListResult {
+        val safeLimit = limit.coerceIn(1, 500)
+        val session = getSavedSession(context)
+            ?: return AdminActivationCodeListResult(
+                ok = false,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapIssueActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject().put("p_limit", safeLimit)
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "admin_list_activation_codes", params)) {
+                is TransportCallResult.Success -> parseAdminActivationCodeListResponse(res.data)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.code == 403 || res.message.contains("42501") || res.message.contains("Forbidden", ignoreCase = true) -> "FORBIDDEN"
+                        res.code == 404 -> "RPC_MISSING"
+                        else -> "HTTP_${res.code}"
+                    }
+                    val msg = if (mappedCode == "RPC_MISSING") {
+                        "قائمة الأكواد غير متاحة على الخادم بعد (admin_list_activation_codes — HTTP 404)."
+                    } else {
+                        mapIssueActivationCodeError(mappedCode)
+                    }
+                    AdminActivationCodeListResult(ok = false, errorCode = mappedCode, messageAr = msg)
+                }
+                is TransportCallResult.NetworkError -> AdminActivationCodeListResult(
+                    ok = false,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapIssueActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> AdminActivationCodeListResult(
+                    ok = false,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapIssueActivationCodeError("NOT_CONFIGURED")
+                )
+            }
+        }
+    }
+
     private fun parseProfileRowToAccountStatus(row: JSONObject, session: SupabaseSession): ServerAccountStatus {
         val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
         val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L
@@ -3048,63 +3548,30 @@ object SupabaseClient : SupabaseTransport {
             Log.w(TAG_AUTH, "ensureOwnProfileFallback pre-check GET /profiles NetworkError: ${existingFetch.message}")
         }
 
-        // 3) Final RLS-guarded direct insert of ONLY a new TRIAL non-admin row owned by auth.uid().
-        return try {
-            val nowMs = System.currentTimeMillis()
-            val trialEndMs = nowMs + 15L * 24L * 60L * 60L * 1000L
-            val insertBody = JSONObject()
-                .put("auth_user_id", session.userId)
-                .put("local_user_id", java.util.UUID.randomUUID().toString())
-                .put("display_name", account.displayName.trim())
-                .put("phone", cleanPhone)
-                .put("email", cleanEmail)
-                .put("account_status", AccountStatus.TRIAL)
-                .put("is_admin", false)
-                .put("trial_started_at", isoUtc(nowMs))
-                .put("trial_ends_at", isoUtc(trialEndMs))
-                .put("access_until", isoUtc(trialEndMs))
-                .put("app_version", account.appVersion.ifBlank { "1.3.3" })
-                .toString()
-                .toRequestBody(jsonMediaType)
-            val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/profiles")
-                .addHeader("apikey", publishableKey())
-                .addHeader("Authorization", "Bearer ${session.accessToken}")
-                .addHeader("Prefer", "return=representation")
-                .addHeader("Content-Type", "application/json")
-                .post(insertBody)
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty().trim()
-                if (resp.isSuccessful) {
-                    val arr = if (text.isBlank()) JSONArray() else JSONArray(text)
-                    val row = arr.optJSONObject(0)
-                    if (row != null) {
-                        return TransportCallResult.Success(parseProfileRowToAccountStatus(row, session))
-                    }
-                    return fetchOwnProfileFallback(context, session)
-                }
-                if (resp.code == 409) {
-                    return fetchOwnProfileFallback(context, session)
-                }
-                val rpcNote = if (rpcRes is TransportCallResult.HttpError) {
-                    "priorRpc=${rpcRes.code}/${AppErrorFormatter.extractServerCode(rpcRes.message).orEmpty()}"
-                } else {
-                    "priorRpc=${rpcRes::class.simpleName}"
-                }
-                Log.e(
-                    TAG_AUTH,
-                    "ensureOwnProfileFallback POST /profiles HttpError: status=${resp.code}, $rpcNote, detail=${sanitizeAuthBodyForLog(text)}"
-                )
-                resolveEnsureProfileFallbackError(
-                    rpcRes = rpcRes,
-                    restStatusCode = resp.code,
-                    restBody = text
+        // 3) Dead POST /rest/v1/profiles fallback removed after column hardening.
+        // Profile creation is strictly handled by SECURITY DEFINER RPC ensure_current_profile.
+        return when (rpcRes) {
+            is TransportCallResult.NetworkError -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError from ensure_current_profile: ${rpcRes.message}")
+                TransportCallResult.NetworkError("تعذر الاتصال بالخادم لتجهيز ملفك الشخصي. يرجى المحاولة لاحقاً.")
+            }
+            is TransportCallResult.HttpError -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback failed after ensure_current_profile HttpError: code=${rpcRes.code}, msg=${sanitizeAuthBodyForLog(rpcRes.message)}")
+                TransportCallResult.HttpError(
+                    rpcRes.code,
+                    "تعذر تجهيز ملفك الشخصي حالياً، يرجى المحاولة مرة أخرى لاحقاً.",
+                    rpcRes.code >= 500 || rpcRes.code == 429
                 )
             }
-        } catch (e: Exception) {
-            Log.e(TAG_AUTH, "ensureOwnProfileFallback NetworkError: ${e.javaClass.simpleName}: ${e.message}")
-            TransportCallResult.NetworkError(e.message ?: "Network error")
+            TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+            is TransportCallResult.Success -> {
+                Log.e(TAG_AUTH, "ensureOwnProfileFallback: ensure_current_profile returned found=false")
+                TransportCallResult.HttpError(
+                    500,
+                    "تعذر تجهيز ملفك الشخصي حالياً، يرجى المحاولة مرة أخرى لاحقاً.",
+                    false
+                )
+            }
         }
     }
 

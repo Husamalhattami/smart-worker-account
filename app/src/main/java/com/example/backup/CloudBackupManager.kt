@@ -204,7 +204,7 @@ object CloudBackupManager {
         return@withLock when (val uploadRes = transport.uploadCloudBackupBytes(context, session, objectPath, gzBytes)) {
             is TransportCallResult.Success -> {
                 val uploadedAt = System.currentTimeMillis()
-                transport.recordCloudBackupMetadata(
+                val metaRes = transport.recordCloudBackupMetadata(
                     context = context,
                     session = session,
                     objectPath = uploadRes.data,
@@ -213,6 +213,38 @@ object CloudBackupManager {
                     sizeBytes = summary.sizeBytes,
                     backupAtMs = uploadedAt
                 )
+                if (metaRes !is TransportCallResult.Success) {
+                    val metaErrMsg = when (metaRes) {
+                        is TransportCallResult.HttpError -> if (metaRes.code == 404) {
+                            "رُفعت النسخة لكن تعذر تسجيل حالتها لأن خدمة النسخ السحابي غير مفعّلة على الخادم بعد (HTTP 404)."
+                        } else {
+                            "رُفعت النسخة لكن تعذر تسجيل حالتها على الخادم (HTTP ${metaRes.code})."
+                        }
+                        is TransportCallResult.NetworkError ->
+                            "رُفعت النسخة لكن تعذر تأكيد تسجيلها بسبب الشبكة: ${metaRes.message}"
+                        TransportCallResult.NotConfigured ->
+                            "النسخ السحابي غير متصل بالخادم حالياً."
+                        is TransportCallResult.Success -> ""
+                    }
+                    Log.e(TAG, "recordCloudBackupMetadata failed: $metaErrMsg")
+                    val failedMetaStatus = activeStatus.copy(
+                        status = "FAILED",
+                        lastError = metaErrMsg,
+                        lastObjectPath = uploadRes.data,
+                        lastSizeBytes = summary.sizeBytes,
+                        workersCount = summary.workersCount
+                    )
+                    saveStatus(context, failedMetaStatus, ownerUserId = canonicalOwnerId)
+                    return@withLock when (metaRes) {
+                        is TransportCallResult.HttpError -> if (metaRes.isRetryable) {
+                            CloudBackupOutcome.RetryableError(metaErrMsg)
+                        } else {
+                            CloudBackupOutcome.PermanentError(metaErrMsg)
+                        }
+                        is TransportCallResult.NetworkError -> CloudBackupOutcome.RetryableError(metaErrMsg)
+                        else -> CloudBackupOutcome.PermanentError(metaErrMsg)
+                    }
+                }
                 val successStatus = CloudBackupStatus(
                     lastBackupAtMs = uploadedAt,
                     status = "SUCCESS",
@@ -249,7 +281,7 @@ object CloudBackupManager {
                 Log.e(TAG, errMsg)
                 val failed = activeStatus.copy(status = "FAILED", lastError = errMsg)
                 saveStatus(context, failed, ownerUserId = canonicalOwnerId)
-                transport.recordCloudBackupMetadata(
+                val metaFailRes = transport.recordCloudBackupMetadata(
                     context = context,
                     session = session,
                     objectPath = objectPath,
@@ -258,6 +290,9 @@ object CloudBackupManager {
                     sizeBytes = summary.sizeBytes,
                     backupAtMs = System.currentTimeMillis()
                 )
+                if (metaFailRes !is TransportCallResult.Success) {
+                    Log.w(TAG, "Failed to record cloud backup failure metadata: $metaFailRes")
+                }
                 if (uploadRes.isRetryable) {
                     CloudBackupOutcome.RetryableError(errMsg)
                 } else {

@@ -516,7 +516,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     leaves = leaves,
                     cutOffDateMs = cutoffDateMs,
                     weeklySchedules = schedules,
-                    shiftSnapshots = shiftSnaps
+                    shiftSnapshots = shiftSnaps,
+                    payRestDay = _appPreferences.value.payRestDay
                 )
                 val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
                     settings = settingsNow,
@@ -526,7 +527,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     cutoffDateMs = cutoffDateMs,
                     nowMs = plan.effectiveCutoffMs,
                     weeklySchedules = schedules,
-                    shiftSnapshots = shiftSnaps
+                    shiftSnapshots = shiftSnaps,
+                    payRestDay = _appPreferences.value.payRestDay
                 )
                 val now = System.currentTimeMillis()
                 val isCloudBound = SyncManager.isCloudIdentityConfirmedForClosures(cloudAcc)
@@ -653,7 +655,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val currLabel = settingsNow.currency.ifBlank { "ريال يمني" }
-                val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+                val sdfDate = SimpleDateFormat("yyyy/MM/dd", Locale.US)
                 val dateFormatted = sdfDate.format(Date(plan.effectiveCutoffMs))
                 val msg = "🔒 تم تصفية وإقفال حساب الفترة حتى $dateFormatted وتدوير الصافي (${MoneyUtils.formatNumber2(plan.settlementAmount)} $currLabel) بنجاح"
                 _userNotice.tryEmit(msg)
@@ -758,6 +760,35 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                 false
             }
         )
+    }
+
+    /**
+     * Ensures a fresh offline installation has a local default worker profile so the app
+     * opens directly to Home with zero login/email/phone wall (Batch 2 Section 3).
+     */
+    fun ensureLocalDefaultWorker(defaultName: String = "العامل") {
+        if (registeredUsers.value.isNotEmpty() || !activeUser.value.isNullOrBlank()) return
+        val prefsNow = _appPreferences.value
+        val s = settings.value ?: SalarySettings()
+        registerNewUserAccount(
+            name = defaultName,
+            salary = s.monthlySalary.takeIf { it > 0.0 } ?: 150_000.0,
+            startDate = s.startWorkDate.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            currency = s.currency.ifBlank { "ريال يمني" },
+            standardSpending = s.standardSpendingAmount,
+            dailyReminderEnabled = s.dailyReminderEnabled,
+            dailyReminderHour = s.dailyReminderHour,
+            dailyReminderMinute = s.dailyReminderMinute,
+            openingBalance = 0.0,
+            workMode = s.workMode.ifBlank { "MONTHLY" },
+            initialPieces = emptyList()
+        )
+        if (!guestTrialState.value.hasConfirmedOnboarding) {
+            _guestTrialState.value = com.example.util.GuestTrialManager.confirmOnboardingForAuth(
+                sharedPrefs,
+                com.example.sync.AccountTier.INDIVIDUAL
+            )
+        }
     }
 
     fun effectiveAccountTier(): String {
@@ -887,8 +918,12 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
 
     fun verifyAppPin(enteredPin: String): Boolean {
         val storedHash = securityPrefs.getString("security_pin_hash", null)
-        return SecurePrefsHelper.verifyPin(enteredPin, storedHash)
+        return SecurePrefsHelper.verifyPinWithLockout(getApplication(), enteredPin, storedHash)
     }
+
+    fun isAppPinLockedOut(): Boolean = SecurePrefsHelper.isPinLockedOut(getApplication())
+
+    fun remainingPinLockoutSeconds(): Int = SecurePrefsHelper.remainingPinLockoutSeconds(getApplication())
 
     fun updateAppSecurity(enabled: Boolean, pin: String, biometricEnabled: Boolean) {
         val trimmedPin = pin.trim()
@@ -1308,6 +1343,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhoneSignupOtp() {
         if (_cloudAuthBusy.value) return
         val current = _phoneOtpState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             current.selectedCountry,
             current.localDigits
@@ -1339,6 +1378,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startOtpResendCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -1522,6 +1562,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhoneLinkOtp() {
         if (_cloudAuthBusy.value) return
         val current = _phoneLinkState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
             current.localDigits
@@ -1562,6 +1606,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startPhoneLinkCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -1690,6 +1735,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
     fun sendPhonePasswordResetOtp() {
         if (_cloudAuthBusy.value) return
         val current = _passwordResetState.value
+        if (current.resendCooldownSeconds > 0) {
+            _cloudAuthError.value = "يرجى الانتظار ${current.resendCooldownSeconds} ثانية قبل إعادة إرسال الرمز."
+            return
+        }
         val validationMsg = PhoneCountryAndCarrierHelper.validateCountryAndYemenPhone(
             PhoneCountryAndCarrierHelper.DEFAULT_COUNTRY,
             current.localDigits
@@ -1720,6 +1769,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                     is SyncManager.PhoneOtpSendResult.Error -> {
                         _cloudAuthError.value = res.message
                         withContext(Dispatchers.Main) {
+                            res.retryAfterSeconds?.let { wait -> startPasswordResetCooldown(wait) }
                             _userNotice.tryEmit("❌ ${res.message}")
                         }
                     }
@@ -2631,7 +2681,10 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         _backupOperationResult.value = success to message
     }
 
-    fun exportFullBackupToPhone(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun exportFullBackupToPhone(
+        encryptionPassword: String? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         if (_isBackupRestoreBusy.value) {
             val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
@@ -2644,7 +2697,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var callbackSuccess = false
             var callbackMessage = ""
             try {
-                when (val outcome = BackupManager.saveFullBackupToDevice(getApplication())) {
+                when (val outcome = BackupManager.saveFullBackupToDevice(getApplication(), encryptionPassword)) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
                         callbackSuccess = true
@@ -2677,7 +2730,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun exportFullBackupToUri(uri: Uri, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun exportFullBackupToUri(
+        uri: Uri,
+        encryptionPassword: String? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         if (_isBackupRestoreBusy.value) {
             val msg = AppErrorFormatter.withCode("⏳ توجد عملية نسخ احتياطي أو استعادة قيد التنفيذ بالفعل.", "BACKUP-BUSY")
             _backupOperationResult.value = false to msg
@@ -2690,7 +2747,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var callbackSuccess = false
             var callbackMessage = ""
             try {
-                when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri)) {
+                when (val outcome = BackupManager.exportFullBackupToUri(getApplication(), uri, encryptionPassword = encryptionPassword)) {
                     is ExportOutcome.Success -> {
                         _lastBackupFileInfo.value = outcome.summary
                         callbackSuccess = true
@@ -2777,7 +2834,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun inspectBackupFromUri(uri: Uri) {
+    fun inspectBackupFromUri(uri: Uri, password: String? = null) {
         if (_isBackupRestoreBusy.value) {
             _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
@@ -2787,7 +2844,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var inspectedResult: InspectedBackup? = null
             var errResult: String? = null
             try {
-                val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri)
+                val (inspected, errMsg) = BackupManager.inspectBackupFromUri(getApplication(), uri, password = password)
                 inspectedResult = inspected
                 if (inspected == null) {
                     errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية المختار.", "RESTORE-INSPECT-URI")
@@ -2812,7 +2869,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun inspectBackupFromFile(file: File) {
+    fun inspectBackupFromFile(file: File, password: String? = null) {
         if (_isBackupRestoreBusy.value) {
             _backupOperationResult.value = false to AppErrorFormatter.withCode("⏳ توجد عملية استعادة أخرى قيد التنفيذ بالفعل.", "RESTORE-BUSY")
             return
@@ -2822,7 +2879,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             var inspectedResult: InspectedBackup? = null
             var errResult: String? = null
             try {
-                val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file)
+                val (inspected, errMsg) = BackupManager.inspectBackupFromFile(getApplication(), file, password = password)
                 inspectedResult = inspected
                 if (inspected == null) {
                     errResult = AppErrorFormatter.withCode(errMsg ?: "❌ تعذر قراءة ملف النسخة الاحتياطية.", "RESTORE-INSPECT-FILE")
@@ -3367,11 +3424,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             transactions,
             salaryHistoriesState,
             leavesState,
-            combine(_currentDayStartMs, _activeShiftSnapshots) { d, s -> d to s }
-        ) { settingsVal, txList, historiesList, leavesList, dayAndSnaps ->
+            combine(_currentDayStartMs, _activeShiftSnapshots, _appPreferences) { d, s, p -> Triple(d, s, p) }
+        ) { settingsVal, txList, historiesList, leavesList, daySnapsPrefs ->
             val actualSettings = settingsVal ?: SalarySettings()
-            val effectiveNowMs = maxOf(System.currentTimeMillis(), dayAndSnaps.first)
-            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs, dayAndSnaps.second)
+            val effectiveNowMs = maxOf(System.currentTimeMillis(), daySnapsPrefs.first)
+            calculateSalaryMetrics(actualSettings, txList, historiesList, leavesList, effectiveNowMs, daySnapsPrefs.second, daySnapsPrefs.third.payRestDay)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, SalaryMetrics())
 
         // Collect changes to settings to initialize user database if needed & schedule reminder
@@ -3935,7 +3992,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             leaves = leaves,
             cutoffDateMs = cutoffDateMs,
             weeklySchedules = currentWorkSchedules(),
-            shiftSnapshots = shiftSnapshots
+            shiftSnapshots = shiftSnapshots,
+            payRestDay = _appPreferences.value.payRestDay
         )
         return WorkerBalanceBreakdown(
             netBalance = result.netBalance,
@@ -3953,7 +4011,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         salaryHistories: List<SalaryHistory> = emptyList(),
         leaves: List<LeaveRecord> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
-        shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = _activeShiftSnapshots.value
+        shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = _activeShiftSnapshots.value,
+        payRestDay: Boolean = _appPreferences.value.payRestDay
     ): SalaryMetrics {
         return SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
@@ -3962,7 +4021,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             leaves = leaves,
             nowMs = nowMs,
             weeklySchedules = currentWorkSchedules(),
-            shiftSnapshots = shiftSnapshots
+            shiftSnapshots = shiftSnapshots,
+            payRestDay = payRestDay
         )
     }
 
@@ -4044,7 +4104,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             leaves = leaves,
             weeklySchedules = currentWorkSchedules(),
             lockedClosures = lockedClosures,
-            shiftSnapshots = currentShiftSnapshots()
+            shiftSnapshots = currentShiftSnapshots(),
+            payRestDay = _appPreferences.value.payRestDay
         )
         if (!repair.changed) return
 
@@ -4201,20 +4262,56 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updatePayRestDay(payRestDay: Boolean) {
+        _appPreferences.value = com.example.util.AppPreferencesStore.setPayRestDay(getApplication(), payRestDay)
+        val msg = if (payRestDay) {
+            "تم تفعيل احتساب أجر يوم الراحة"
+        } else {
+            "تم إيقاف احتساب أجر يوم الراحة (يُخصم كيوم غياب)"
+        }
+        _userNotice.tryEmit(msg)
+    }
+
+    fun reopenAccountClosure(
+        closure: com.example.util.AccountClosure,
+        reason: String,
+        onResult: ((Boolean, String) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val workerKey = com.example.util.EmployeeRegistryManager.resolveSyncKey(
+                sharedPrefs,
+                activeUser.value?.trim().orEmpty()
+            )
+            val isLocalOnly = closure.syncState == com.example.util.AccountClosureGuard.SYNC_STATE_LOCAL_ONLY ||
+                com.example.util.AccountClosureGuard.isLocalOnlyScope(closure.closedByUserId)
+            val outcome = SyncManager.reopenAccountPeriod(
+                context = getApplication(),
+                workerKey = workerKey,
+                closureId = closure.clientUuid,
+                reason = reason,
+                isLocalOnlyClosure = isLocalOnly
+            )
+            _userNotice.tryEmit(if (outcome.success) "🔓 ${outcome.message}" else "⚠️ ${outcome.message}")
+            onResult?.invoke(outcome.success, outcome.message)
+        }
+    }
+
     fun updateAppPreferences(
         voiceEnabled: Boolean,
         dailyReminderEnabled: Boolean,
         dailyReminderHour: Int,
         dailyReminderMinute: Int,
         themeMode: String,
-        appLanguage: String
+        appLanguage: String,
+        payRestDay: Boolean = _appPreferences.value.payRestDay
     ) {
         viewModelScope.launch {
             val savedPrefs = com.example.util.AppPreferencesStore.save(
                 context = getApplication(),
                 appLanguage = appLanguage,
                 themeMode = themeMode,
-                voiceEnabled = voiceEnabled
+                voiceEnabled = voiceEnabled,
+                payRestDay = payRestDay
             )
             _appPreferences.value = savedPrefs
 
@@ -4347,7 +4444,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         leaves = leaves,
                         cutOffDateMs = nowMs,
                         weeklySchedules = schedules,
-                        shiftSnapshots = shiftSnaps
+                        shiftSnapshots = shiftSnaps,
+                        payRestDay = _appPreferences.value.payRestDay
                     )
                     val breakdown = SalaryCalculationEngine.calculateWorkerBalanceBreakdownAtCutoff(
                         settings = current,
@@ -4357,7 +4455,8 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
                         cutoffDateMs = nowMs,
                         nowMs = plan.effectiveCutoffMs,
                         weeklySchedules = schedules,
-                        shiftSnapshots = shiftSnaps
+                        shiftSnapshots = shiftSnaps,
+                        payRestDay = _appPreferences.value.payRestDay
                     )
 
                     val cloudAcc = localAccountState.value
@@ -4614,7 +4713,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             SyncManager.enqueuePieceType(getApplication(), activeUser.value, pieceType)
             recordGuestOperationIfNeeded("piece:${pieceType.clientUuid}")
             _userNotice.tryEmit("✅ تم إضافة صنف القطعة: $trimmedName")
-            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toInt())}")
+            speakOutText("تم إضافة صنف $trimmedName بسعر ${ArabicNumbersToWords.convert(unitPrice.toLong())}")
         }
     }
 
@@ -4693,7 +4792,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             repairSettlementBalancesIfNeeded(repository)
 
             val cur = settings.value?.currency ?: "ريال يمني"
-            val amountInWords = ArabicNumbersToWords.convert(totalAmount.toInt())
+            val amountInWords = ArabicNumbersToWords.convert(totalAmount.toLong())
             val announceText = "تم تسجيل إنتاج $qtyDisplay ${pieceType.name} بمبلغ $amountInWords $cur"
             _userNotice.tryEmit("✅ $announceText")
             speakOutText(announceText)
@@ -4760,7 +4859,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
             
             val cur = settings.value?.currency ?: "ريال يمني"
             // Speak confirmation in clean Arabic words
-            val amountInWords = ArabicNumbersToWords.convert(amount.toInt())
+            val amountInWords = ArabicNumbersToWords.convert(amount.toLong())
             val announceText = when (type) {
                 "SPENDING" -> "تم تسجيل صرفة بقيمة $amountInWords $cur"
                 "DRAW" -> "تم تسجيل سحبية بقيمة $amountInWords $cur"
@@ -4978,19 +5077,19 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val s = settings.value ?: SalarySettings()
         val cur = s.currency
         
-        val earnedStr = ArabicNumbersToWords.convert(m.accumulatedEarned.toInt())
-        val pendingWords = ArabicNumbersToWords.convert(m.todayPendingEarned.toInt())
-        val spendingsStr = ArabicNumbersToWords.convert(m.totalSpendings.toInt())
-        val drawsStr = ArabicNumbersToWords.convert(m.totalDraws.toInt())
+        val earnedStr = ArabicNumbersToWords.convert(m.accumulatedEarned.toLong())
+        val pendingWords = ArabicNumbersToWords.convert(m.todayPendingEarned.toLong())
+        val spendingsStr = ArabicNumbersToWords.convert(m.totalSpendings.toLong())
+        val drawsStr = ArabicNumbersToWords.convert(m.totalDraws.toLong())
         
         val balanceSpeech = when {
-            m.netBalance > 0.001 -> "لديك في حسابك صافي متبقي لك في ذمة صاحب العمل قدره ${ArabicNumbersToWords.convert(m.netBalance.toInt())} $cur"
-            m.netBalance < -0.001 -> "عليك سلف ومسحوبات مستحقة السداد قدرها ${ArabicNumbersToWords.convert(Math.abs(m.netBalance.toInt()))} $cur"
+            m.netBalance > 0.001 -> "لديك في حسابك صافي متبقي لك في ذمة صاحب العمل قدره ${ArabicNumbersToWords.convert(m.netBalance.toLong())} $cur"
+            m.netBalance < -0.001 -> "عليك سلف ومسحوبات مستحقة السداد قدرها ${ArabicNumbersToWords.convert(kotlin.math.abs(m.netBalance.toLong()))} $cur"
             else -> "حسابك مصفر ومتطابق تماماً بدون أي متبقي"
         }
         
-        val openingStr = if (Math.abs(s.openingBalance) > 0.001) {
-            val opWords = ArabicNumbersToWords.convert(Math.abs(s.openingBalance.toInt()))
+        val openingStr = if (kotlin.math.abs(s.openingBalance) > 0.001) {
+            val opWords = ArabicNumbersToWords.convert(kotlin.math.abs(s.openingBalance.toLong()))
             if (s.openingBalance > 0) "برصيد افتتاحي سابق لك قدره $opWords $cur. " else "برصيد افتتاحي سابق عليك كمسحوبات قدره $opWords $cur. "
         } else {
             ""
@@ -5000,11 +5099,11 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         } else ""
         
         val text = if (s.workMode == "PIECE") {
-            val piecesWords = ArabicNumbersToWords.convert(m.totalPiecesProduced.toInt())
+            val piecesWords = ArabicNumbersToWords.convert(m.totalPiecesProduced.toLong())
             "$balanceSpeech. ${openingStr}ومستحقاتك المتراكمة من الشغل بالقطعة للأيام السابقة هي $earnedStr $cur بإجمالي $piecesWords قطعة. ${pendingStr}وإجمالي مصروفاتك هو $spendingsStr $cur. وإجمالي سحبياتك وسلفياتك هي $drawsStr $cur."
         } else {
             val absenceCountText = if (m.absenceCount % 1.0 == 0.0) {
-                ArabicNumbersToWords.convert(m.absenceCount.toInt()) + " أيام"
+                ArabicNumbersToWords.convert(m.absenceCount.toLong()) + " أيام"
             } else {
                 String.format(Locale.US, "%.1f", m.absenceCount) + " أيام"
             }
@@ -5198,7 +5297,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         val m = metrics.value
         val s = settings.value ?: SalarySettings()
         val cur = s.currency
-        val sdf = SimpleDateFormat("yyyy/MM/dd", Locale("ar"))
+        val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
         val startDateStr = sdf.format(Date(s.startWorkDate))
 
         val actualWorkedDays = m.workedDays
@@ -5212,7 +5311,7 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         } else ""
 
         if (s.workMode == "PIECE") {
-            val totalPiecesStr = if (m.totalPiecesProduced % 1.0 == 0.0) m.totalPiecesProduced.toInt().toString() else String.format(Locale.US, "%.1f", m.totalPiecesProduced)
+            val totalPiecesStr = if (m.totalPiecesProduced % 1.0 == 0.0) m.totalPiecesProduced.toLong().toString() else String.format(Locale.US, "%.1f", m.totalPiecesProduced)
             return """
             📊 *تقرير الحساب المالي (نظام القطعة) للموظف: $employeeName* 📊
             

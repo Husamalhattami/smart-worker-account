@@ -10,50 +10,104 @@ val Purple40 = Color(0xFF6650a4)
 val PurpleGrey40 = Color(0xFF625b71)
 val Pink40 = Color(0xFF7D5260)
 
-// Salary Companion Specific Colors (Highly accessible, high-contrast)
-val EmeraldGreen = Color(0xFF10B981)
-val EmeraldGreenDark = Color(0xFF065F46)
-val EmeraldGreenDeep = Color(0xFF059669)
-val ForestGreen = Color(0xFF2E7D32)
+// ============================================================
+// Exact Owner Brand Palette — Night Mode
+// ============================================================
+val BrandSplashBg = Color(0xFF0E1B17)
 
-val CrimsonRed = Color(0xFFEF4444)
+val NightBg = Color(0xFF0A0F17)
+val NightCard = Color(0xFF121A26)
+val NightCardAlt = Color(0xFF18222F)
+val NightDivider = Color(0xFF22303F)
+val NightText = Color(0xFFF3F6F8)
+val NightTextSecondary = Color(0xFF8C99A8)
+val NightPrimary = Color(0xFF17B978)
+val NightPrimaryDark = Color(0xFF0E8A5A)
+val NightDanger = Color(0xFFE5484D)
+val NightAmber = Color(0xFFF0A32E)
+val NightNavBar = Color(0xFF0D141D)
+
+// ============================================================
+// Exact Owner Brand Palette — Day Mode
+// ============================================================
+val DayBg = Color(0xFFF4F7F5)
+val DayCard = Color(0xFFFFFFFF)
+val DayCardAlt = Color(0xFFEDF2EF)
+val DayDivider = Color(0xFFE1E7E3)
+val DayText = Color(0xFF0E1720)
+val DayTextSecondary = Color(0xFF68757F)
+val DayPrimary = Color(0xFF0E9F6E)
+val DayPrimaryDark = Color(0xFF0B7C56)
+val DayDanger = Color(0xFFD93A40)
+val DayAmber = Color(0xFFC77A12)
+val DayNavBar = Color(0xFFFFFFFF)
+
+// ============================================================
+// Operation Type Accent Colors (Night / Day)
+// Used on bars, dots, and icon badges ONLY — never large fills
+// ============================================================
+val OpDepositNight = Color(0xFF17B978)
+val OpDepositDay = Color(0xFF0E9F6E)
+
+val OpSpendingNight = Color(0xFF4EA8FF)
+val OpSpendingDay = Color(0xFF2E86DE)
+
+val OpDrawNight = Color(0xFFA78BFA)
+val OpDrawDay = Color(0xFF7C5CE0)
+
+val OpAbsenceNight = Color(0xFFF0A32E)
+val OpAbsenceDay = Color(0xFFC77A12)
+
+val OpPendingNight = Color(0xFF8C99A8)
+val OpPendingDay = Color(0xFF68757F)
+
+// ============================================================
+// Backward-compatible semantic aliases mapped to exact brand palette
+// so all existing screens inherit the cohesive owner identity.
+// ============================================================
+val EmeraldGreen = NightPrimary
+val EmeraldGreenDark = DayPrimaryDark
+val EmeraldGreenDeep = DayPrimary
+val ForestGreen = DayPrimaryDark
+
+val CrimsonRed = DayDanger
 val CrimsonRedDark = Color(0xFF991B1B)
 
-val AmberOrange = Color(0xFFF59E0B)
+val AmberOrange = NightAmber
 val AmberOrangeDark = Color(0xFF92400E)
-val AmberOrangeDeep = Color(0xFFD97706)
-val WarmOrange = Color(0xFFFF9800)
+val AmberOrangeDeep = DayAmber
+val WarmOrange = NightAmber
 
-val DepositBlue = Color(0xFF0284C7)
-val DepositBlueDark = Color(0xFF0369A1)
-val RoyalBlue = Color(0xFF1565C0)
+val DepositBlue = OpSpendingDay
+val DepositBlueDark = Color(0xFF1D6AB8)
+val RoyalBlue = OpSpendingDay
 
-val EarnedBlue = Color(0xFF3B82F6)
+val EarnedBlue = OpSpendingNight
 val EarnedBlueDark = Color(0xFF1E3A8A)
 
-val AccentViolet = Color(0xFF7C3AED)
-val AccentVioletSoft = Color(0xFF8B5CF6)
-val AccentPurple = Color(0xFF8E24AA)
-val AccentTeal = Color(0xFF00897B)
-val AccentCyan = Color(0xFF00ACC1)
-val NeutralGray = Color(0xFF6B7280)
+val AccentViolet = OpDrawDay
+val AccentVioletSoft = OpDrawNight
+val AccentPurple = OpDrawDay
+val AccentTeal = DayPrimary
+val AccentCyan = OpSpendingNight
+val NeutralGray = OpPendingDay
 
-val DarkSlateBackground = Color(0xFF0F172A)
-val DarkSlateSurface = Color(0xFF1E293B)
-val DarkSlateSurfaceVariant = Color(0xFF273449)
-val DarkSlateSurfaceHighest = Color(0xFF334155)
-val DarkSlateOutline = Color(0xFF475569)
-val DarkSlateOutlineVariant = Color(0xFF334155)
-val DarkSlateTextPrimary = Color(0xFFF8FAFC)
-val DarkSlateTextSecondary = Color(0xFFCBD5E1)
-val DarkSlateTextMuted = Color(0xFF94A3B8)
+val DarkSlateBackground = NightBg
+val DarkSlateSurface = NightCard
+val DarkSlateSurfaceVariant = NightCardAlt
+val DarkSlateSurfaceHighest = NightDivider
+val DarkSlateOutline = NightDivider
+val DarkSlateOutlineVariant = NightDivider
+val DarkSlateTextPrimary = NightText
+val DarkSlateTextSecondary = NightTextSecondary
+val DarkSlateTextMuted = NightTextSecondary
 
-val LightSlateBackground = Color(0xFFF1F5F9)
-val LightSlateSurface = Color(0xFFF1F5F9)
-val LightSlateCard = Color(0xFFFFFFFF)
-val LightSlateSurfaceVariant = Color(0xFFE2E8F0)
-val LightSlateOutline = Color(0xFF94A3B8)
-val LightSlateOutlineVariant = Color(0xFFCBD5E1)
-val LightSlateTextPrimary = Color(0xFF0F172A)
-val LightSlateTextSecondary = Color(0xFF334155)
-val LightSlateTextMuted = Color(0xFF64748B)
+val LightSlateBackground = DayBg
+val LightSlateSurface = DayBg
+val LightSlateCard = DayCard
+val LightSlateSurfaceVariant = DayCardAlt
+val LightSlateOutline = DayDivider
+val LightSlateOutlineVariant = DayDivider
+val LightSlateTextPrimary = DayText
+val LightSlateTextSecondary = DayTextSecondary
+val LightSlateTextMuted = DayTextSecondary

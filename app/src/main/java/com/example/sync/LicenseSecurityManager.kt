@@ -55,6 +55,10 @@ object LicenseSecurityManager {
                 .put("sig", sig)
                 .toString()
             val encrypted = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encrypted.isBlank()) {
+                Log.w(TAG, "Skipping license seal write because Keystore encryption is unavailable")
+                return
+            }
             val sealKey = sealStorageKey(account.deviceId)
             prefs(context).edit()
                 .putString(sealKey, encrypted)
@@ -167,9 +171,12 @@ object LicenseSecurityManager {
                 .put("payload", payload)
                 .put("sig", signPayload(payload))
                 .toString()
-            prefs(context).edit()
-                .putString(storageKey, SecurePrefsHelper.encryptSecret(wrapper))
-                .apply()
+            val encryptedAnchor = SecurePrefsHelper.encryptSecret(wrapper)
+            if (encryptedAnchor.isNotBlank()) {
+                prefs(context).edit()
+                    .putString(storageKey, encryptedAnchor)
+                    .apply()
+            }
         } catch (_: Exception) {
         }
         return bestWall to bestElapsed

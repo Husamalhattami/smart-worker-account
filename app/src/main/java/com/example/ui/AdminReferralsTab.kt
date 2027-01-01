@@ -121,7 +121,7 @@ internal fun AdminReferralsTab(
     onViewReferrerInvites: (referrerProfileId: String) -> Unit = {}
 ) {
     val colors = LocalAppColors.current
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
     var showPolicyDetails by remember { mutableStateOf(false) }

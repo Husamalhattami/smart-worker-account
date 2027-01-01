@@ -194,6 +194,36 @@ object AdMobManager {
         return interstitialAd != null
     }
 
+    private const val INTERSTITIAL_COOLDOWN_MS = 3L * 60L * 1000L // 3 minutes minimum between interstitials
+    private const val INTERSTITIAL_MIN_ACTIONS = 3 // minimum 3 operations between interstitials
+    @Volatile
+    private var lastInterstitialShownAtMs: Long = 0L
+    @Volatile
+    private var actionsSinceLastInterstitial: Int = 0
+
+    internal fun resetInterstitialThrottleForTesting() {
+        lastInterstitialShownAtMs = 0L
+        actionsSinceLastInterstitial = 0
+    }
+
+    internal fun recordInterstitialShownForTesting(nowMs: Long) {
+        lastInterstitialShownAtMs = nowMs
+        actionsSinceLastInterstitial = 0
+    }
+
+    /**
+     * Checks Section 6 interstitial frequency rules:
+     * - Never when ads are disabled (active subscription)
+     * - Never more than once every 3 minutes AND every 3 operations
+     */
+    fun canShowInterstitialNow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (adsDisabled.get()) return false
+        actionsSinceLastInterstitial++
+        val enoughActions = actionsSinceLastInterstitial >= INTERSTITIAL_MIN_ACTIONS
+        val enoughTime = lastInterstitialShownAtMs == 0L || (nowMs - lastInterstitialShownAtMs) >= INTERSTITIAL_COOLDOWN_MS
+        return enoughActions && enoughTime
+    }
+
     /**
      * عرض الإعلان البيني (Interstitial) بأمان عند الانتقال بين الشاشات أو نجاح العمليات.
      * @param activity شاشة التطبيق الحالية (Activity).
@@ -201,18 +231,19 @@ object AdMobManager {
      */
     fun showInterstitial(activity: Activity?, onAdClosed: () -> Unit = {}) {
         try {
-            if (adsDisabled.get()) {
+            if (adsDisabled.get() || !canShowInterstitialNow()) {
                 onAdClosed()
                 return
             }
             val ad = interstitialAd
             if (ad != null && activity != null && !activity.isFinishing && !activity.isDestroyed) {
                 Log.d("AdMobManager", "INTERSTITIAL_SHOW")
+                lastInterstitialShownAtMs = System.currentTimeMillis()
+                actionsSinceLastInterstitial = 0
                 ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                     override fun onAdDismissedFullScreenContent() {
                         Log.d("AdMobManager", "INTERSTITIAL_DISMISSED")
                         interstitialAd = null
-                        // تحميل الإعلان التالي فوراً في الخلفية ليكون جاهزاً للاستخدام القادم
                         loadInterstitial(activity)
                         onAdClosed()
                     }

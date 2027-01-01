@@ -200,7 +200,7 @@ enum class MessageTemplateId(
     // الحساب والإدارة
     ADMIN_NOTIFICATION(
         channel = MessageChannel.IN_APP_AND_OPTIONAL_SMS,
-        titleArabic = "📢 إشعار من إدارة حساب العامل الذكي",
+        titleArabic = "📢 إشعار من فريق تطبيق حساب العامل الذكي",
         requiredVars = setOf("MESSAGE_BODY"),
         optionalVars = setOf("DATE")
     ),
@@ -312,12 +312,10 @@ sealed class MessageRenderResult {
  * - يمنع تمامًا عرض أي placeholder غير مستبدل مثل {CODE} أو {APP_LINK}.
  */
 object MessageTemplateCatalog {
-    const val SIGNATURE = "إدارة حساب العامل الذكي"
+    const val SIGNATURE = "فريق تطبيق حساب العامل الذكي"
     const val APP_NAME = "حساب العامل الذكي"
 
     private val PLACEHOLDER_REGEX = Regex("""\{([A-Za-z0-9_]+)\}""")
-    // القاعدة تستخدم {{?KEY}}...{{/KEY}} بينما الكتالوج المحلي كان يقرأ {{#KEY}} فقط،
-    // فكانت المقاطع الشرطية تظهر حرفياً في الرسالة. نقبل الصيغتين معاً.
     private val CONDITIONAL_BLOCK_REGEX = Regex("""\{\{[#?]([A-Za-z0-9_]+)\}\}(.*?)\{\{/\1\}\}""", RegexOption.DOT_MATCHES_ALL)
     private val URL_REGEX = Regex("""^https?://[^\s{}]+$""", RegexOption.IGNORE_CASE)
     private val OTP_SECRET_REGEX = Regex("""\b\d{4,8}\b""")
@@ -551,7 +549,10 @@ object MessageTemplateCatalog {
     }
 
     fun containsUnresolvedPlaceholder(text: String): Boolean =
-        PLACEHOLDER_REGEX.containsMatchIn(text) || text.contains("{{#") || text.contains("{{/")
+        PLACEHOLDER_REGEX.containsMatchIn(text) ||
+            text.contains("{{#") ||
+            text.contains("{{?") ||
+            text.contains("{{/")
 
     /**
      * صياغة صارمة لرسائل OTP من القالب المركزي في public.message_templates فقط.
@@ -637,7 +638,7 @@ object MessageTemplateCatalog {
 
     /**
      * يصيغ صف قالب مركزي قادم من Supabase حرفيًا (بنفس الكلمات وترتيب الأسطر والفواصل).
-     * يعالج المقاطع الشرطية {{#VAR}}...{{/VAR}} ويحذف أسطر المتغيرات الاختيارية الفارغة فقط.
+     * يعالج المقاطع الشرطية {{#VAR}}...{{/VAR}} و {{?VAR}}...{{/VAR}} ويحذف أسطر المتغيرات الاختيارية الفارغة فقط.
      */
     fun renderCentralTemplate(
         template: CentralMessageTemplate,
@@ -738,7 +739,7 @@ object MessageTemplateCatalog {
         requiredKeys: Set<String>,
         isOtpTemplate: Boolean
     ): String {
-        // 1) معالجة المقاطع الشرطية {{?KEY}}...{{/KEY}} (وصيغة {{#KEY}} القديمة)
+        // 1) معالجة المقاطع الشرطية {{#KEY}}...{{/KEY}} و {{?KEY}}...{{/KEY}}
         var working = CONDITIONAL_BLOCK_REGEX.replace(rawTemplate.replace("\r\n", "\n").replace("\r", "\n")) { match ->
             val key = match.groupValues[1].uppercase(Locale.US)
             val block = match.groupValues[2]
@@ -912,7 +913,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.REFERRAL_REWARD_PENDING -> signed(
             """
-            ⏳ طلب مكافأة الدعوة الخاصة بالرمز (${v["REFERRAL_CODE"]}) مسجّل وقيد المراجعة من الإدارة.
+            ⏳ طلب مكافأة الدعوة الخاصة بالرمز (${v["REFERRAL_CODE"]}) مسجّل وقيد المراجعة في تطبيق $APP_NAME.
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             📌 لا تُعد المكافأة ممنوحة حتى يتم اعتمادها رسميًا.
             """.trimIndent()
@@ -933,7 +934,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.REFERRAL_REWARD_REJECTED -> signed(
             """
-            ⚠️ نحيطك علمًا بتعذر اعتماد مكافأة الدعوة${optInline(v["REFERRAL_CODE"]) { " للرمز ($it)" }}.
+            ⚠️ نحيطك علمًا بتعذر اعتماد مكافأة الدعوة${optInline(v["REFERRAL_CODE"]) { " للرمز ($it)" }} في تطبيق $APP_NAME.
             • السبب: ${v["REASON"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()
@@ -1062,7 +1063,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.NEW_DEVICE_LOGIN -> signed(
             """
-            🛡️ تنبيه أمني: تم تسجيل دخول إلى حسابك من جهاز جديد.
+            🛡️ تنبيه أمني: تم تسجيل دخول إلى حسابك في تطبيق $APP_NAME من جهاز جديد.
             • الجهاز: ${v["DEVICE_NAME"]}
             📅 الوقت: ${v["DATE"]}
             ${optLine(v["LOCATION"]) { "📍 الموقع التقريبي: $it" }}
@@ -1080,14 +1081,14 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.SYNC_SUCCESS -> signed(
             """
-            ☁️ تمت مزامنة بياناتك بنجاح (${v["OPERATIONS_COUNT"]} عملية).
+            ☁️ تمت مزامنة بياناتك في تطبيق $APP_NAME بنجاح (${v["OPERATIONS_COUNT"]} عملية).
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()
         )
 
         MessageTemplateId.SYNC_FAILED -> signed(
             """
-            ⚠️ تعذرت المزامنة مؤقتًا، وتم حفظ بياناتك للمحاولة التلقائية لاحقًا.
+            ⚠️ تعذرت المزامنة مؤقتًا في تطبيق $APP_NAME، وتم حفظ بياناتك للمحاولة التلقائية لاحقًا.
             • السبب: ${v["REASON"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()
@@ -1095,7 +1096,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.BACKUP_CREATED -> signed(
             """
-            💾 تم إنشاء النسخة الاحتياطية بنجاح.
+            💾 تم إنشاء النسخة الاحتياطية في تطبيق $APP_NAME بنجاح.
             • عدد العمال: ${v["WORKERS_COUNT"]}
             • الحجم: ${v["FILE_SIZE"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
@@ -1104,7 +1105,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.BACKUP_RESTORED -> signed(
             """
-            ✅ تمت استعادة النسخة الاحتياطية بنجاح دون تكرار السجلات.
+            ✅ تمت استعادة النسخة الاحتياطية في تطبيق $APP_NAME بنجاح دون تكرار السجلات.
             • عدد العمال: ${v["WORKERS_COUNT"]}
             • عدد العمليات: ${v["OPERATIONS_COUNT"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
@@ -1113,7 +1114,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.BACKUP_RESTORE_FAILED -> signed(
             """
-            ❌ فشلت عملية استعادة النسخة الاحتياطية.
+            ❌ فشلت عملية استعادة النسخة الاحتياطية في تطبيق $APP_NAME.
             • السبب: ${v["REASON"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()
@@ -1121,7 +1122,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.DEVICE_LINKED -> signed(
             """
-            🔗 تم ربط الجهاز بنجاح بحسابك.
+            🔗 تم ربط الجهاز بنجاح بحسابك في تطبيق $APP_NAME.
             • الجهاز: ${v["DEVICE_NAME"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()
@@ -1129,7 +1130,7 @@ object MessageTemplateCatalog {
 
         MessageTemplateId.DEVICE_UNLINKED -> signed(
             """
-            🔓 تم إلغاء ربط الجهاز من حسابك.
+            🔓 تم إلغاء ربط الجهاز من حسابك في تطبيق $APP_NAME.
             • الجهاز: ${v["DEVICE_NAME"]}
             ${optLine(v["DATE"]) { "📅 التاريخ: $it" }}
             """.trimIndent()

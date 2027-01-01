@@ -21,6 +21,7 @@ import com.example.sync.DeviceMetadata
 import com.example.sync.LocalAccountEntity
 import com.example.sync.LocalInstallEventEntity
 import com.example.sync.RecoveredCloudData
+import com.example.sync.ResolvedOAuthSession
 import com.example.sync.ServerAccountStatus
 import com.example.sync.SupabaseClient
 import com.example.sync.SupabaseSession
@@ -58,6 +59,7 @@ class GoogleOAuthSignInTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.deleteDatabase("core_sync_database")
@@ -81,6 +83,7 @@ class GoogleOAuthSignInTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     private fun buildJwtWithClaims(sub: String, email: String, fullName: String = "أحمد علي"): String {
@@ -140,8 +143,29 @@ class GoogleOAuthSignInTest {
         var bootstrapCalledWithEmail = ""
         var bootstrapCalledWithAuthUid = ""
         var pullCalledWithAuthUid = ""
+        val pkceSession = SupabaseSession(
+            accessToken = jwt,
+            refreshToken = "google-refresh-99",
+            userId = "google-auth-uid-99",
+            expiresAtMs = nowMs + 3_600_000L,
+            isAnonymous = false,
+            email = "ahmed.google@gmail.com"
+        )
+        var exchangedCode = ""
+        var exchangedVerifier = ""
 
         val oauthTransport = object : FakeSupabaseTransport() {
+            override suspend fun exchangeOAuthCodeForSession(
+                context: Context,
+                authCode: String,
+                codeVerifier: String
+            ): TransportCallResult<ResolvedOAuthSession> {
+                exchangedCode = authCode
+                exchangedVerifier = codeVerifier
+                SupabaseClient.saveSession(context, pkceSession)
+                return TransportCallResult.Success(ResolvedOAuthSession(pkceSession, "أحمد قحطان"))
+            }
+
             override suspend fun bootstrapOfflineAccount(
                 context: Context,
                 session: SupabaseSession,
@@ -237,11 +261,13 @@ class GoogleOAuthSignInTest {
 
         SyncManager.setTestHooks(testTransport = oauthTransport, isOnline = { true }, wallClock = { nowMs })
 
-        val redirectUri = Uri.parse(
-            "smartworker://auth/callback#access_token=$jwt&refresh_token=google-refresh-99&expires_in=3600&token_type=bearer"
-        )
+        // Start PKCE flow so local encrypted code_verifier is stored
+        SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
+        val redirectUri = Uri.parse("smartworker://auth/callback?code=pkce-auth-code-99")
         val result = SyncManager.completeGoogleSignIn(context, redirectUri)
 
+        assertEquals("pkce-auth-code-99", exchangedCode)
+        assertTrue("PKCE verifier must be non-blank", exchangedVerifier.isNotBlank())
         assertTrue("Expected Success but got $result", result is AuthActionResult.Success)
         val ok = result as AuthActionResult.Success
         assertEquals(1, ok.recoveredWorkersCount)
@@ -299,12 +325,19 @@ class GoogleOAuthSignInTest {
         assertTrue((serverErr as AuthActionResult.Error).message.contains("Provider+not+configured") ||
             serverErr.message.contains("Provider not configured"))
 
-        val missingTokens = SyncManager.completeGoogleSignIn(
+        val missingCode = SyncManager.completeGoogleSignIn(
             context,
             Uri.parse("smartworker://auth/callback#expires_in=3600")
         )
-        assertTrue(missingTokens is AuthActionResult.Error)
-        assertTrue((missingTokens as AuthActionResult.Error).message.contains("access_token"))
+        assertTrue(missingCode is AuthActionResult.Error)
+        assertTrue((missingCode as AuthActionResult.Error).message.contains("OAUTH-PKCE-CODE-MISSING"))
+
+        val injectedToken = SyncManager.completeGoogleSignIn(
+            context,
+            Uri.parse("smartworker://auth/callback#access_token=evil&refresh_token=evil&expires_in=3600")
+        )
+        assertTrue(injectedToken is AuthActionResult.Error)
+        assertTrue((injectedToken as AuthActionResult.Error).message.contains("OAUTH-TOKEN-IN-URI-BLOCKED"))
     }
 
     @Test
@@ -315,7 +348,24 @@ class GoogleOAuthSignInTest {
             email = "vm.google@gmail.com",
             fullName = "سعيد العامري"
         )
+        val vmSession = SupabaseSession(
+            accessToken = jwt,
+            refreshToken = "vm-refresh-1",
+            userId = "vm-google-uid-1",
+            expiresAtMs = nowMs + 3_600_000L,
+            isAnonymous = false,
+            email = "vm.google@gmail.com"
+        )
         val transport = object : FakeSupabaseTransport() {
+            override suspend fun exchangeOAuthCodeForSession(
+                context: Context,
+                authCode: String,
+                codeVerifier: String
+            ): TransportCallResult<ResolvedOAuthSession> {
+                SupabaseClient.saveSession(context, vmSession)
+                return TransportCallResult.Success(ResolvedOAuthSession(vmSession, "سعيد العامري"))
+            }
+
             override suspend fun pullUserCloudData(
                 context: Context,
                 session: SupabaseSession
@@ -337,11 +387,12 @@ class GoogleOAuthSignInTest {
             }
         }
         SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
+        SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
 
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = SalaryViewModel(app).also { createdViewModels.add(it) }
         vm.completeGoogleSignIn(
-            Uri.parse("smartworker://auth/callback#access_token=$jwt&refresh_token=vm-refresh-1&expires_in=3600")
+            Uri.parse("smartworker://auth/callback?code=vm-pkce-code-1")
         )
 
         val deadline = System.currentTimeMillis() + 5_000L

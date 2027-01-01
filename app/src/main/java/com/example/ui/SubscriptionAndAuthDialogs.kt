@@ -65,6 +65,7 @@ import com.example.viewmodel.PhoneOtpUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private enum class CloudAuthMethodSection {
     EMAIL,
@@ -114,15 +115,8 @@ fun CloudAuthDialog(
     onDismiss: () -> Unit
 ) {
     var isSignInMode by remember(initialSignInMode) { mutableStateOf(initialSignInMode) }
-    var selectedSection by remember {
-        mutableStateOf(
-            if (phoneOtpState.step != PhoneOtpStep.ENTER_PHONE) {
-                CloudAuthMethodSection.PHONE
-            } else {
-                CloudAuthMethodSection.EMAIL
-            }
-        )
-    }
+    // Batch 2 Section 4.1 & Screen 15: Email + Password (and Google) only — NO phone OTP tab.
+    var selectedSection by remember { mutableStateOf(CloudAuthMethodSection.EMAIL) }
     var name by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
     var emailOrPhone by remember(account?.email) {
         mutableStateOf(account?.email.orEmpty())
@@ -319,11 +313,9 @@ fun CloudAuthDialog(
                     }
                 }
 
-                // Compact 3-way segmented method switcher (always visible, zero scroll-jank)
                 val colors = LocalAppColors.current
                 val methodTabs = listOf(
-                    Triple(CloudAuthMethodSection.EMAIL, "البريد", Icons.Default.AlternateEmail),
-                    Triple(CloudAuthMethodSection.PHONE, "الهاتف", Icons.Default.PhoneAndroid),
+                    Triple(CloudAuthMethodSection.EMAIL, "البريد الإلكتروني", Icons.Default.AlternateEmail),
                     Triple(CloudAuthMethodSection.GOOGLE, "Google", Icons.Default.AccountCircle)
                 )
                 Surface(
@@ -340,10 +332,7 @@ fun CloudAuthDialog(
                     ) {
                         methodTabs.forEach { (section, label, icon) ->
                             val isSelected = selectedSection == section
-                            val accent = when (section) {
-                                CloudAuthMethodSection.PHONE -> EmeraldGreen
-                                else -> EarnedBlue
-                            }
+                            val accent = EmeraldGreen
                             val tag = when (section) {
                                 CloudAuthMethodSection.EMAIL -> "auth_method_email_card"
                                 CloudAuthMethodSection.PHONE -> "auth_method_phone_card"
@@ -877,7 +866,7 @@ fun SubscriptionPaywallDialog(
     val remainingDays = remember(account?.accountStatus, account?.accessUntil, account?.trialEndsAt, account?.graceDays) {
         SyncManager.remainingTrialOrAccessDays(context, account)
     }
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
 
     var selectedPlanForTransfer by remember { mutableStateOf<CachedPlanEntity?>(null) }
     var transferReference by remember { mutableStateOf("") }
@@ -886,6 +875,9 @@ fun SubscriptionPaywallDialog(
     var lastQueuedOffline by remember { mutableStateOf(false) }
     var whatsappLaunchFailed by remember { mutableStateOf(false) }
     var showCustomEnterpriseDialog by remember { mutableStateOf(false) }
+    val redeemScope = rememberCoroutineScope()
+    var isRedeemingCode by remember { mutableStateOf(false) }
+    var activationCodeSucceeded by remember { mutableStateOf(false) }
 
     fun openWhatsAppUrl(url: String) {
         try {
@@ -958,43 +950,37 @@ fun SubscriptionPaywallDialog(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "الاشتراك وصلاحيات الحساب",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.text
-                    )
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("paywall_close_button")
-                    ) {
-                        Text("إغلاق (عرض فقط)", color = LocalAppColors.current.textSub)
-                    }
-                }
+                // Batch 2 Section 5: Three equal-weight doors (NO "مساعدة" link, NO hardcoded prices!)
+                var activeDoor by remember { mutableStateOf(0) } // 0 = Play, 1 = Code, 2 = Request
+                var activationCodeInput by remember { mutableStateOf("") }
+                var activationCodeMsg by remember { mutableStateOf<String?>(null) }
+                var requestName by remember(account?.displayName) { mutableStateOf(account?.displayName.orEmpty()) }
+                var requestNote by remember { mutableStateOf("") }
 
-                // Status Hero Box
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(bannerColor.copy(alpha = 0.22f), bannerColor.copy(alpha = 0.08f))
-                            ),
-                            shape = RoundedCornerShape(18.dp)
-                        )
-                        .padding(16.dp)
+                BrandModalSheetHeader(
+                    title = "الباقات والاشتراك",
+                    subtitle = "اختر طريقة التفعيل المناسبة لك",
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "paywall_close_button"
+                )
+
+                // Status Hero Card
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = com.example.ui.theme.LocalBrandColors.current.card,
+                    border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.65f))
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = bannerColor)
+                            Icon(Icons.Default.WorkspacePremium, contentDescription = null, tint = bannerColor, modifier = Modifier.size(20.dp))
                             Text(
                                 text = statusTitle,
                                 fontWeight = FontWeight.Bold,
@@ -1009,12 +995,271 @@ fun SubscriptionPaywallDialog(
                         )
                         if (account != null) {
                             val isEntAcc = account.accountTier.equals(AccountTier.ENTERPRISE, ignoreCase = true)
-                            val tierDesc = if (isEntAcc) "حساب مؤسسة (${account.maxWorkers} عمال)" else "حساب فردي (عامل واحد)"
+                            val tierDesc = if (isEntAcc) "حساب مؤسسة (${account.maxWorkers} مقاعد)" else "حساب فردي"
                             Text(
-                                text = "$tierDesc • انتهاء الصلاحية: ${dayFmt.format(Date(account.accessUntil))}",
+                                text = "$tierDesc · حتى ${BrandFormat.formatDate(account.accessUntil)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.textMuted
                             )
+                        }
+                    }
+                }
+
+                // Three Equal-Weight Doors (Section 5)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("subscription_three_doors_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple(0, "Google Play", Icons.Default.Shop),
+                        Triple(1, "كود تفعيل", Icons.Default.VpnKey),
+                        Triple(2, "طلب تفعيل", Icons.Default.Chat)
+                    ).forEach { (doorIdx, doorLabel, doorIcon) ->
+                        val selected = activeDoor == doorIdx
+                        val brand = com.example.ui.theme.LocalBrandColors.current
+                        Surface(
+                            onClick = { activeDoor = doorIdx },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) brand.primary.copy(alpha = 0.14f) else brand.cardAlt,
+                            border = BorderStroke(1.dp, if (selected) brand.primary else brand.divider),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 66.dp)
+                                .testTag("subscription_door_$doorIdx")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = doorIcon,
+                                    contentDescription = doorLabel,
+                                    tint = if (selected) brand.primary else brand.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = doorLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) brand.primary else brand.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (activeDoor) {
+                    0 -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                            border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "اشترك عبر Google Play",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "الأسعار تُعرض مباشرة من متجر Google Play فور توفر الفوترة.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.textSub
+                                )
+                                BrandPrimaryPillButton(
+                                    text = "قريباً عبر Google Play",
+                                    onClick = {},
+                                    enabled = false,
+                                    testTag = "play_billing_coming_soon_button"
+                                )
+                            }
+                        }
+                    }
+                    1 -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                            border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "لدي كود تفعيل (اليمن فقط)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                Text(
+                                    text = "يحمل الكود عدد المقاعد والمدة (مثال: +3 مقاعد لمدة 4 أشهر)، ويُستخدم مرة واحدة.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = LocalAppColors.current.textSub
+                                )
+                                OutlinedTextField(
+                                    value = activationCodeInput,
+                                    onValueChange = {
+                                        activationCodeInput = it.uppercase(Locale.US)
+                                        activationCodeMsg = null
+                                        activationCodeSucceeded = false
+                                    },
+                                    label = { Text("كود التفعيل") },
+                                    singleLine = true,
+                                    enabled = !isRedeemingCode,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("activation_code_input")
+                                )
+                                if (!activationCodeMsg.isNullOrBlank()) {
+                                    Text(
+                                        text = activationCodeMsg!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (activationCodeSucceeded) EmeraldGreen else CrimsonRed,
+                                        modifier = Modifier.testTag("activation_code_status_message")
+                                    )
+                                }
+                                if (isRedeemingCode) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = EmeraldGreen
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "جارٍ التحقق من كود التفعيل...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textSub
+                                        )
+                                    }
+                                }
+                                BrandPrimaryPillButton(
+                                    text = if (isRedeemingCode) "جارٍ التطبيق..." else "تطبيق الكود",
+                                    enabled = !isRedeemingCode,
+                                    onClick = {
+                                        val codeToRedeem = activationCodeInput.trim()
+                                        if (codeToRedeem.isBlank()) {
+                                            activationCodeSucceeded = false
+                                            activationCodeMsg = "أدخل كود التفعيل الصادر من الإدارة أولاً."
+                                        } else {
+                                            isRedeemingCode = true
+                                            activationCodeMsg = null
+                                            redeemScope.launch {
+                                                val result = SupabaseClient.redeemActivationCode(context, codeToRedeem)
+                                                isRedeemingCode = false
+                                                activationCodeSucceeded = result.ok
+                                                activationCodeMsg = result.messageAr
+                                                if (result.ok) {
+                                                    activationCodeInput = ""
+                                                    onRefreshStatus()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    testTag = "apply_activation_code_button"
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                            border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "اطلب تفعيل حسابك",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LocalAppColors.current.text
+                                )
+                                OutlinedTextField(
+                                    value = requestName,
+                                    onValueChange = { requestName = it },
+                                    label = { Text("الاسم أو اسم المؤسسة") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = requestNote,
+                                    onValueChange = { requestNote = it },
+                                    label = { Text("نوع الباقة أو عدد المقاعد المطلوبة") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                BrandPrimaryPillButton(
+                                    text = "إرسال الطلب عبر واتساب الإدارة",
+                                    onClick = {
+                                        val msg = Uri.encode("طلب تفعيل اشتراك — الاسم: ${requestName.ifBlank { "عميل" }} — التفاصيل: ${requestNote.ifBlank { "باقة فردية/مؤسسة" }}")
+                                        val waNum = SyncManager.normalizeWhatsappDigits(account?.adminWhatsappNumber)
+                                        openWhatsAppUrl("https://wa.me/$waNum?text=$msg")
+                                    },
+                                    testTag = "request_activation_whatsapp_button"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Section 5 Plan Matrix (NO hardcoded prices!)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "مقارنة الباقات",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.text
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                        border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("المجاني — الفرد (بلا نهاية · بلا بطاقة)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = LocalAppColors.current.text)
+                            Text("يعمل بلا إنترنت · إعلانات ظاهرة · كشف بعلامة مائية بلا رقم نسخة · بلا نسخة سحابية أو إقفال فترة أو راتب متغير أو صرفية تلقائية.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                        border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.primary.copy(alpha = 0.6f))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("المشترك — الفرد", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = com.example.ui.theme.LocalBrandColors.current.primary)
+                            Text("بلا إعلانات · كشف بلا علامة مائية مع تاريخ الطباعة ورقم النسخة · إقفال الفترة · نسخة سحابية واستعادة · دعم استعادة الحساب · راتب متغير · صرفية تلقائية · مقعدان إضافيان.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.theme.LocalBrandColors.current.cardAlt,
+                        border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("المؤسسات (5 / 10 / 20 / بلا حدود)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = LocalAppColors.current.text)
+                            Text("جميع مميزات الفرد المشترك + إدارة العمال. باقة «بلا حدود» بالأكواد فقط مع دعم فني. لا شراء مقاعد داخل التطبيق — تُفتح المقاعد الإضافية عبر الإدارة (+1/+2 لباقتي 5 و10، حتى +5 لباقة 20).", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.textSub)
                         }
                     }
                 }
@@ -1027,7 +1272,7 @@ fun SubscriptionPaywallDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "اختر باقة الاشتراك (الدفع بالتحويل البنكي / الحوالة)",
+                            text = "الباقات المتاحة من الخادم",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = LocalAppColors.current.text,

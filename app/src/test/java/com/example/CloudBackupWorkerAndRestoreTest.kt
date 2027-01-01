@@ -386,4 +386,50 @@ class CloudBackupWorkerAndRestoreTest {
         assertNull(plan.operationsLimit)
         assertEquals("", plan.features)
     }
+
+    @Test
+    fun metadataRpc404_surfacesPermanentErrorInsteadOfSilentSuccess() = runBlocking(Dispatchers.IO) {
+        val nowMs = 1_762_700_000_000L
+        SyncManager.ensureInitializedOffline(context)
+        seedWorker(workerName = "عامل اختبار النسخ", salary = 120_000.0, startWorkDate = nowMs - 86_400_000L)
+        CloudBackupManager.resetStatusForTests(context)
+
+        val session = SupabaseSession(
+            accessToken = "header.payload.sig",
+            refreshToken = "refresh-404",
+            userId = "auth-cloud-404",
+            expiresAtMs = nowMs + 3_600_000L,
+            isAnonymous = false,
+            email = "cloud404@gmail.com"
+        )
+        val missingRpcTransport = object : FakeSupabaseTransport() {
+            override suspend fun ensureSession(context: Context): TransportCallResult<SupabaseSession> =
+                TransportCallResult.Success(session)
+
+            override suspend fun uploadCloudBackupBytes(
+                context: Context,
+                session: SupabaseSession,
+                objectPath: String,
+                bytes: ByteArray
+            ): TransportCallResult<String> = TransportCallResult.Success(objectPath)
+
+            override suspend fun recordCloudBackupMetadata(
+                context: Context,
+                session: SupabaseSession,
+                objectPath: String,
+                status: String,
+                errorMessage: String,
+                sizeBytes: Long,
+                backupAtMs: Long
+            ): TransportCallResult<Boolean> =
+                TransportCallResult.HttpError(404, "Could not find the function public.record_cloud_backup_metadata", isRetryable = false)
+        }
+        SyncManager.setTestHooks(testTransport = missingRpcTransport, isOnline = { true }, wallClock = { nowMs })
+        val outcome = CloudBackupManager.performCloudBackup(context, force = true)
+        assertTrue("Expected PermanentError on HTTP 404 metadata RPC, got $outcome", outcome is CloudBackupOutcome.PermanentError)
+        val msg = (outcome as CloudBackupOutcome.PermanentError).message
+        assertTrue("Error message must mention HTTP 404, got: $msg", msg.contains("404"))
+        val savedStatus = CloudBackupManager.getCurrentStatus(context)
+        assertEquals("FAILED", savedStatus.status)
+    }
 }

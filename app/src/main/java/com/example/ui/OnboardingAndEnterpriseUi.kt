@@ -76,13 +76,7 @@ fun AccountTypeOnboardingScreen(
         ) {
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Hero transparent brand logo with subtle theme-adaptive glow
-            com.example.ui.theme.AppOfficialLogo(
-                size = 96.dp,
-                showSoftGlow = true,
-                useSubtleContainer = false,
-                contentDescription = "شعار حساب العامل الذكي"
-            )
+            BrandLogoMark(width = 72.dp, height = 46.dp)
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -90,14 +84,14 @@ fun AccountTypeOnboardingScreen(
                 modifier = Modifier.padding(horizontal = 8.dp)
             ) {
                 Text(
-                    text = "حساب العامل الذكي",
+                    text = "اختيار الخطة",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = colors.text,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "اختر نوع حسابك للبدء بتجربة مجانية مباشرة أو سجّل دخولك لمزامنة بياناتك بأمان.",
+                    text = "تطبيق حساب العامل الذكي — مقارنة الباقة الفردية وحساب المؤسسة.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSub,
                     textAlign = TextAlign.Center
@@ -106,15 +100,14 @@ fun AccountTypeOnboardingScreen(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            // Account Type Selection Cards
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 AccountTypeOptionCard(
-                    title = "حساب فردي",
-                    subtitle = "لإدارة راتب ومصروفات وكشف حساب عامل واحد بسهولة ووضوح.",
-                    badgeText = "حتى ${trialPolicy.individualMaxWorkers} موظف",
+                    title = "الحساب الفردي",
+                    subtitle = "يعمل بلا إنترنت · بلا حد للعمليات · الترقية تزيل الإعلانات والعلامة المائية وتفتح النسخ السحابي.",
+                    badgeText = "مجاني أو مشترك",
                     icon = Icons.Default.Person,
                     accentColor = EmeraldGreen,
                     selected = !isEnterpriseSelected,
@@ -125,9 +118,9 @@ fun AccountTypeOnboardingScreen(
                 )
 
                 AccountTypeOptionCard(
-                    title = "حساب مؤسسة",
-                    subtitle = "لإدارة عدة موظفين بأرقام وظيفية مستقلة وإعدادات الشركة والتقارير.",
-                    badgeText = "حتى ${trialPolicy.enterpriseMaxWorkers} موظفين",
+                    title = "حساب المؤسسة",
+                    subtitle = "5 / 10 / 20 / بلا حدود · إدارة العمال وجميع مزايا المشترك الفردي. الأسعار عبر المتجر أو الأكواد فقط.",
+                    badgeText = "5 إلى بلا حدود",
                     icon = Icons.Default.Business,
                     accentColor = EarnedBlue,
                     selected = isEnterpriseSelected,
@@ -138,86 +131,19 @@ fun AccountTypeOnboardingScreen(
                 )
             }
 
-            if (isTierLocked) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = AmberOrange.copy(alpha = if (isDark) 0.14f else 0.10f),
-                    border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = AmberOrange,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "تم تثبيت نوع الحساب بعد بدء التجربة المجانية لمنع تجاوز الحدود.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isDark) AmberOrange else colors.text
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(4.dp))
 
-            // Compact Trial Info Pill
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = if (isDark) EarnedBlue.copy(alpha = 0.10f) else EarnedBlue.copy(alpha = 0.06f),
-                border = BorderStroke(1.dp, EarnedBlue.copy(alpha = if (isDark) 0.25f else 0.16f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = EarnedBlue,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "التجربة المجانية: ${trialPolicy.trialDurationDays} أيام أو ${trialPolicy.trialOperationsLimit} عملية، ويمكنك الترقية لاحقاً دون فقدان بياناتك.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSub
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(2.dp))
-
-            // Primary CTA
-            Button(
+            BrandPrimaryPillButton(
+                text = "قريباً",
+                onClick = {},
+                enabled = false,
+                testTag = "start_free_trial_button"
+            )
+            BrandOutlinedPillButton(
+                text = "متابعة بالنسخة المحلية",
                 onClick = { onStartFreeTrial(selectedTier) },
-                colors = ButtonDefaults.buttonColors(containerColor = primaryAccent),
-                shape = RoundedCornerShape(16.dp),
-                elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .testTag("start_free_trial_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "ابدأ التجربة المجانية",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
+                testTag = "continue_local_plan_button"
+            )
 
             // Secondary Cloud Auth Action
             OutlinedButton(

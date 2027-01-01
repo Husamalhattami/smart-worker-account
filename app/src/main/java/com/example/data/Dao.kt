@@ -44,6 +44,9 @@ interface TransactionDao {
     @Query("UPDATE transactions SET syncState = 'SYNCED' WHERE clientUuid IN (:clientUuids)")
     suspend fun markTransactionsSynced(clientUuids: List<String>)
 
+    @Query("UPDATE transactions SET lockedClosureUuid = NULL WHERE lockedClosureUuid = :closureUuid")
+    suspend fun clearLockedClosureUuid(closureUuid: String)
+
     @Delete
     suspend fun deleteTransaction(transaction: Transaction)
 
@@ -247,6 +250,9 @@ interface AccountClosureDao {
 
     @Query("UPDATE account_closures SET syncState = :syncState WHERE clientUuid = :clientUuid")
     suspend fun updateSyncState(clientUuid: String, syncState: String)
+
+    @Query("UPDATE account_closures SET isLocked = 0 WHERE clientUuid = :clientUuid")
+    suspend fun markClosureReopened(clientUuid: String)
 
     @Query("DELETE FROM account_closures")
     suspend fun deleteAll()

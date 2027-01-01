@@ -135,8 +135,7 @@ class UiPolishAndSyncStatesTest {
             )
         }
         composeRule.onNodeWithText("مباشرة داخل التطبيق بكلمة المرور — لا يفتح المتصفح").assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_method_phone_card").performClick()
-        composeRule.onNodeWithTag("auth_phone_local_input").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_method_phone_card").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("auth_method_google_card").performClick()
         composeRule.onNodeWithTag("auth_google_signin_button").performScrollTo().assertIsDisplayed()
     }

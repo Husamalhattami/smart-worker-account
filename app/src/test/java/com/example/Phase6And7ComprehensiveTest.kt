@@ -199,11 +199,11 @@ class Phase6And7ComprehensiveTest {
         // Completed days: Sat 19, Sun 20, Mon 21, Tue 22, Wed 23, Thu 24, Fri 25 = 7 days
         // Today (Sat 26) is Option A pending!
         assertEquals(12_000.0, metrics.todayPendingEarned, 0.01)
-        // Absence count only counts financial (withSpending=true): 3/6 = 0.5 day
-        assertEquals(0.5, metrics.absenceCount, 0.01)
-        // Earned accumulated: (7 - 0.5) * 12,000 = 78,000
-        assertEquals(78_000.0, metrics.accumulatedEarned, 0.01)
-        assertEquals(78_000.0, metrics.netBalance, 0.01)
+        // V-025: Both unauthorized absences (regardless of withSpending or schedule hours) deduct 1 full day each = 2.0 days
+        assertEquals(2.0, metrics.absenceCount, 0.01)
+        // Earned accumulated: (7 - 2) * 12,000 = 60,000
+        assertEquals(60_000.0, metrics.accumulatedEarned, 0.01)
+        assertEquals(60_000.0, metrics.netBalance, 0.01)
 
         // Verify different salary history rate before/after works alongside schedule
         val histories = listOf(
@@ -217,8 +217,8 @@ class Phase6And7ComprehensiveTest {
             nowMs = nowMs,
             weeklySchedules = schedules
         )
-        // Days 19..23 (5 days * 12,000 = 60,000) + Day 24 (6,000) + Day 25 (6,000 - 3,000 for 3h of 6h = 3,000) = 69,000
-        assertEquals(69_000.0, metricsWithHistory.accumulatedEarned, 0.01)
+        // Days 19..23 (5*12k = 60k) + Day 24 (6k) + Day 25 (6k) - 12k (first abs on earlier rate) - 6k (Fri abs on 6k rate) = 54,000
+        assertEquals(54_000.0, metricsWithHistory.accumulatedEarned, 0.01)
         assertEquals(6_000.0, metricsWithHistory.todayPendingEarned, 0.01)
     }
 
@@ -315,9 +315,9 @@ class Phase6And7ComprehensiveTest {
 
         assertTrue("HTML must declare RTL direction", html.contains("dir=\"rtl\"") || html.contains("dir='rtl'"))
         assertTrue("HTML must include pre-settlement history", html.contains("تصفية سابقة"))
-        assertTrue("HTML must reflect 6,000 deduction for 3h Friday absence", html.contains("6,000") || html.contains("6000"))
+        assertTrue("V-025: HTML must reflect full-day 12,000 deduction for unauthorized Friday absence", html.contains("12,000") || html.contains("12000"))
         assertTrue("HTML must include financial Friday absence", html.contains("غياب جمعة مالي"))
-        assertFalse("HTML must exclude without-spending absence completely", html.contains("غياب بدون صرفية مخفي"))
+        assertTrue("V-025: HTML must include unauthorized absence for engine parity", html.contains("غياب بدون صرفية مخفي"))
     }
 
     @Test

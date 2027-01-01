@@ -132,8 +132,8 @@ fun AccountSyncDialog(
     val maxWorkers = remember(account?.accountTier, account?.maxWorkers) {
         account?.let { SyncManager.getMaxAllowedWorkers(it) } ?: 1
     }
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")) }
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy · hh:mm a", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
 
     val primaryEmail = remember(account?.email) {
         InviteReferralHelper.sanitizeRealEmail(account?.email)
@@ -210,60 +210,17 @@ fun AccountSyncDialog(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = statusColor.copy(alpha = 0.14f)
-                        ) {
-                            Icon(
-                                imageVector = if (account?.accountLinked == true) Icons.Default.CloudDone else Icons.Default.CloudQueue,
-                                contentDescription = "حالة الاتصال بالسحابة",
-                                tint = statusColor,
-                                modifier = Modifier
-                                    .padding(9.dp)
-                                    .size(22.dp)
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "الحساب والمزامنة",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.text
-                            )
-                            Text(
-                                text = when {
-                                    account?.isAuthenticatedUser == true -> "متصل بحساب سحابي موثق"
-                                    account?.accountLinked == true -> "مرتبط بالسحابة (يعمل بدون إنترنت)"
-                                    else -> "وضع محلي على الجهاز فقط"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("account_sync_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "إغلاق",
-                            tint = colors.textSub,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                BrandModalSheetHeader(
+                    title = "الحساب والمزامنة",
+                    subtitle = when {
+                        account?.isAuthenticatedUser == true -> "متصل بحساب سحابي موثق"
+                        account?.accountLinked == true -> "مرتبط بالسحابة (يعمل بدون إنترنت)"
+                        else -> "حسابك وبياناتك على الجهاز"
+                    },
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "account_sync_close_button"
+                )
 
                 // Segmented 3-Tab Switcher
                 val tabs = listOf(

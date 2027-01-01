@@ -18,6 +18,9 @@ object LeaveUtils {
         val targetDay = cal.timeInMillis
 
         return leaves.any { leave ->
+            if (leave.isDeleted || leave.startDate <= 0L) return@any false
+            val endRaw = leave.endDate
+            if (endRaw != null && endRaw < leave.startDate) return@any false
             val startDay = Calendar.getInstance().apply {
                 timeInMillis = leave.startDate
                 set(Calendar.HOUR_OF_DAY, 0)
@@ -26,7 +29,7 @@ object LeaveUtils {
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
 
-            val endDay = leave.endDate?.let { endMs ->
+            val endDay = endRaw?.let { endMs ->
                 Calendar.getInstance().apply {
                     timeInMillis = endMs
                     set(Calendar.HOUR_OF_DAY, 23)
@@ -45,7 +48,7 @@ object LeaveUtils {
     }
 
     fun findLeaveForDay(dayMidnightMs: Long, leaves: List<LeaveRecord>): LeaveRecord? {
-        if (leaves.isEmpty()) return false.let { null }
+        if (leaves.isEmpty()) return null
         val cal = Calendar.getInstance().apply {
             timeInMillis = dayMidnightMs
             set(Calendar.HOUR_OF_DAY, 0)
@@ -56,6 +59,9 @@ object LeaveUtils {
         val targetDay = cal.timeInMillis
 
         return leaves.firstOrNull { leave ->
+            if (leave.isDeleted || leave.startDate <= 0L) return@firstOrNull false
+            val endRaw = leave.endDate
+            if (endRaw != null && endRaw < leave.startDate) return@firstOrNull false
             val startDay = Calendar.getInstance().apply {
                 timeInMillis = leave.startDate
                 set(Calendar.HOUR_OF_DAY, 0)
@@ -64,7 +70,7 @@ object LeaveUtils {
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
 
-            val endDay = leave.endDate?.let { endMs ->
+            val endDay = endRaw?.let { endMs ->
                 Calendar.getInstance().apply {
                     timeInMillis = endMs
                     set(Calendar.HOUR_OF_DAY, 23)
@@ -99,6 +105,9 @@ object LeaveUtils {
     }
 
     fun calculateLeaveDays(leave: LeaveRecord): Int {
+        if (leave.startDate <= 0L) return 0
+        val endRaw = leave.endDate
+        if (endRaw != null && endRaw < leave.startDate) return 0
         val startDay = Calendar.getInstance().apply {
             timeInMillis = leave.startDate
             set(Calendar.HOUR_OF_DAY, 0)
@@ -107,7 +116,7 @@ object LeaveUtils {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
-        val endDay = (leave.endDate ?: System.currentTimeMillis()).let { endMs ->
+        val endDay = (endRaw ?: System.currentTimeMillis()).let { endMs ->
             Calendar.getInstance().apply {
                 timeInMillis = endMs
                 set(Calendar.HOUR_OF_DAY, 0)

@@ -151,8 +151,10 @@ class ProductionAuditOtpPlansSyncTest {
         val msg = SyncManager.friendlyAuthError(
             """{"error":{"http_code":400,"message":"Missing phone or otp payload"}}"""
         )
-        assertTrue(msg.contains("smart-sms-gateway"))
-        assertTrue(msg.contains("AUTH-SMS-HOOK-PAYLOAD"))
+        assertTrue("Expected unified Arabic SMS error, got: $msg", msg.contains("تعذر إرسال رمز التحقق"))
+        assertTrue("Expected AUTH-SMS-GATEWAY code, got: $msg", msg.contains("AUTH-SMS-GATEWAY"))
+        assertFalse("Must not leak internal function name", msg.contains("smart-sms-gateway", ignoreCase = true))
+        assertFalse("Must not leak raw JSON", msg.contains("{"))
     }
 
     @Test

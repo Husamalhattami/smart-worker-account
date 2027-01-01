@@ -135,7 +135,8 @@ object SalaryCalculationEngine {
         leaves: List<LeaveRecord> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
-        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap()
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        payRestDay: Boolean = true
     ): SalaryMetrics {
         val calStartRaw = Calendar.getInstance().apply { timeInMillis = settings.startWorkDate }
         val isIntradayStart = calStartRaw.get(Calendar.HOUR_OF_DAY) != 0 ||
@@ -162,8 +163,7 @@ object SalaryCalculationEngine {
                 it.timestamp >= activePeriodStart &&
                 it.timestamp <= effectiveEndMs &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE" &&
-                !(it.type == "ABSENCE" && !it.withSpending && !shiftSnapshots.containsKey(it.clientUuid))
+                it.type != "OPENING_BALANCE"
         }
 
         val pieceWorkTxs = activeTxList.filter { it.type == "PIECE_WORK" }
@@ -186,7 +186,12 @@ object SalaryCalculationEngine {
             val dayCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
             for (d in 0 until elapsedDays) {
                 val dayMs = dayCal.timeInMillis
+                val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                    WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules).isHoliday
                 if (LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
+                    totalLeaveDays++
+                } else if (isUnpaidRestDay) {
+                    // V-024: When rest-day pay is disabled, rest day is not earned (equals deducting 1 daily rate).
                     totalLeaveDays++
                 } else {
                     val dayRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
@@ -200,16 +205,13 @@ object SalaryCalculationEngine {
             }
 
             currentDailyRate = resolveDailyRateForDay(startOfDayMs(minOf(nowMs, effectiveEndMs)), settings, activeHistories)
-            val currentDayRes = WorkScheduleResolver.resolveForDay(
-                startOfDayMs(minOf(nowMs, effectiveEndMs)),
-                weeklySchedules
-            )
-            val currentDayScheduledHours = if (currentDayRes.effectiveHours > 0.0) currentDayRes.effectiveHours else 0.0
-            val currentHourlyRate = if (currentDayScheduledHours > 0.0) currentDailyRate / currentDayScheduledHours else 0.0
 
-            // Skip ABSENCE deductions on any day covered by an official LeaveRecord or disabled weekly holiday / unscheduled day
+            // V-025: Authorized leave days incur no wage deduction; unauthorized ABSENCE always deducts a full day's rate.
             val validAbsenceTxs = activeTxList.filter { tx ->
-                tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(startOfDayMs(tx.timestamp), activeLeaves)
+                val txDayMs = startOfDayMs(tx.timestamp)
+                val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                    WorkScheduleResolver.resolveForDay(txDayMs, weeklySchedules).isHoliday
+                tx.type == "ABSENCE" && !LeaveUtils.isDayInLeave(txDayMs, activeLeaves) && !isUnpaidRestDay
             }
 
             var totalAbsenceDaysEquiv = settings.priorAbsenceCount.toDouble()
@@ -218,7 +220,7 @@ object SalaryCalculationEngine {
                 val txDayMs = startOfDayMs(tx.timestamp)
                 val snap = shiftSnapshots[tx.clientUuid]
                 if (snap != null) {
-                    // Use immutable historical snapshot: never recompute from changed/deleted shifts
+                    // Use immutable historical snapshot for shift-based absences
                     val ded = snap.salaryDeductionAmount
                     totalAbsenceDaysEquiv += snap.dayFraction
                     absentShiftCount++
@@ -232,27 +234,16 @@ object SalaryCalculationEngine {
                     }
                     continue
                 }
-                val dayRes = WorkScheduleResolver.resolveForDay(txDayMs, weeklySchedules)
-                if (dayRes.blocksAbsenceDeduction || dayRes.effectiveHours <= 0.0) {
-                    continue
-                }
-                val dayScheduledHours = dayRes.effectiveHours
-                val txHours = if (tx.amount <= 0.0) dayScheduledHours else tx.amount
+                // V-023 + V-025: Deduct full day's rate effective on the absence date, regardless of schedule or snapshot.
                 val txRate = resolveDailyRateForDay(txDayMs, settings, activeHistories)
-                val ded = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(txRate, txHours, dayRes)
-                totalAbsenceDaysEquiv += minOf(1.0, txHours / dayScheduledHours)
+                totalAbsenceDaysEquiv += 1.0
                 if (txDayMs < todayMidnightMs) {
-                    priorAbsenceDeduction += ded
+                    priorAbsenceDeduction += txRate
                 } else if (txDayMs == todayMidnightMs) {
-                    todayAbsenceDeduction += ded
+                    todayAbsenceDeduction += txRate
                 }
             }
-            // Prior absence count always belongs to accumulated prior days (safe when today is holiday)
-            priorAbsenceDeduction += if (currentDayScheduledHours > 0.0) {
-                settings.priorAbsenceCount * currentDayScheduledHours * currentHourlyRate
-            } else {
-                settings.priorAbsenceCount * currentDailyRate
-            }
+            priorAbsenceDeduction += settings.priorAbsenceCount * currentDailyRate
 
             absenceCount = totalAbsenceDaysEquiv
         }
@@ -337,7 +328,8 @@ object SalaryCalculationEngine {
         cutoffDateMs: Long,
         nowMs: Long = System.currentTimeMillis(),
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
-        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap()
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        payRestDay: Boolean = true
     ): WorkerBalanceBreakdownResult {
         val activeTxsAll = txList.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -390,8 +382,7 @@ object SalaryCalculationEngine {
             it.timestamp >= baseStartMs &&
                 it.timestamp <= effectiveCutoffEnd &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE" &&
-                !(it.type == "ABSENCE" && !it.withSpending && !shiftSnapshots.containsKey(it.clientUuid))
+                it.type != "OPENING_BALANCE"
         }
 
         val todayMidnightMs = startOfDayMs(nowMs)
@@ -411,7 +402,9 @@ object SalaryCalculationEngine {
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
                 val dayMs = calcCal.timeInMillis
                 val inLeave = LeaveUtils.isDayInLeave(dayMs, activeLeaves)
-                if (!inLeave) {
+                val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                    WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules).isHoliday
+                if (!inLeave && !isUnpaidRestDay) {
                     val dayDailyRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
                     if (dayMs < todayMidnightMs) {
                         priorEarned += dayDailyRate
@@ -422,24 +415,13 @@ object SalaryCalculationEngine {
                     val dayAbsTxs = activeTxs.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
-                    val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
                     for (tx in dayAbsTxs) {
                         val snap = shiftSnapshots[tx.clientUuid]
-                        if (snap != null) {
-                            val ded = snap.salaryDeductionAmount
-                            if (dayMs < todayMidnightMs) {
-                                priorAbsenceDeduction += ded
-                            } else if (dayMs == todayMidnightMs) {
-                                todayAbsenceDeduction += ded
-                            }
-                        } else if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                            val absHours = if (tx.amount <= 0.0) dayRes.effectiveHours else tx.amount
-                            val ded = WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayDailyRate, absHours, dayRes)
-                            if (dayMs < todayMidnightMs) {
-                                priorAbsenceDeduction += ded
-                            } else if (dayMs == todayMidnightMs) {
-                                todayAbsenceDeduction += ded
-                            }
+                        val ded = snap?.salaryDeductionAmount ?: dayDailyRate
+                        if (dayMs < todayMidnightMs) {
+                            priorAbsenceDeduction += ded
+                        } else if (dayMs == todayMidnightMs) {
+                            todayAbsenceDeduction += ded
                         }
                     }
                 }
@@ -489,7 +471,8 @@ object SalaryCalculationEngine {
         leaves: List<LeaveRecord>,
         cutOffDateMs: Long,
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
-        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap()
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        payRestDay: Boolean = true
     ): SettlementComputation {
         val activeTxsAll = txList.filter { !it.isDeleted }
         val activeLeaves = leaves.filter { !it.isDeleted }
@@ -538,8 +521,7 @@ object SalaryCalculationEngine {
             it.timestamp >= txPeriodStartMs &&
                 it.timestamp <= effectiveCutoffMs &&
                 it.type != "SETTLEMENT" &&
-                it.type != "OPENING_BALANCE" &&
-                !(it.type == "ABSENCE" && !it.withSpending && !shiftSnapshots.containsKey(it.clientUuid))
+                it.type != "OPENING_BALANCE"
         }
 
         var totalEarnedSalary = 0.0
@@ -551,22 +533,18 @@ object SalaryCalculationEngine {
             val calcCal = Calendar.getInstance().apply { timeInMillis = effectiveStartMidnightMs }
             while (calcCal.timeInMillis <= cutoffMidnightMs) {
                 val dayMs = calcCal.timeInMillis
-                if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
+                val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                    WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules).isHoliday
+                if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves) && !isUnpaidRestDay) {
                     val dayRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
                     totalEarnedSalary += dayRate
 
                     val dayAbsTxs = activeTxList.filter { tx ->
                         tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                     }
-                    val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
                     for (tx in dayAbsTxs) {
                         val snap = shiftSnapshots[tx.clientUuid]
-                        if (snap != null) {
-                            absenceDeduction += snap.salaryDeductionAmount
-                        } else if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                            val absHours = if (tx.amount <= 0.0) dayRes.effectiveHours else tx.amount
-                            absenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayRate, absHours, dayRes)
-                        }
+                        absenceDeduction += snap?.salaryDeductionAmount ?: dayRate
                     }
                 }
                 calcCal.add(Calendar.DAY_OF_YEAR, 1)
@@ -617,7 +595,8 @@ object SalaryCalculationEngine {
         leaves: List<LeaveRecord> = emptyList(),
         weeklySchedules: List<WeeklyWorkSchedule> = emptyList(),
         lockedClosures: List<AccountClosure> = emptyList(),
-        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap()
+        shiftSnapshots: Map<String, ShiftAbsenceSnapshot> = emptyMap(),
+        payRestDay: Boolean = true
     ): SettlementRepairResult {
         val activeAll = txList.filter { !it.isDeleted }
         val settlementTxs = activeAll.filter { it.type == "SETTLEMENT" }.sortedBy { it.timestamp }
@@ -688,8 +667,7 @@ object SalaryCalculationEngine {
                     it.timestamp <= sCutoffMs &&
                     it.type != "SETTLEMENT" &&
                     it.type != "OPENING_BALANCE" &&
-                    it.clientUuid != sTx.clientUuid &&
-                    !(it.type == "ABSENCE" && !it.withSpending && !shiftSnapshots.containsKey(it.clientUuid))
+                    it.clientUuid != sTx.clientUuid
             }
 
             var periodEarned = 0.0
@@ -701,22 +679,18 @@ object SalaryCalculationEngine {
                 val calcCal = Calendar.getInstance().apply { timeInMillis = startMidnightMs }
                 while (calcCal.timeInMillis <= cutoffMidnightMs) {
                     val dayMs = calcCal.timeInMillis
-                    if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves)) {
+                    val isUnpaidRestDay = !payRestDay && weeklySchedules.isNotEmpty() &&
+                        WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules).isHoliday
+                    if (!LeaveUtils.isDayInLeave(dayMs, activeLeaves) && !isUnpaidRestDay) {
                         val dayRate = resolveDailyRateForDay(dayMs, settings, activeHistories)
                         periodEarned += dayRate
 
                         val dayAbsTxs = activeTxList.filter { tx ->
                             tx.type == "ABSENCE" && startOfDayMs(tx.timestamp) == dayMs
                         }
-                        val dayRes = WorkScheduleResolver.resolveForDay(dayMs, weeklySchedules)
                         for (tx in dayAbsTxs) {
                             val snap = shiftSnapshots[tx.clientUuid]
-                            if (snap != null) {
-                                periodAbsenceDeduction += snap.salaryDeductionAmount
-                            } else if (!dayRes.blocksAbsenceDeduction && dayRes.effectiveHours > 0.0) {
-                                val absHours = if (tx.amount <= 0.0) dayRes.effectiveHours else tx.amount
-                                periodAbsenceDeduction += WorkScheduleResolver.calculateHourlyAbsenceDeductionForResolution(dayRate, absHours, dayRes)
-                            }
+                            periodAbsenceDeduction += snap?.salaryDeductionAmount ?: dayRate
                         }
                     }
                     calcCal.add(Calendar.DAY_OF_YEAR, 1)

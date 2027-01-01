@@ -61,6 +61,7 @@ class EnterpriseTierAndAdFreeTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         AdMobManager.resetInitializationForTesting()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
@@ -79,6 +80,7 @@ class EnterpriseTierAndAdFreeTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     private fun buildJwtWithClaims(sub: String, email: String, fullName: String): String {

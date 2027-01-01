@@ -298,9 +298,10 @@ class ShiftSystemVerificationTest {
             nowMs = now,
             shiftSnapshots = emptyMap()
         )
-        assertEquals(0.0, metrics.totalAbsenceDeduction, 0.001)
+        // V-025: Unauthorized absence without shift snapshot deducts 1 full day's rate (5,000)
+        assertEquals(5_000.0, metrics.totalAbsenceDeduction, 0.001)
         assertEquals(0, metrics.absentShiftCount)
-        assertEquals(20_000.0, metrics.netBalance, 0.01)
+        assertEquals(15_000.0, metrics.netBalance, 0.01)
     }
 
     @Test

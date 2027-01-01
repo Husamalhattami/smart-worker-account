@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -26,6 +27,7 @@ import com.example.sync.LicenseSecurityManager
 import com.example.sync.LocalAccountEntity
 import com.example.sync.LocalInstallEventEntity
 import com.example.sync.RecoveredCloudData
+import com.example.sync.ResolvedOAuthSession
 import com.example.sync.ServerAccountStatus
 import com.example.sync.SupabaseClient
 import com.example.sync.SupabaseSession
@@ -67,6 +69,7 @@ class PhoneOtpAuthAndCarrierTest {
     @Before
     fun setup() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
         context.databaseList()?.filter { it.startsWith("salary_") || it.startsWith("core_sync") }?.forEach {
@@ -97,6 +100,7 @@ class PhoneOtpAuthAndCarrierTest {
         SyncManager.resetTestHooks()
         SyncDatabase.resetInstanceForTests()
         AppDatabase.closeDatabase()
+        TestKeystoreSupport.uninstall()
     }
 
     @Test
@@ -410,7 +414,24 @@ class PhoneOtpAuthAndCarrierTest {
         )
         val jwt = "eyJhbGciOiJIUzI1NiJ9.$payloadB64.sig"
 
+        val uxSession = SupabaseSession(
+            accessToken = jwt,
+            refreshToken = "g-ref",
+            userId = "google-uid-ux",
+            expiresAtMs = nowMs + 3_600_000L,
+            isAnonymous = false,
+            email = "ux@example.com"
+        )
         val transport = object : FakeSupabaseTransport() {
+            override suspend fun exchangeOAuthCodeForSession(
+                context: Context,
+                authCode: String,
+                codeVerifier: String
+            ): TransportCallResult<ResolvedOAuthSession> {
+                SupabaseClient.saveSession(context, uxSession)
+                return TransportCallResult.Success(ResolvedOAuthSession(uxSession, "UX Test"))
+            }
+
             override suspend fun bootstrapOfflineAccount(
                 context: Context,
                 session: SupabaseSession,
@@ -432,9 +453,10 @@ class PhoneOtpAuthAndCarrierTest {
             }
         }
         SyncManager.setTestHooks(testTransport = transport, isOnline = { true }, wallClock = { nowMs })
+        SupabaseClient.buildGoogleOAuthAuthorizeUrl(context)
 
         vm.completeGoogleSignIn(
-            Uri.parse("smartworker://auth/callback#access_token=$jwt&refresh_token=g-ref&expires_in=3600")
+            Uri.parse("smartworker://auth/callback?code=pkce-ux-code")
         )
         val doneDeadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < doneDeadline) {
@@ -485,60 +507,12 @@ class PhoneOtpAuthAndCarrierTest {
             )
         }
 
-        // Dual methods rendered: Email on top, Phone on bottom
+        // Batch 2 Section 4.1: Phone OTP card and verification steps removed from CloudAuthDialog
         composeRule.onNodeWithTag("auth_method_email_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_method_phone_card").performScrollTo().assertIsDisplayed()
-
-        // Switch to Phone method card
-        composeRule.onNodeWithTag("auth_method_phone_card").performClick()
-        composeRule.waitForIdle()
-
-        // Select Saudi Arabia (+966) -> must show exact disabled Arabic message
-        composeRule.onNodeWithTag("auth_phone_country_selector").performScrollTo().performClick()
-        composeRule.onNodeWithTag("auth_country_option_sa").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText(PhoneCountryAndCarrierHelper.UNSUPPORTED_COUNTRY_MESSAGE, substring = true)
-            .performScrollTo()
-            .assertIsDisplayed()
-
-        // Re-select Yemen (+967)
-        composeRule.onNodeWithTag("auth_phone_country_selector").performScrollTo().performClick()
-        composeRule.onNodeWithTag("auth_country_option_ye").performClick()
-        composeRule.waitForIdle()
-
-        // Test carrier auto-detection for 77, 71, 73, 70
-        composeRule.onNodeWithTag("auth_phone_local_input").performScrollTo().performTextInput("778383570")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("auth_phone_carrier_badge").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("يمن موبايل", substring = true).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextClearance()
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextInput("711234567")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("سبأفون", substring = true).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextClearance()
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextInput("731234567")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("شركة YOU", substring = true).assertIsDisplayed()
-
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextClearance()
-        composeRule.onNodeWithTag("auth_phone_local_input").performTextInput("701234567")
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("شركة Y", substring = true).assertIsDisplayed()
-
-        // Send OTP -> transitions to Step 2
-        composeRule.onNodeWithTag("auth_send_otp_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("auth_otp_code_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_otp_code_input").performTextInput("482910")
-        composeRule.onNodeWithTag("auth_verify_otp_button").performScrollTo().performClick()
-        composeRule.waitForIdle()
-
-        // Verify OTP -> transitions to Step 3 (Create Password & Confirm Password)
-        composeRule.onNodeWithTag("auth_phone_new_password_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_phone_confirm_password_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_complete_phone_signup_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_method_google_card").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_method_phone_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_send_otp_button").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_otp_code_input").fetchSemanticsNodes().size)
     }
 
     @Test

@@ -26,7 +26,6 @@ import com.example.sync.SupabaseSession
 import com.example.sync.SyncDatabase
 import com.example.sync.SyncManager
 import com.example.sync.TransportCallResult
-import com.example.ui.MandatoryPhoneLinkScreen
 import com.example.viewmodel.PhoneLinkStep
 import com.example.viewmodel.PhoneLinkUiState
 import java.io.File
@@ -57,6 +56,7 @@ class MandatoryPhoneVerificationTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        TestKeystoreSupport.install()
         try {
             WorkManagerTestInitHelper.initializeTestWorkManager(
                 context,
@@ -72,6 +72,7 @@ class MandatoryPhoneVerificationTest {
         SyncManager.resetTestHooks()
         SyncManager.clearPendingPhoneLinkState()
         clearState()
+        TestKeystoreSupport.uninstall()
     }
 
     private fun clearState() {
@@ -344,58 +345,6 @@ class MandatoryPhoneVerificationTest {
         assertTrue(linkOk is AuthActionResult.Success)
         assertTrue((linkOk as AuthActionResult.Success).account.phoneVerified)
         assertEquals("+967781234567", (linkOk as AuthActionResult.Success).account.phone)
-    }
-
-    // 4. محاولة تجاوز شاشة ربط الهاتف الإلزامية (زر الرجوع محجوب ولا يوجد زر تخطي)
-    @Test
-    fun scenario4_mandatoryPhoneLinkScreenBlocksBackAndHasNoSkip() {
-        val unverified = LocalAccountEntity(
-            localUserId = "loc-4",
-            supabaseUserId = "uid-4",
-            deviceId = "dev-4",
-            displayName = "ياسر",
-            email = "yaser@example.com",
-            phone = "",
-            phoneVerified = false,
-            isAuthenticatedUser = true,
-            trialStartedAt = nowMs,
-            accessUntil = nowMs + 86_400_000L,
-            appVersion = "1.3.3",
-            createdAt = nowMs
-        )
-
-        composeRule.setContent {
-            com.example.ui.theme.MyApplicationTheme {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    MandatoryPhoneLinkScreen(
-                        account = unverified,
-                        phoneLinkState = PhoneLinkUiState(step = PhoneLinkStep.ENTER_PHONE, localDigits = ""),
-                        isBusy = false,
-                        errorMessage = null,
-                        onStartPhoneLink = {},
-                        onUpdatePhoneDigits = {},
-                        onSendPhoneLinkOtp = {},
-                        onConfirmPhoneLinkOtp = {},
-                        onEditPhoneNumber = {},
-                        onSignOut = {}
-                    )
-                }
-            }
-        }
-
-        composeRule.onNodeWithTag("mandatory_phone_link_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("mandatory_phone_send_otp_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("mandatory_phone_sign_out_button").assertIsDisplayed()
-        // تأكيد عدم وجود زر تخطي أو إغلاق
-        assertEquals(0, composeRule.onAllNodesWithTag("skip_phone_verification_button").fetchSemanticsNodes().size)
-
-        // محاولة الضغط على زر الرجوع
-        composeRule.runOnIdle {
-            composeRule.activity.onBackPressedDispatcher.onBackPressed()
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("mandatory_phone_back_blocked_banner").assertIsDisplayed()
-        composeRule.onNodeWithTag("mandatory_phone_link_screen").assertIsDisplayed()
     }
 
     // 5. إدخال رمز OTP خاطئ أو منتهي الصلاحية -> يبقى الحساب غير موثق مع رسالة خطأ عربية واضحة

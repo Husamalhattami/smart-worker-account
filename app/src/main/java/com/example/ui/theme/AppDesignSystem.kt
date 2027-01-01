@@ -29,8 +29,8 @@ object AppDesignTokens {
     val RadiusXs: Dp = 8.dp
     val RadiusSm: Dp = 10.dp
     val RadiusMd: Dp = 12.dp
-    val RadiusCard: Dp = 16.dp
-    val RadiusDialog: Dp = 22.dp
+    val RadiusCard: Dp = 12.dp
+    val RadiusDialog: Dp = 20.dp
     val RadiusPill: Dp = 999.dp
 
     val ShapeXs = RoundedCornerShape(RadiusXs)

@@ -124,9 +124,9 @@ class AuditFixesVerificationTest {
             nowMs = satAfterMs,
             weeklySchedules = grouped
         )
-        // 1 completed day (Fri 25) * 10,000 = 10,000 gross; 2h/6h = 1/3 day deduction
-        assertEquals(2.0 / 6.0, twoHourMetrics.absenceCount, 0.001)
-        assertEquals(10_000.0 * (1.0 - 2.0 / 6.0), twoHourMetrics.accumulatedEarned, 1.0)
+        // V-025: Unauthorized absence deducts a full day's rate (1.0 day = 10,000)
+        assertEquals(1.0, twoHourMetrics.absenceCount, 0.001)
+        assertEquals(0.0, twoHourMetrics.accumulatedEarned, 1.0)
 
         val fullFridayMetrics = SalaryCalculationEngine.calculateSalaryMetrics(
             settings = settings,
@@ -216,7 +216,7 @@ class AuditFixesVerificationTest {
         assertTrue("Pre-settlement tx must appear in full statement", fullHtml.contains("سلفة قبل الإقفال"))
         assertTrue("Settlement tx must appear in full statement", fullHtml.contains("إقفال وتصفية نوفمبر"))
         assertTrue("Post-settlement tx must appear in full statement", fullHtml.contains("سلفة بعد الإقفال"))
-        assertTrue("Full statement must start from first work day", fullHtml.contains("2026/11/01"))
+        assertTrue("Full statement must start from first work day", fullHtml.contains("01/11/2026"))
 
         // Explicit December-only filter MUST exclude November pre-settlement transaction and include December
         val decOnlyHtml = PdfPrintHelper.buildSalaryReportHtml(

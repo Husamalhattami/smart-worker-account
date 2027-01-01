@@ -14,34 +14,52 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 object SecurePrefsHelper {
     private const val TAG = "SecurePrefsHelper"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "smart_worker_session_aes_key_v1"
     private const val PREFIX_KEYSTORE = "v1:"
-    private const val PREFIX_FALLBACK = "v1_jvm:"
-    private const val PREFIX_PBKDF2 = "pbkdf2$"
+    private const val PREFIX_PBKDF2_LEGACY = "pbkdf2$"
+    private const val PREFIX_PBKDF2_V2 = "pbkdf2v2$"
     private const val PREFIX_SHA256 = "sha256$"
-    private const val PBKDF2_ITERATIONS = 12_000
+    internal const val PBKDF2_ITERATIONS = 120_000
+    internal const val LEGACY_PBKDF2_ITERATIONS = 12_000
+    internal const val PIN_MAX_FAILED_ATTEMPTS = 5
+    internal const val PIN_LOCKOUT_DURATION_MS = 5 * 60 * 1000L
+    private const val PIN_LOCKOUT_PREFS = "pin_lockout_prefs"
+    private const val KEY_PIN_FAILED_ATTEMPTS = "failed_attempts"
+    private const val KEY_PIN_LOCKED_UNTIL_MS = "locked_until_ms"
     private const val GCM_TAG_BITS = 128
 
     private val secureRandom = SecureRandom()
 
+    @Volatile
+    private var testOnlyKeyProvider: (() -> SecretKey)? = null
+
+    /** Strictly for JVM unit tests where AndroidKeyStore is unavailable. Always null in production. */
+    internal fun setTestKeyProviderForTests(provider: (() -> SecretKey)?) {
+        testOnlyKeyProvider = provider
+    }
+
     fun isEncryptedSecret(stored: String?): Boolean {
         val trimmed = stored?.trim().orEmpty()
-        return trimmed.startsWith(PREFIX_KEYSTORE) || trimmed.startsWith(PREFIX_FALLBACK)
+        return trimmed.startsWith(PREFIX_KEYSTORE)
     }
 
     fun encryptSecret(plaintext: String): String {
         if (plaintext.isBlank()) return ""
         return try {
-            val key = getOrCreateKeystoreSecretKey()
-            encryptWithKey(key, PREFIX_KEYSTORE, plaintext)
+            val testProvider = testOnlyKeyProvider
+            if (testProvider != null) {
+                encryptWithKey(testProvider(), PREFIX_KEYSTORE, plaintext, allowExplicitIv = true)
+            } else {
+                val key = getOrCreateKeystoreSecretKey()
+                encryptWithKey(key, PREFIX_KEYSTORE, plaintext, allowExplicitIv = false)
+            }
         } catch (t: Throwable) {
-            Log.w(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); using local fallback key")
-            encryptWithKey(getJvmFallbackKey(), PREFIX_FALLBACK, plaintext)
+            Log.e(TAG, "AndroidKeyStore encrypt unavailable (${t.javaClass.simpleName}); refusing insecure fallback storage")
+            ""
         }
     }
 
@@ -51,11 +69,13 @@ object SecurePrefsHelper {
         return try {
             when {
                 value.startsWith(PREFIX_KEYSTORE) -> {
-                    val key = getOrCreateKeystoreSecretKey()
+                    val key = testOnlyKeyProvider?.invoke() ?: getOrCreateKeystoreSecretKey()
                     decryptWithKey(key, value.removePrefix(PREFIX_KEYSTORE))
                 }
-                value.startsWith(PREFIX_FALLBACK) -> {
-                    decryptWithKey(getJvmFallbackKey(), value.removePrefix(PREFIX_FALLBACK))
+                value.startsWith("v1_jvm:") -> {
+                    // Legacy hardcoded-key format is retired for security; caller must re-authenticate.
+                    Log.w(TAG, "Retired legacy fallback secret encountered; requiring re-authentication")
+                    ""
                 }
                 else -> value // Legacy plaintext secret awaiting transparent migration
             }
@@ -76,7 +96,7 @@ object SecurePrefsHelper {
             val hash = factory.generateSecret(spec).encoded
             spec.clearPassword()
             val hashB64 = Base64.encodeToString(hash, Base64.NO_WRAP)
-            "$PREFIX_PBKDF2$saltB64$$hashB64"
+            "$PREFIX_PBKDF2_V2$PBKDF2_ITERATIONS$$saltB64$$hashB64"
         } catch (_: Throwable) {
             val digest = sha256Salted(salt, pin)
             val hashB64 = Base64.encodeToString(digest, Base64.NO_WRAP)
@@ -88,13 +108,26 @@ object SecurePrefsHelper {
         if (enteredPin.isEmpty() || storedHash.isNullOrBlank()) return false
         return try {
             when {
-                storedHash.startsWith(PREFIX_PBKDF2) -> {
-                    val parts = storedHash.removePrefix(PREFIX_PBKDF2).split("$")
+                storedHash.startsWith(PREFIX_PBKDF2_V2) -> {
+                    val parts = storedHash.removePrefix(PREFIX_PBKDF2_V2).split("$")
+                    if (parts.size != 3) return false
+                    val iters = parts[0].toIntOrNull() ?: return false
+                    if (iters !in 1_000..1_000_000) return false
+                    val salt = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val expected = Base64.decode(parts[2], Base64.NO_WRAP)
+                    val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                    val spec = PBEKeySpec(enteredPin.toCharArray(), salt, iters, expected.size * 8)
+                    val actual = factory.generateSecret(spec).encoded
+                    spec.clearPassword()
+                    MessageDigest.isEqual(actual, expected)
+                }
+                storedHash.startsWith(PREFIX_PBKDF2_LEGACY) -> {
+                    val parts = storedHash.removePrefix(PREFIX_PBKDF2_LEGACY).split("$")
                     if (parts.size != 2) return false
                     val salt = Base64.decode(parts[0], Base64.NO_WRAP)
                     val expected = Base64.decode(parts[1], Base64.NO_WRAP)
                     val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                    val spec = PBEKeySpec(enteredPin.toCharArray(), salt, PBKDF2_ITERATIONS, expected.size * 8)
+                    val spec = PBEKeySpec(enteredPin.toCharArray(), salt, LEGACY_PBKDF2_ITERATIONS, expected.size * 8)
                     val actual = factory.generateSecret(spec).encoded
                     spec.clearPassword()
                     MessageDigest.isEqual(actual, expected)
@@ -117,6 +150,51 @@ object SecurePrefsHelper {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /** Returns true if PIN entry is currently locked out after repeated failures. */
+    fun isPinLockedOut(context: android.content.Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PIN_LOCKOUT_PREFS, android.content.Context.MODE_PRIVATE)
+        val lockedUntil = prefs.getLong(KEY_PIN_LOCKED_UNTIL_MS, 0L)
+        return lockedUntil > nowMs
+    }
+
+    /** Remaining lockout duration in seconds (0 if not locked). */
+    fun remainingPinLockoutSeconds(context: android.content.Context, nowMs: Long = System.currentTimeMillis()): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PIN_LOCKOUT_PREFS, android.content.Context.MODE_PRIVATE)
+        val lockedUntil = prefs.getLong(KEY_PIN_LOCKED_UNTIL_MS, 0L)
+        val diff = lockedUntil - nowMs
+        return if (diff > 0L) ((diff + 999L) / 1000L).toInt() else 0
+    }
+
+    /** Verifies PIN while enforcing a hard lockout after 5 consecutive failed attempts. */
+    fun verifyPinWithLockout(
+        context: android.content.Context,
+        enteredPin: String,
+        storedHash: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PIN_LOCKOUT_PREFS, android.content.Context.MODE_PRIVATE)
+        if (prefs.getLong(KEY_PIN_LOCKED_UNTIL_MS, 0L) > nowMs) {
+            return false
+        }
+        val ok = verifyPin(enteredPin, storedHash)
+        if (ok) {
+            prefs.edit().remove(KEY_PIN_FAILED_ATTEMPTS).remove(KEY_PIN_LOCKED_UNTIL_MS).apply()
+        } else {
+            val attempts = prefs.getInt(KEY_PIN_FAILED_ATTEMPTS, 0) + 1
+            val editor = prefs.edit().putInt(KEY_PIN_FAILED_ATTEMPTS, attempts)
+            if (attempts >= PIN_MAX_FAILED_ATTEMPTS) {
+                editor.putLong(KEY_PIN_LOCKED_UNTIL_MS, nowMs + PIN_LOCKOUT_DURATION_MS)
+            }
+            editor.apply()
+        }
+        return ok
+    }
+
+    fun resetPinLockout(context: android.content.Context) {
+        context.applicationContext.getSharedPreferences(PIN_LOCKOUT_PREFS, android.content.Context.MODE_PRIVATE)
+            .edit().clear().apply()
     }
 
     private fun sha256Salted(salt: ByteArray, value: String): ByteArray {
@@ -148,22 +226,17 @@ object SecurePrefsHelper {
         return keyGen.generateKey()
     }
 
-    private fun getJvmFallbackKey(): SecretKey {
-        val seed = MessageDigest.getInstance("SHA-256")
-            .digest("SmartWorkerAccount::LocalSessionKeyV1".toByteArray(Charsets.UTF_8))
-        return SecretKeySpec(seed, "AES")
-    }
-
-    private fun encryptWithKey(key: SecretKey, prefix: String, plaintext: String): String {
+    private fun encryptWithKey(
+        key: SecretKey,
+        prefix: String,
+        plaintext: String,
+        allowExplicitIv: Boolean
+    ): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        val iv = if (prefix == PREFIX_KEYSTORE) {
-            null
-        } else {
-            ByteArray(12).also { secureRandom.nextBytes(it) }
-        }
-        if (iv == null) {
+        if (!allowExplicitIv) {
             cipher.init(Cipher.ENCRYPT_MODE, key)
         } else {
+            val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         }
         val actualIv = cipher.iv

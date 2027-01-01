@@ -1,20 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MyApplication" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#F8FAFC</item>
+    <style name="Theme.MyApplication" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1B17</item>
+        <item name="android:statusBarColor">#0E1B17</item>
+        <item name="android:navigationBarColor">#0E1B17</item>
     </style>
 
     <style name="Theme.SmartWorker.PickerDialog.Light" parent="android:Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">#10B981</item>
-        <item name="android:colorPrimary">#10B981</item>
-        <item name="android:colorPrimaryDark">#065F46</item>
+        <item name="android:colorAccent">#0E9F6E</item>
+        <item name="android:colorPrimary">#0E9F6E</item>
+        <item name="android:colorPrimaryDark">#0B7C56</item>
         <item name="android:windowBackground">@android:color/white</item>
     </style>
 
     <style name="Theme.SmartWorker.PickerDialog.Dark" parent="android:Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#10B981</item>
-        <item name="android:colorPrimary">#10B981</item>
-        <item name="android:colorPrimaryDark">#065F46</item>
-        <item name="android:windowBackground">#1E293B</item>
+        <item name="android:colorAccent">#17B978</item>
+        <item name="android:colorPrimary">#17B978</item>
+        <item name="android:colorPrimaryDark">#0E8A5A</item>
+        <item name="android:windowBackground">#121A26</item>
     </style>
 </resources>

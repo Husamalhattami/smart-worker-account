@@ -105,7 +105,7 @@ internal fun AdminUserReferralsModal(
     onDismiss: () -> Unit
 ) {
     val colors = LocalAppColors.current
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     val referrerCleanName = InviteReferralHelper.cleanDisplayName(referrer.displayName).ifBlank { "مستخدم" }
     val inviteCode = referrer.localUserId.takeIf { it.isNotBlank() }?.let(InviteReferralHelper::codeForUser).orEmpty()
 
