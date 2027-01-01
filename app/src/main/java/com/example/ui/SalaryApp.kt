@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -161,7 +162,7 @@ private fun launchGoogleOAuthSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SalaryApp(viewModel: SalaryViewModel) {
+fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val settingsState by viewModel.settings.collectAsState()
@@ -327,6 +328,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     var showWorkShiftsDialog by remember { mutableStateOf(false) }
     var showSettleConfirmDialog by remember { mutableStateOf(false) }
     var showWorkerAccountsDialog by remember { mutableStateOf(false) }
+    var showOperationsScreen by remember { mutableStateOf(false) }
     var showPrintWorkersOptionsDialog by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var isAppUnlocked by remember { mutableStateOf(false) }
@@ -432,17 +434,21 @@ fun SalaryApp(viewModel: SalaryViewModel) {
         }
     }
 
+    var hasRequestedNotificationPermissionOnce by rememberSaveable { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         viewModel.checkForUpdates(isManual = false)
-        val permissionsToRequest = mutableListOf<String>()
-        if (!hasRecordPermission) {
-            permissionsToRequest.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
-            permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (permissionsToRequest.isNotEmpty()) {
-            requestPermissionsSafely(permissionsToRequest.toTypedArray())
+    }
+
+    // Owner spec (Section 3.9): notification permission NEVER appears over launch splash.
+    // Request calmly once AFTER the first screen is visible.
+    LaunchedEffect(isSplashVisible) {
+        if (!isSplashVisible && !hasRequestedNotificationPermissionOnce) {
+            hasRequestedNotificationPermissionOnce = true
+            kotlinx.coroutines.delay(500)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                requestPermissionsSafely(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+            }
         }
     }
 
@@ -476,12 +482,12 @@ fun SalaryApp(viewModel: SalaryViewModel) {
     }
 
     val appColors = AppColors(
-        bg = if (isDark) DarkSlateBackground else LightSlateBackground,
-        surface = if (isDark) DarkSlateSurface else LightSlateCard,
-        text = if (isDark) DarkSlateTextPrimary else LightSlateTextPrimary,
-        textSub = if (isDark) DarkSlateTextSecondary else LightSlateTextSecondary,
-        textMuted = if (isDark) DarkSlateTextMuted else LightSlateTextMuted,
-        border = if (isDark) DarkSlateOutline.copy(alpha = 0.55f) else LightSlateOutlineVariant
+        bg = if (isDark) com.example.ui.theme.NightBg else com.example.ui.theme.DayBg,
+        surface = if (isDark) com.example.ui.theme.NightCard else com.example.ui.theme.DayCard,
+        text = if (isDark) com.example.ui.theme.NightText else com.example.ui.theme.DayText,
+        textSub = if (isDark) com.example.ui.theme.NightTextSecondary else com.example.ui.theme.DayTextSecondary,
+        textMuted = if (isDark) com.example.ui.theme.NightTextSecondary else com.example.ui.theme.DayTextSecondary,
+        border = if (isDark) com.example.ui.theme.NightDivider else com.example.ui.theme.DayDivider
     )
 
     val langCode = "ar"
@@ -634,115 +640,166 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 showBackupDialog = true
             }
         )
+    } else if (showOperationsScreen) {
+        OperationsListScreen(
+            transactions = transactionsState,
+            currency = (settingsState ?: SalarySettings()).currency,
+            shiftSnapshots = activeShiftSnapshotsState,
+            isDark = isDark,
+            onToggleTheme = {
+                val nextMode = if (isDark) "LIGHT" else "DARK"
+                val curSettings = settingsState ?: SalarySettings()
+                viewModel.updateAppPreferences(
+                    voiceEnabled = appPreferencesState.voiceEnabled,
+                    dailyReminderEnabled = curSettings.dailyReminderEnabled,
+                    dailyReminderHour = curSettings.dailyReminderHour,
+                    dailyReminderMinute = curSettings.dailyReminderMinute,
+                    themeMode = nextMode,
+                    appLanguage = appPreferencesState.appLanguage,
+                    payRestDay = appPreferencesState.payRestDay
+                )
+            },
+            onTransactionClick = { tx ->
+                if (!canWriteOperations) {
+                    viewModel.openSubscriptionPaywall()
+                } else {
+                    editingTransaction = tx
+                }
+            },
+            onSelectTab = { tab ->
+                when (tab) {
+                    BrandTab.HOME -> showOperationsScreen = false
+                    BrandTab.OPERATIONS -> Unit
+                    BrandTab.REPORTS -> {
+                        showOperationsScreen = false
+                        showPdfOptionsDialog = true
+                    }
+                    BrandTab.MORE -> {
+                        showOperationsScreen = false
+                        showMainMenuDialog = true
+                    }
+                }
+            },
+            onBack = { showOperationsScreen = false }
+        )
     } else {
         Scaffold(
         topBar = {
+            val brandColors = com.example.ui.theme.LocalBrandColors.current
+            val showAdminDot = localAccountState?.isAdmin == true &&
+                localAccountState?.isAuthenticatedUser == true &&
+                adminPendingPaymentsCount > 0
             TopAppBar(
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        com.example.ui.theme.AppOfficialLogo(
-                            size = 34.dp,
-                            contentDescription = "شعار حساب العامل الذكي"
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "حساب العامل الذكي",
-                                style = MaterialTheme.typography.titleMedium,
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "الرئيسية",
+                            style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val empName = if (!activeUser.isNullOrBlank()) activeUser?.trim() else settingsState?.employeeName?.trim()
-                            val greetingText = if (!empName.isNullOrEmpty()) "مرحباً بك $empName" else "مرحباً بك"
-                            Text(
-                                text = greetingText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = EmeraldGreen,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                                fontSize = 21.sp
+                            ),
+                            color = brandColors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "تطبيق حساب العامل الذكي",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = brandColors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 actions = {
-                    // Switch Worker / Accounts Button (guarded while cloud recovery is in progress)
-                    IconButton(
+                    // Quick Theme Toggle Circle (matches Screen 01 sun/moon icon)
+                    BrandCircleIconButton(
+                        onClick = {
+                            val nextMode = if (isDark) "LIGHT" else "DARK"
+                            val curSettings = settingsState ?: SalarySettings()
+                            viewModel.updateAppPreferences(
+                                voiceEnabled = appPreferencesState.voiceEnabled,
+                                dailyReminderEnabled = curSettings.dailyReminderEnabled,
+                                dailyReminderHour = curSettings.dailyReminderHour,
+                                dailyReminderMinute = curSettings.dailyReminderMinute,
+                                themeMode = nextMode,
+                                appLanguage = appPreferencesState.appLanguage,
+                                payRestDay = appPreferencesState.payRestDay
+                            )
+                        },
+                        contentDescription = if (isDark) "التبديل إلى الوضع النهاري" else "التبديل إلى الوضع الليلي",
+                        testTag = "top_app_bar_theme_toggle"
+                    ) {
+                        Icon(
+                            imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (isDark) "الوضع النهاري" else "الوضع الليلي",
+                            tint = brandColors.textPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    // Switch Worker / Accounts Circle (preserved testTag)
+                    BrandCircleIconButton(
                         onClick = {
                             if (isCloudRecoveryBusy) {
-                                Toast.makeText(context, "⏳ جاري استعادة الحسابات من السحابة...", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "جاري استعادة الحسابات من السحابة...", Toast.LENGTH_SHORT).show()
                             } else {
                                 showWorkerAccountsDialog = true
                             }
                         },
-                        modifier = Modifier.testTag("top_app_bar_switch_worker")
+                        contentDescription = "تبديل العامل / الحسابات",
+                        testTag = "top_app_bar_switch_worker"
                     ) {
                         if (isCloudRecoveryBusy) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = EarnedBlue
+                                color = brandColors.primary
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Group,
                                 contentDescription = "تبديل العامل / الحسابات",
-                                tint = EarnedBlue,
-                                modifier = Modifier.size(26.dp)
+                                tint = brandColors.textPrimary,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
-                    // PDF Print / Export Report Button
-                    IconButton(
-                        onClick = { showPdfOptionsDialog = true },
-                        modifier = Modifier.testTag("top_app_bar_print_pdf")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Print,
-                            contentDescription = "طباعة وتصدير الكشف PDF",
-                            tint = EmeraldGreen,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    // Menu Drawer Trigger Button
-                    IconButton(
-                        onClick = { showMainMenuDialog = true }
-                    ) {
-                        val showAdminDot = localAccountState?.isAdmin == true &&
-                            localAccountState?.isAuthenticatedUser == true &&
-                            adminPendingPaymentsCount > 0
-                        BadgedBox(
-                            badge = {
-                                if (showAdminDot) {
-                                    Badge(
-                                        containerColor = CrimsonRed,
-                                        contentColor = Color.White,
-                                        modifier = Modifier.testTag("top_bar_menu_admin_badge")
-                                    ) {
-                                        Text(
-                                            text = adminPendingPaymentsCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    // Menu Circle Button
+                    BadgedBox(
+                        badge = {
+                            if (showAdminDot) {
+                                Badge(
+                                    containerColor = brandColors.danger,
+                                    contentColor = Color.White,
+                                    modifier = Modifier.testTag("top_bar_menu_admin_badge")
+                                ) {
+                                    Text(
+                                        text = adminPendingPaymentsCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
                                 }
                             }
+                        }
+                    ) {
+                        BrandCircleIconButton(
+                            onClick = { showMainMenuDialog = true },
+                            contentDescription = "القائمة الرئيسية",
+                            testTag = "top_app_bar_menu"
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = "القائمة الرئيسية",
-                                tint = LocalAppColors.current.text,
-                                modifier = Modifier.size(26.dp)
+                                tint = brandColors.textPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = LocalAppColors.current.bg
+                    containerColor = brandColors.background
                 )
             )
         },
@@ -770,20 +827,26 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             }
         },
         bottomBar = {
-            if (!isAdFree) {
-                Surface(
-                    color = LocalAppColors.current.bg,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!isAdFree) {
+                    Surface(
+                        color = com.example.ui.theme.LocalBrandColors.current.background,
+                        tonalElevation = 0.dp
                     ) {
                         AdMobBanner()
                     }
                 }
+                BrandBottomNavBar(
+                    selectedTab = BrandTab.HOME,
+                    onSelectTab = { tab ->
+                        when (tab) {
+                            BrandTab.HOME -> Unit
+                            BrandTab.OPERATIONS -> showOperationsScreen = true
+                            BrandTab.REPORTS -> showPdfOptionsDialog = true
+                            BrandTab.MORE -> showMainMenuDialog = true
+                        }
+                    }
+                )
             }
         },
         containerColor = LocalAppColors.current.bg
@@ -1112,66 +1175,42 @@ fun SalaryApp(viewModel: SalaryViewModel) {
 
             val currentCurrency = (settingsState ?: SalarySettings()).currency
 
-            // --- VISUAL CENTRAL BALANCE DIAL ---
+            // --- HERO BALANCE & 5 ANALYTICS BARS (Screen 01) ---
             BalanceDial(
                 metrics = metricsState,
                 currency = currentCurrency,
                 onSpeakClick = { viewModel.announceFinancialStatus() }
             )
 
-            // --- CORE STATS SECTION (Color Coded Cards) ---
+            // --- SECONDARY SUMMARY CARDS (رصيد سابق + آخر راتب / الغياب) ---
             StatsSection(metrics = metricsState, currency = currentCurrency)
 
-            // --- MICROPHONE VOICE RECORDER BUTTON (GIANT PULSING BTN) ---
-            VoiceInputSection(
-                isListening = isListening,
-                isRecording = isRecordingVoice,
-                speechInput = speechInputText,
-                isPieceMode = settingsState?.workMode == "PIECE",
-                onRecordClick = {
-                    if (!canWriteOperations) {
-                        viewModel.openSubscriptionPaywall()
-                    } else if (hasRecordPermission) {
-                        if (isRecordingVoice) {
-                            viewModel.stopVoiceRecordingForCommand()
-                        } else {
-                            viewModel.startVoiceRecordingForCommand()
-                        }
-                    } else {
-                        requestPermissionsSafely(arrayOf(Manifest.permission.RECORD_AUDIO))
-                    }
-                }
-            )
-
-            // Error or Status toast-like label
-            AnimatedVisibility(visible = errorMessage != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = CrimsonRedDark.copy(alpha = 0.8f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = errorMessage ?: "",
-                        color = Color.White,
-                        modifier = Modifier.padding(12.dp),
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // --- ONE-TAP QUICK PRESET ACTIONS (No Typing, No talking) ---
+            // --- QUICK ADD TILES (صرفة / سحبية / إيداع / غياب) ---
             QuickActionsSection(
                 settings = settingsState ?: SalarySettings(),
                 spendingHistories = spendingHistoriesState,
-                onSpendingClick = { amount ->
+                onSpendingClick = { _ ->
                     if (!canWriteOperations) {
                         viewModel.openSubscriptionPaywall()
                     } else {
-                        AdMobManager.showInterstitial(activity) {
-                            viewModel.addTransaction("SPENDING", amount, null, "صرفة")
-                        }
+                        addTxInitialType = "SPENDING"
+                        showAddTxDialog = true
+                    }
+                },
+                onDrawClick = {
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        addTxInitialType = "DRAW"
+                        showAddTxDialog = true
+                    }
+                },
+                onDepositClick = {
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else {
+                        addTxInitialType = "DEPOSIT"
+                        showAddTxDialog = true
                     }
                 },
                 onAbsenceClick = {
@@ -1192,7 +1231,47 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 }
             )
 
-            // --- RECENT TRANSACTIONS FEED (Timeline) ---
+            // --- VOICE INPUT CARD (Screen 01) ---
+            VoiceInputSection(
+                isListening = isListening,
+                isRecording = isRecordingVoice,
+                speechInput = speechInputText,
+                isPieceMode = settingsState?.workMode == "PIECE",
+                onRecordClick = {
+                    if (!canWriteOperations) {
+                        viewModel.openSubscriptionPaywall()
+                    } else if (hasRecordPermission) {
+                        if (isRecordingVoice) {
+                            viewModel.stopVoiceRecordingForCommand()
+                        } else {
+                            viewModel.startVoiceRecordingForCommand()
+                        }
+                    } else {
+                        requestPermissionsSafely(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    }
+                }
+            )
+
+            // Error or Status banner
+            AnimatedVisibility(visible = errorMessage != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = com.example.ui.theme.LocalBrandColors.current.danger.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.danger.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errorMessage ?: "",
+                        color = com.example.ui.theme.LocalBrandColors.current.danger,
+                        modifier = Modifier.padding(12.dp),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // --- RECENT TRANSACTIONS FEED (Screen 01) ---
             TransactionsFeedSection(
                 transactions = transactionsState,
                 currency = currentCurrency,
@@ -1200,6 +1279,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
                 shiftSnapshots = activeShiftSnapshotsState,
                 onPlayVoice = { tx -> viewModel.playTransactionVoiceNote(tx) },
                 onStopAudio = { viewModel.stopAudioPlayback() },
+                onViewAllClick = { showOperationsScreen = true },
                 onCardClick = { tx ->
                     if (!canWriteOperations) {
                         viewModel.openSubscriptionPaywall()
@@ -2222,6 +2302,7 @@ fun SalaryApp(viewModel: SalaryViewModel) {
             shiftDistributionMode = activeShiftDistributionMode,
             existingTransactions = transactionsState,
             shiftSnapshots = activeShiftSnapshotsState,
+            currentBalance = metricsState.netBalance,
             initialType = addTxInitialType,
             onDismiss = { showAddTxDialog = false },
             onSave = { type, amount, note, timestamp, withSpending ->
@@ -2653,8 +2734,7 @@ fun WelcomeSection(
     onManagePiecesClick: () -> Unit = {},
     onAddPieceWorkClick: () -> Unit = {}
 ) {
-    val sdf = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ar"))
-    val dateString = sdf.format(Date())
+    val dateString = BrandFormat.formatDate(System.currentTimeMillis())
     val isPieceMode = settings.workMode == "PIECE"
 
     Card(
@@ -2819,157 +2899,125 @@ fun BalanceDial(
     onSpeakClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = LocalAppColors.current
-    val isDark = LocalIsDarkTheme.current
-    val isPositive = metrics.netBalance > 0.001
+    val brand = com.example.ui.theme.LocalBrandColors.current
     val isNegative = metrics.netBalance < -0.001
-    val balanceColor = when {
-        isPositive -> EmeraldGreen
-        isNegative -> CrimsonRed
-        else -> colors.textMuted
-    }
-    val balanceTitle = when {
-        isPositive -> "المتبقي لك (له)"
-        isNegative -> "المطلوب عليك (سلف)"
-        else -> "الحساب مصفر"
-    }
-    val formattedNet = when {
-        isPositive -> String.format(Locale.US, "%,d", metrics.netBalance.toInt())
-        isNegative -> "${String.format(Locale.US, "%,d", kotlin.math.abs(metrics.netBalance.toInt()))}-"
-        else -> "0"
-    }
+    val amountColor = if (isNegative) brand.danger else brand.textPrimary
+    val formattedNet = BrandFormat.signedIntAmount(metrics.netBalance).removePrefix("+")
+    val updatedDate = remember { BrandFormat.formatDate(System.currentTimeMillis()) }
 
-    val totalInflow = maxOf(
-        metrics.accumulatedEarned + metrics.todayPendingEarned + metrics.totalDeposits + metrics.openingBalance.coerceAtLeast(0.0),
+    val totalScale = maxOf(
+        metrics.accumulatedEarned + metrics.todayPendingEarned + metrics.totalDeposits,
         metrics.totalSpendings + metrics.totalDraws,
         1.0
     )
+    val absenceBarRef = maxOf(metrics.absenceCount, 30.0)
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("balance_analytics_card"),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.surface),
-        border = BorderStroke(1.dp, balanceColor.copy(alpha = if (isDark) 0.35f else 0.25f))
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = brand.card),
+        border = BorderStroke(1.dp, brand.divider),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header row: Net Balance + Audio button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = balanceColor.copy(alpha = 0.14f)
-                    ) {
-                        Text(
-                            text = balanceTitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = balanceColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = formattedNet,
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = balanceColor,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = currency,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = balanceColor.copy(alpha = 0.85f),
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(bottom = 5.dp)
-                        )
-                    }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "صافي المستحق لك",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                        color = brand.textSecondary
+                    )
+                    Text(
+                        text = formattedNet,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 38.sp,
+                            lineHeight = 44.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = amountColor,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = currency,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = brand.textSecondary
+                    )
+                    Text(
+                        text = "آخر تحديث: $updatedDate",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = brand.textSecondary
+                    )
                 }
-
                 IconButton(
                     onClick = onSpeakClick,
                     modifier = Modifier
                         .size(48.dp)
-                        .background(EmeraldGreen.copy(alpha = 0.14f), shape = CircleShape)
+                        .background(brand.cardAlt, CircleShape)
                         .testTag("speak_balance_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.VolumeUp,
-                        contentDescription = "استمع للرصيد المالي بصوت عالي",
-                        tint = EmeraldGreen,
-                        modifier = Modifier.size(24.dp)
+                        contentDescription = "استمع للرصيد المالي",
+                        tint = brand.primary,
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
 
-            HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+            HorizontalDivider(color = brand.divider)
 
-            // Horizontal Analytical Progress Bars
+            // 5 fixed-order horizontal analytics bars matching Screen 01
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HorizontalAnalyticsBarRow(
                     label = "المستحقات المتراكمة",
-                    value = metrics.accumulatedEarned,
-                    referenceTotal = totalInflow,
-                    currency = currency,
-                    color = EarnedBlue,
+                    valueText = BrandFormat.intAmount(metrics.accumulatedEarned),
+                    fraction = (metrics.accumulatedEarned.coerceAtLeast(0.0) / totalScale).toFloat(),
+                    color = brand.deposit,
                     testTag = "accumulated_dues_card"
                 )
                 HorizontalAnalyticsBarRow(
-                    label = "مستحقات اليوم المعلّقة",
-                    value = metrics.todayPendingEarned,
-                    referenceTotal = totalInflow,
-                    currency = currency,
-                    color = AmberOrange,
-                    suffixNote = "تُرحّل غداً",
+                    label = "المصروفات اليومية",
+                    valueText = BrandFormat.intAmount(metrics.totalSpendings),
+                    fraction = (metrics.totalSpendings.coerceAtLeast(0.0) / totalScale).toFloat(),
+                    color = brand.spending
+                )
+                HorizontalAnalyticsBarRow(
+                    label = "السحوبات والسلف",
+                    valueText = BrandFormat.intAmount(metrics.totalDraws),
+                    fraction = (metrics.totalDraws.coerceAtLeast(0.0) / totalScale).toFloat(),
+                    color = brand.draw
+                )
+                val absDaysInt = metrics.absenceCount.toInt()
+                HorizontalAnalyticsBarRow(
+                    label = "أيام الغياب",
+                    valueText = "$absDaysInt يوم",
+                    fraction = (metrics.absenceCount.coerceAtLeast(0.0) / absenceBarRef).toFloat(),
+                    color = brand.absence
+                )
+                HorizontalAnalyticsBarRow(
+                    label = "مستحقات معلقة",
+                    valueText = BrandFormat.intAmount(metrics.todayPendingEarned),
+                    fraction = (metrics.todayPendingEarned.coerceAtLeast(0.0) / totalScale).toFloat(),
+                    color = brand.pending,
                     testTag = "today_pending_dues_card"
                 )
-                if (metrics.totalDeposits > 0.0) {
-                    HorizontalAnalyticsBarRow(
-                        label = "إيداعات ودفعات للحساب",
-                        value = metrics.totalDeposits,
-                        referenceTotal = totalInflow,
-                        currency = currency,
-                        color = DepositBlue
-                    )
-                }
-                HorizontalAnalyticsBarRow(
-                    label = "المصروفات اليومية",
-                    value = metrics.totalSpendings,
-                    referenceTotal = totalInflow,
-                    currency = currency,
-                    color = CrimsonRed
-                )
-                HorizontalAnalyticsBarRow(
-                    label = "السحبيات والسلف",
-                    value = metrics.totalDraws,
-                    referenceTotal = totalInflow,
-                    currency = currency,
-                    color = AmberOrange
-                )
-                if (metrics.netBalance > 0.0) {
-                    HorizontalAnalyticsBarRow(
-                        label = "صافي المتبقي لك",
-                        value = metrics.netBalance,
-                        referenceTotal = totalInflow,
-                        currency = currency,
-                        color = EmeraldGreen
-                    )
-                }
             }
         }
     }
@@ -2978,23 +3026,18 @@ fun BalanceDial(
 @Composable
 private fun HorizontalAnalyticsBarRow(
     label: String,
-    value: Double,
-    referenceTotal: Double,
-    currency: String,
+    valueText: String,
+    fraction: Float,
     color: Color,
-    suffixNote: String? = null,
     testTag: String? = null
 ) {
-    val colors = LocalAppColors.current
-    val safeRef = if (referenceTotal > 0.0) referenceTotal else 1.0
-    val targetFraction = (value.coerceAtLeast(0.0) / safeRef).toFloat().coerceIn(0f, 1f)
+    val brand = com.example.ui.theme.LocalBrandColors.current
+    val targetFraction = fraction.coerceIn(0f, 1f)
     val animatedFraction by androidx.compose.animation.core.animateFloatAsState(
         targetValue = targetFraction,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 550),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 480),
         label = "analytics_bar_$label"
     )
-    val pct = (targetFraction * 100f).toInt()
-    val valueStr = String.format(Locale.US, "%,d", value.toInt())
 
     Column(
         modifier = (if (testTag != null) Modifier.testTag(testTag) else Modifier).fillMaxWidth(),
@@ -3007,51 +3050,42 @@ private fun HorizontalAnalyticsBarRow(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(7.dp)
                         .background(color, CircleShape)
                 )
                 Text(
-                    text = if (suffixNote != null) "$label ($suffixNote)" else label,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textSub,
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = brand.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "$valueStr $currency",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = color
-                )
-                Text(
-                    text = "$pct%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted
-                )
-            }
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = brand.textPrimary,
+                maxLines = 1
+            )
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(color.copy(alpha = 0.14f))
+                .background(brand.cardAlt)
         ) {
             if (animatedFraction > 0f) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedFraction.coerceAtLeast(0.02f))
+                        .fillMaxWidth(animatedFraction.coerceAtLeast(0.025f))
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(999.dp))
                         .background(color)
@@ -3063,50 +3097,97 @@ private fun HorizontalAnalyticsBarRow(
 
 @Composable
 fun StatsSection(metrics: SalaryMetrics, currency: String) {
-    val colors = LocalAppColors.current
+    val brand = com.example.ui.theme.LocalBrandColors.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Compact secondary summary row (Opening Balance + Absence or Pieces Produced)
+        // Two side-by-side summary cards matching Screen 01
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (metrics.openingBalance != 0.0) {
-                StatCard(
-                    title = "رصيد سابق",
-                    value = "${metrics.openingBalance.toInt()}",
-                    unit = currency,
-                    color = if (metrics.openingBalance >= 0) EmeraldGreen else CrimsonRed,
-                    icon = Icons.Default.AccountBalanceWallet,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            if (metrics.workMode == "PIECE") {
-                val piecesStr = if (metrics.totalPiecesProduced % 1.0 == 0.0) {
-                    "${metrics.totalPiecesProduced.toInt()}"
-                } else {
-                    String.format(Locale.US, "%.1f", metrics.totalPiecesProduced)
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = brand.card,
+                border = BorderStroke(1.dp, brand.divider)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(brand.deposit, CircleShape)
+                        )
+                        Text(
+                            text = "رصيد سابق",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = brand.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = "${BrandFormat.intAmount(metrics.openingBalance)} ريال",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        ),
+                        color = brand.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                StatCard(
-                    title = "إجمالي القطع المنتجة",
-                    value = piecesStr,
-                    unit = "قطعة",
-                    color = EmeraldGreen,
-                    icon = Icons.Default.ContentCut,
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                val absenceValueStr = if (metrics.absenceCount % 1.0 == 0.0) "${metrics.absenceCount.toInt()}" else String.format(Locale.US, "%.1f", metrics.absenceCount)
-                StatCard(
-                    title = "أيام الغياب",
-                    value = absenceValueStr,
-                    unit = "يوم غياب",
-                    color = colors.textSub,
-                    icon = Icons.Default.EventBusy,
-                    modifier = Modifier.weight(1f)
-                )
+            }
+
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                color = brand.card,
+                border = BorderStroke(1.dp, brand.divider)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .background(brand.deposit, CircleShape)
+                        )
+                        Text(
+                            text = if (metrics.workMode == "PIECE") "إجمالي القطع" else "آخر راتب",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = brand.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    val rightValue = if (metrics.workMode == "PIECE") {
+                        "${metrics.totalPiecesProduced.toInt()} قطعة"
+                    } else {
+                        "${BrandFormat.intAmount(metrics.earnedSalary)} ريال"
+                    }
+                    Text(
+                        text = rightValue,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        ),
+                        color = brand.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -3284,14 +3365,14 @@ fun VoiceInputSection(
     isPieceMode: Boolean = false,
     onRecordClick: () -> Unit
 ) {
-    val accent = if (isRecording) CrimsonRed else EmeraldGreen
-    val colors = LocalAppColors.current
+    val brand = com.example.ui.theme.LocalBrandColors.current
+    val accent = if (isRecording) brand.danger else brand.primary
 
     Surface(
         onClick = onRecordClick,
-        shape = RoundedCornerShape(18.dp),
-        color = if (isRecording) CrimsonRedDark.copy(alpha = 0.14f) else colors.surface,
-        border = BorderStroke(if (isRecording) 1.5.dp else 1.dp, accent.copy(alpha = if (isRecording) 0.85f else 0.40f)),
+        shape = RoundedCornerShape(12.dp),
+        color = if (isRecording) brand.danger.copy(alpha = 0.12f) else brand.cardAlt,
+        border = BorderStroke(1.dp, if (isRecording) brand.danger else brand.divider),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("voice_input_card")
@@ -3310,55 +3391,34 @@ fun VoiceInputSection(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(48.dp)
-                        .background(accent.copy(alpha = if (isRecording) 0.25f else 0.14f), CircleShape)
+                        .size(44.dp)
+                        .background(accent, CircleShape)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .background(accent, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = "زر الإدخال الصوتي",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
+                        contentDescription = "تسجيل بالصوت",
+                        tint = if (brand.isDark && !isRecording) Color(0xFF032317) else Color.White,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = if (isRecording) "جاري التسجيل... اضغط للإيقاف" else "تسجيل سريع بالصوت",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isRecording) CrimsonRed else colors.text
+                        text = if (isRecording) "جاري التسجيل... اضغط للإيقاف" else "تسجيل بالصوت",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp
+                        ),
+                        color = if (isRecording) brand.danger else brand.textPrimary
                     )
                     Text(
-                        text = when {
-                            isRecording -> "تكلم الآن لتسجيل العملية مباشرة"
-                            isPieceMode -> "اضغط وقل صرفية أو سحبية"
-                            else -> "اضغط وقل صرفية، سحبية، أو غياب"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSub,
+                        text = if (isRecording) "تكلم الآن لتسجيل العملية مباشرة" else "قل: صرفة 1,500 — ويُسجَّل فوراً",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                        color = brand.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = accent.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = if (isRecording) "إيقاف" else "تحدث",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = accent,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -3366,13 +3426,13 @@ fun VoiceInputSection(
             AnimatedVisibility(visible = speechInput.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = colors.bg,
+                    color = brand.card,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "سمعتك تقول: \"$speechInput\"",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSub,
+                        color = brand.textSecondary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -3386,10 +3446,12 @@ fun QuickActionsSection(
     settings: SalarySettings,
     spendingHistories: List<SpendingHistory> = emptyList(),
     onSpendingClick: (Double) -> Unit,
+    onDrawClick: () -> Unit = {},
+    onDepositClick: () -> Unit = {},
     onAbsenceClick: () -> Unit,
     onPieceWorkClick: () -> Unit = {}
 ) {
-    val cur = settings.currency
+    val brand = com.example.ui.theme.LocalBrandColors.current
     val standardSpending = SalaryCalculationEngine.resolveSpendingAmountForDay(
         System.currentTimeMillis(),
         settings,
@@ -3402,48 +3464,115 @@ fun QuickActionsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            text = "إضافة سريعة بلمسة واحدة 👇",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = LocalAppColors.current.text,
-            modifier = Modifier.align(Alignment.End)
+            text = "إضافة سريعة",
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.5.sp
+            ),
+            color = brand.textPrimary
         )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                QuickActionCard(
-                    title = "صرفة اليوم المعتادة",
-                    amountText = "${standardSpending.toInt()} $cur",
-                    accentColor = CrimsonRed,
-                    icon = Icons.Default.ReceiptLong,
-                    onClick = { onSpendingClick(standardSpending) },
-                    modifier = Modifier.fillMaxWidth()
+            QuickTileCard(
+                label = "صرفة",
+                accent = brand.spending,
+                icon = Icons.Default.ReceiptLong,
+                onClick = { onSpendingClick(standardSpending) },
+                testTag = "quick_add_spending",
+                modifier = Modifier.weight(1f)
+            )
+            QuickTileCard(
+                label = "سحبية",
+                accent = brand.draw,
+                icon = Icons.Default.NorthEast,
+                onClick = onDrawClick,
+                testTag = "quick_add_draw",
+                modifier = Modifier.weight(1f)
+            )
+            QuickTileCard(
+                label = "إيداع",
+                accent = brand.deposit,
+                icon = Icons.Default.BarChart,
+                onClick = onDepositClick,
+                testTag = "quick_add_deposit",
+                modifier = Modifier.weight(1f)
+            )
+            if (isPieceMode) {
+                QuickTileCard(
+                    label = "قطع",
+                    accent = brand.absence,
+                    icon = Icons.Default.ContentCut,
+                    onClick = onPieceWorkClick,
+                    testTag = "quick_add_piece",
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                QuickTileCard(
+                    label = "غياب",
+                    accent = brand.absence,
+                    icon = Icons.Default.EventBusy,
+                    onClick = onAbsenceClick,
+                    testTag = "quick_add_absence",
+                    modifier = Modifier.weight(1f)
                 )
             }
-            Box(modifier = Modifier.weight(1f)) {
-                if (isPieceMode) {
-                    QuickActionCard(
-                        title = "تسجيل إنتاج قطع ✂️",
-                        amountText = "إدخال كمية",
-                        accentColor = EmeraldGreen,
-                        icon = Icons.Default.ContentCut,
-                        onClick = onPieceWorkClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    QuickActionCard(
-                        title = "تسجيل غياب يوم كامل",
-                        amountText = "١٢ ساعة غياب",
-                        accentColor = NeutralGray,
-                        icon = Icons.Default.EventBusy,
-                        onClick = onAbsenceClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+        }
+    }
+}
+
+@Composable
+private fun QuickTileCard(
+    label: String,
+    accent: Color,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val brand = com.example.ui.theme.LocalBrandColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = brand.card,
+        border = BorderStroke(1.dp, brand.divider),
+        modifier = modifier
+            .height(82.dp)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(accent.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
             }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 12.5.sp
+                ),
+                color = brand.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -3457,65 +3586,14 @@ fun QuickActionCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    QuickTileCard(
+        label = title,
+        accent = accentColor,
+        icon = icon,
         onClick = onClick,
-        modifier = modifier.height(115.dp),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .background(accentColor.copy(alpha = 0.15f), shape = CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.text,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(accentColor.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp))
-                    .padding(vertical = 6.dp, horizontal = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = amountText,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = accentColor,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-    }
+        testTag = "quick_action_card",
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -3526,28 +3604,52 @@ fun TransactionsFeedSection(
     shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = emptyMap(),
     onPlayVoice: (Transaction) -> Unit,
     onStopAudio: () -> Unit,
+    onViewAllClick: () -> Unit = {},
     onCardClick: (Transaction) -> Unit
 ) {
+    val brand = com.example.ui.theme.LocalBrandColors.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "شريط العمليات الأخيرة 📜",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = LocalAppColors.current.text,
-            modifier = Modifier.align(Alignment.End)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "آخر العمليات",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.5.sp
+                ),
+                color = brand.textPrimary
+            )
+            Text(
+                text = "عرض الكل",
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                ),
+                color = brand.primary,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable(onClick = onViewAllClick)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .testTag("home_view_all_operations")
+            )
+        }
 
         if (transactions.isEmpty()) {
-            Card(
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
+                shape = RoundedCornerShape(12.dp),
+                color = brand.card,
+                border = BorderStroke(1.dp, brand.divider)
             ) {
                 Text(
-                    text = "لا توجد أي عمليات مسجلة حتى الآن",
-                    color = LocalAppColors.current.textMuted,
+                    text = "لا توجد عمليات مسجلة حتى الآن",
+                    color = brand.textSecondary,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3556,13 +3658,14 @@ fun TransactionsFeedSection(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 350.dp),
+            val recentTxs = remember(transactions) {
+                transactions.filter { !it.isDeleted }.sortedByDescending { it.timestamp }.take(6)
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(transactions) { tx ->
+                recentTxs.forEach { tx ->
                     TransactionItem(
                         transaction = tx,
                         currency = currency,
@@ -3588,18 +3691,16 @@ fun TransactionItem(
     onStopAudio: () -> Unit,
     onCardClick: () -> Unit
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
-    val dateStr = sdf.format(Date(transaction.timestamp))
+    val brand = com.example.ui.theme.LocalBrandColors.current
+    val dateStr = BrandFormat.formatDate(transaction.timestamp)
 
     val color = when (transaction.type) {
-        "SPENDING" -> CrimsonRed
-        "DRAW" -> AmberOrange
-        "ABSENCE" -> Color.Gray
-        "DEPOSIT" -> DepositBlue
-        "PIECE_WORK" -> EmeraldGreen
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
-        "SETTLEMENT" -> if (transaction.amount >= 0) EmeraldGreen else CrimsonRed
-        else -> EarnedBlue
+        "SPENDING" -> brand.spending
+        "DRAW" -> brand.draw
+        "ABSENCE" -> brand.absence
+        "DEPOSIT", "PIECE_WORK" -> brand.deposit
+        "OPENING_BALANCE", "SETTLEMENT" -> if (transaction.amount >= 0) brand.deposit else brand.danger
+        else -> brand.pending
     }
 
     val icon = when (transaction.type) {
@@ -3613,117 +3714,83 @@ fun TransactionItem(
         else -> Icons.Default.CheckCircle
     }
 
-    val pieceQtyDisplay = if (transaction.pieceQuantity % 1.0 == 0.0) {
-        transaction.pieceQuantity.toInt().toString()
-    } else {
-        String.format(Locale.US, "%.1f", transaction.pieceQuantity)
-    }
-
     val typeLabel = when (transaction.type) {
         "SPENDING" -> "صرفة"
         "DRAW" -> "سحبية"
-        "ABSENCE" -> if (shiftSnapshot != null) {
-            val spTag = if (shiftSnapshot.withSpending) "مع الصرفة" else "بدون صرفة"
-            "غياب وردية: ${shiftSnapshot.shiftName} ($spTag)"
-        } else {
-            if (transaction.withSpending) "تسجيل غياب (مع الصرفة)" else "تسجيل غياب (بدون صرفة)"
-        }
-        "DEPOSIT" -> "إيداع للحساب"
-        "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) {
-            "إنتاج: ${transaction.pieceName} ($pieceQtyDisplay قطعة)"
-        } else {
-            "إنتاج بالقطعة"
-        }
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه سلف)"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تصفية حساب (تدوير له)" else "تصفية حساب (تدوير عليه)"
+        "ABSENCE" -> if (shiftSnapshot != null) "غياب وردية: ${shiftSnapshot.shiftName}" else "غياب"
+        "DEPOSIT" -> "إيداع"
+        "PIECE_WORK" -> if (!transaction.pieceName.isNullOrBlank()) "إنتاج: ${transaction.pieceName}" else "إنتاج بالقطعة"
+        "OPENING_BALANCE" -> if (transaction.amount >= 0) "رصيد افتتاحي (له)" else "رصيد افتتاحي (عليه)"
+        "SETTLEMENT" -> "تصفية حساب"
         else -> "عملية"
     }
 
     val amountLabel = when (transaction.type) {
         "ABSENCE" -> {
-            if (shiftSnapshot != null) {
-                val dedStr = com.example.sync.MoneyUtils.roundMoney2(shiftSnapshot.salaryDeductionAmount).let {
-                    if (it % 1.0 == 0.0) it.toLong().toString() else String.format(Locale.US, "%.2f", it)
-                }
-                "-$dedStr $currency"
-            } else {
-                val hrs = transaction.amount
-                val base = if (hrs >= 12.0 || hrs <= 0.0) "غياب يوم كامل" else "غياب ${AbsenceUtils.formatAbsenceHoursDescription(hrs)}"
-                if (transaction.withSpending) base else "$base • لا يُخصم"
-            }
+            val ded = shiftSnapshot?.salaryDeductionAmount ?: 0.0
+            if (ded > 0.0) "\u2212${BrandFormat.intAmount(ded)} $currency" else "بلا خصم"
         }
-        "SPENDING" -> "-${transaction.amount.toInt()} $currency"
-        "DRAW" -> "-${transaction.amount.toInt()} $currency"
-        "DEPOSIT" -> "+${transaction.amount.toInt()} $currency"
-        "PIECE_WORK" -> "+${transaction.amount.toInt()} $currency"
-        "OPENING_BALANCE" -> if (transaction.amount >= 0) "+${transaction.amount.toInt()} $currency" else "-${Math.abs(transaction.amount.toInt())} $currency"
-        "SETTLEMENT" -> if (transaction.amount >= 0) "تدوير له: +${transaction.amount.toInt()} $currency" else "تدوير عليه: -${Math.abs(transaction.amount.toInt())} $currency"
-        else -> "${transaction.amount.toInt()} $currency"
+        "SPENDING", "DRAW" -> "\u2212${BrandFormat.intAmount(transaction.amount)} $currency"
+        "DEPOSIT", "PIECE_WORK" -> "+${BrandFormat.intAmount(transaction.amount)} $currency"
+        else -> "${BrandFormat.signedIntAmount(transaction.amount)} $currency"
+    }
+    val amountColor = when (transaction.type) {
+        "DEPOSIT", "PIECE_WORK" -> brand.deposit
+        "SPENDING", "DRAW" -> brand.danger
+        "ABSENCE" -> if ((shiftSnapshot?.salaryDeductionAmount ?: 0.0) > 0.0) brand.absence else brand.textSecondary
+        else -> if (transaction.amount >= 0) brand.deposit else brand.danger
     }
 
-    Card(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCardClick() },
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.25f))
+        color = brand.card,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, brand.divider)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Category Icon Badge (RTL First = Far Right)
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .background(color.copy(alpha = 0.15f), shape = CircleShape)
-                    .border(1.dp, color.copy(alpha = 0.3f), CircleShape),
+                    .size(40.dp)
+                    .background(color.copy(alpha = 0.14f), shape = RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
-                    contentDescription = null,
+                    contentDescription = typeLabel,
                     tint = color,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
-            // 2. Details Column (RTL Middle = Aligned right)
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalAlignment = Alignment.Start
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = typeLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = LocalAppColors.current.text,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.5.sp
+                    ),
+                    color = brand.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = dateStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.textMuted
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = brand.textSecondary
                 )
-
-                if (!transaction.voiceText.isNullOrBlank()) {
-                    Text(
-                        text = transaction.voiceText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalAppColors.current.textSub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
 
-            // 3. Amount & Voice Button (RTL Last = Far Left)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3731,28 +3798,35 @@ fun TransactionItem(
                 if (transaction.voiceNotePath != null) {
                     IconButton(
                         onClick = { if (isPlaying) onStopAudio() else onPlayVoice() },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .background(
-                                if (isPlaying) CrimsonRed.copy(alpha = 0.2f) else EmeraldGreen.copy(alpha = 0.15f),
-                                shape = CircleShape
-                            )
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
-                            contentDescription = "تشغيل المذكرة الصوتية للعملية",
-                            tint = if (isPlaying) CrimsonRed else EmeraldGreen,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .background(
+                                    if (isPlaying) brand.danger.copy(alpha = 0.16f) else brand.primary.copy(alpha = 0.14f),
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = "تشغيل المذكرة الصوتية",
+                                tint = if (isPlaying) brand.danger else brand.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
 
                 Text(
                     text = amountLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = color,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.End
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    ),
+                    color = amountColor,
+                    maxLines = 1
                 )
             }
         }
@@ -3832,6 +3906,7 @@ fun AddTransactionDialog(
     shiftDistributionMode: com.example.util.ShiftDistributionMode = com.example.util.ShiftDistributionMode.BY_HOURS,
     existingTransactions: List<Transaction> = emptyList(),
     shiftSnapshots: Map<String, com.example.util.ShiftAbsenceSnapshot> = emptyMap(),
+    currentBalance: Double = 0.0,
     initialType: String? = null,
     onDismiss: () -> Unit,
     onSave: (type: String, amount: Double, note: String, timestamp: Long, withSpending: Boolean) -> Unit,
@@ -3843,7 +3918,8 @@ fun AddTransactionDialog(
     val isPieceMode = settings.workMode == "PIECE"
     val calendar = remember { Calendar.getInstance() }
     var transactionDate by remember { mutableStateOf(calendar.timeInMillis) }
-    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dateSdf = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
+    var isSavingTx by remember { mutableStateOf(false) }
 
     val effectiveSpendingForDate = remember(transactionDate, settings, spendingHistories) {
         SalaryCalculationEngine.resolveSpendingAmountForDay(transactionDate, settings, spendingHistories)
@@ -3956,12 +4032,13 @@ fun AddTransactionDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         val txColors = LocalAppColors.current
+        val brand = com.example.ui.theme.LocalBrandColors.current
         val activeTypeAccent = when (selectedType) {
-            "SPENDING" -> CrimsonRed
-            "DRAW" -> AmberOrange
-            "DEPOSIT" -> DepositBlue
-            "PIECE_WORK" -> EmeraldGreen
-            else -> EarnedBlue
+            "SPENDING" -> brand.spending
+            "DRAW" -> brand.draw
+            "DEPOSIT" -> brand.deposit
+            "PIECE_WORK" -> brand.deposit
+            else -> brand.absence
         }
         val activeTypeTitle = when (selectedType) {
             "SPENDING" -> "تسجيل صرفة"
@@ -4058,17 +4135,17 @@ fun AddTransactionDialog(
                     ) {
                         val types = if (isPieceMode) {
                             listOf(
-                                Triple("DEPOSIT", "إيداع", DepositBlue),
-                                Triple("SPENDING", "صرفة", CrimsonRed),
-                                Triple("DRAW", "سحبية", AmberOrange),
-                                Triple("PIECE_WORK", "قطع", EmeraldGreen)
+                                Triple("DEPOSIT", "إيداع", brand.primary),
+                                Triple("SPENDING", "صرفة", brand.primary),
+                                Triple("DRAW", "سحبية", brand.primary),
+                                Triple("PIECE_WORK", "قطع", brand.primary)
                             )
                         } else {
                             listOf(
-                                Triple("DEPOSIT", "إيداع", DepositBlue),
-                                Triple("ABSENCE", "غياب", EarnedBlue),
-                                Triple("SPENDING", "صرفة", CrimsonRed),
-                                Triple("DRAW", "سحبية", AmberOrange)
+                                Triple("DEPOSIT", "إيداع", brand.primary),
+                                Triple("ABSENCE", "غياب", brand.primary),
+                                Triple("SPENDING", "صرفة", brand.primary),
+                                Triple("DRAW", "سحبية", brand.primary)
                             )
                         }
                         types.forEach { (type, label, color) ->
@@ -4919,14 +4996,89 @@ fun AddTransactionDialog(
                     }
                 }
 
+                // Live "الرصيد بعد الحفظ" preview card (matches 04_dialog_unified.png)
+                val previewCurrency = settings.currency.ifBlank { "ريال يمني" }
+                val effectiveEnteredAmount = when (selectedType) {
+                    "ABSENCE" -> if (absenceWithSpending) SalaryCalculationEngine.resolveDailyRateForDay(transactionDate, settings, salaryHistories) else 0.0
+                    "PIECE_WORK" -> {
+                        val qty = pieceQuantityInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        (selectedPieceType?.unitPrice ?: 0.0) * qty
+                    }
+                    else -> amountInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                }
+                val previewDelta = when (selectedType) {
+                    "DEPOSIT", "PIECE_WORK" -> effectiveEnteredAmount
+                    "SPENDING" -> if (settings.isSpendingDeductedFromSalary) -effectiveEnteredAmount else 0.0
+                    "DRAW", "ABSENCE" -> -effectiveEnteredAmount
+                    else -> 0.0
+                }
+                val previewAfterBalance = currentBalance + previewDelta
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = brand.cardAlt,
+                    border = BorderStroke(1.dp, brand.divider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_balance_after_save_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "الرصيد بعد الحفظ",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = brand.textSecondary
+                            )
+                            Text(
+                                text = "${BrandFormat.intAmount(previewAfterBalance)} $previewCurrency",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp
+                                ),
+                                color = if (previewAfterBalance < -0.001) brand.danger else brand.textPrimary
+                            )
+                        }
+                        if (kotlin.math.abs(previewDelta) > 0.001) {
+                            val isUp = previewDelta > 0.0
+                            val deltaColor = if (isUp) brand.deposit else brand.danger
+                            val deltaLabel = if (isUp) "يرتفع ${BrandFormat.intAmount(previewDelta)}" else "ينخفض ${BrandFormat.intAmount(previewDelta)}"
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(deltaColor, CircleShape)
+                                )
+                                Text(
+                                    text = deltaLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = deltaColor
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Pinned Footer Actions (always visible without scrolling!)
-                HorizontalDivider(color = txColors.border.copy(alpha = 0.6f))
+                HorizontalDivider(color = brand.divider)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
+                        enabled = !isSavingTx,
                         onClick = {
+                            if (isSavingTx) return@Button
                             if (selectedType == "PIECE_WORK") {
                                 val piece = selectedPieceType
                                 val qty = pieceQuantityInput.toDoubleOrNull() ?: 0.0
@@ -4935,6 +5087,7 @@ fun AddTransactionDialog(
                                 } else if (qty <= 0.0) {
                                     Toast.makeText(context, "الرجاء إدخال عدد قطع صحيح أكبر من الصفر", Toast.LENGTH_SHORT).show()
                                 } else {
+                                    isSavingTx = true
                                     onSavePieceWork(piece, qty, noteInput, transactionDate)
                                 }
                             } else if (selectedType == "ABSENCE") {
@@ -4947,6 +5100,7 @@ fun AddTransactionDialog(
                                         ).show()
                                         return@Button
                                     }
+                                    isSavingTx = true
                                     onSaveShiftAbsence(
                                         selectedShiftUuids.toList(),
                                         transactionDate,
@@ -4979,10 +5133,17 @@ fun AddTransactionDialog(
                                     if (absenceIsFullDay) "غياب يوم كامل" else "غياب جزئي ($descText)"
                                 } else noteInput
                                 if (hrs > 0.0) {
+                                    isSavingTx = true
                                     onSave("ABSENCE", hrs, note, transactionDate, absenceWithSpending)
                                 }
                             } else {
-                                val amt = amountInput.toDoubleOrNull() ?: if (selectedType == "SPENDING") settings.standardSpendingAmount else 0.0
+                                val rawAmt = amountInput.trim()
+                                val hasDecimal = rawAmt.contains('.') || rawAmt.contains(',')
+                                val amt = rawAmt.toDoubleOrNull() ?: 0.0
+                                if (hasDecimal || amt <= 0.0) {
+                                    Toast.makeText(context, "أدخل مبلغاً صحيحاً أكبر من الصفر وبدون كسور عشرية", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
                                 val defaultNote = when (selectedType) {
                                     "SPENDING" -> "صرفة"
                                     "DRAW" -> "سحبية / سلفة"
@@ -4990,33 +5151,36 @@ fun AddTransactionDialog(
                                     else -> "عملية"
                                 }
                                 val note = if (noteInput.isBlank()) defaultNote else noteInput
-                                if (amt > 0.0) {
-                                    onSave(selectedType, amt, note, transactionDate, true)
-                                }
+                                isSavingTx = true
+                                onSave(selectedType, amt, note, transactionDate, true)
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = activeTypeAccent),
-                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = brand.primary,
+                            contentColor = if (brand.isDark) Color(0xFF032317) else Color.White
+                        ),
+                        shape = RoundedCornerShape(48.dp),
                         modifier = Modifier
                             .weight(1.6f)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 50.dp)
+                            .testTag("tx_save_button")
                     ) {
                         Text(
-                            text = if (selectedType == "PIECE_WORK") "حفظ الإنتاج" else "حفظ العملية",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
+                            text = if (isSavingTx) "جاري الحفظ..." else if (selectedType == "PIECE_WORK") "حفظ الإنتاج" else "حفظ العملية",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
                         )
                     }
 
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, txColors.border),
+                        shape = RoundedCornerShape(48.dp),
+                        border = BorderStroke(1.dp, brand.divider),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 50.dp)
                     ) {
-                        Text("إلغاء", color = txColors.textSub, fontWeight = FontWeight.SemiBold)
+                        Text("إلغاء", color = brand.textPrimary, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -9963,11 +10127,10 @@ fun WelcomeLoginScreen(
                 Spacer(modifier = Modifier.height(6.dp))
             }
 
-            // Hero transparent theme-adaptive brand mark
-            com.example.ui.theme.AppOfficialLogo(
-                size = 84.dp,
-                showSoftGlow = true,
-                contentDescription = "شعار حساب العامل الذكي"
+            // Hero 3-bar emerald brand mark matching Screen 13 reference
+            BrandLogoMark(
+                width = 76.dp,
+                height = 46.dp
             )
 
             Column(
@@ -9976,7 +10139,7 @@ fun WelcomeLoginScreen(
                 modifier = Modifier.padding(horizontal = 8.dp)
             ) {
                 Text(
-                    text = "مرحباً بك في حساب العامل الذكي",
+                    text = "تطبيق حساب العامل الذكي",
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.text,
                     fontWeight = FontWeight.Bold,
@@ -9984,9 +10147,9 @@ fun WelcomeLoginScreen(
                 )
                 Text(
                     text = if (registeredUsers.isEmpty()) {
-                        "أعدّ بياناتك الآن للبدء في متابعة راتبك وحساباتك بدقة."
+                        "سجّل دخولك لمتابعة رصيدك"
                     } else {
-                        "اختر حساباً مسجلاً أو أضف حساب عامل جديد."
+                        "سجّل دخولك أو اختر حساباً مسجلاً"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSub,
@@ -11865,7 +12028,7 @@ fun DeveloperInfoDialog(
                         ) {
                             Icon(imageVector = Icons.Default.Person, contentDescription = null, tint = EarnedBlue)
                             Text(
-                                text = "الاسم: حسام الحطامي",
+                                text = "المطوّر: حسام الدين الحطامي",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = LocalAppColors.current.text
@@ -11903,7 +12066,7 @@ fun DeveloperInfoDialog(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = EmeraldGreen.copy(alpha = 0.1f)),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, EmeraldGreen.copy(alpha = 0.3f))
                 ) {
                     Column(
@@ -11914,14 +12077,14 @@ fun DeveloperInfoDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "💬 يسعدنا تواصلكم معنا!",
+                            text = "نستقبل ملاحظاتك وأعطالك",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = EmeraldGreen,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "شاركونا آراءكم واقتراحاتكم وتعديلاتكم والمشاكل التي تواجهكم لتطوير التطبيق نحو الأفضل دائماً.",
+                            text = "فريق تطبيق حساب العامل الذكي — شاركونا ملاحظاتكم لتحسين التطبيق باستمرار.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = LocalAppColors.current.text,
                             textAlign = TextAlign.Center

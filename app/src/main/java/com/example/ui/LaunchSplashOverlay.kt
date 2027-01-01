@@ -2,11 +2,8 @@ package com.example.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
@@ -25,217 +21,182 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.R
-import com.example.ui.theme.DarkSlateBackground
-import com.example.ui.theme.DarkSlateTextPrimary
-import com.example.ui.theme.DarkSlateTextSecondary
-import com.example.ui.theme.EarnedBlue
-import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.LightSlateBackground
-import com.example.ui.theme.LightSlateTextPrimary
-import com.example.ui.theme.LightSlateTextSecondary
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Smooth, theme-adaptive launch splash overlay featuring the transparent
- * official brand logo mark entering without any white square background.
+ * Cold-start brand launch overlay strictly following the owner specification:
+ * - Single dark background #0E1B17 in BOTH light and dark mode (zero white frame).
+ * - Static subtle repeated brand-mark texture at ~7% opacity (no movement).
+ * - 3 horizontal brand bars drawn line-by-line from RIGHT TO LEFT with 90ms stagger
+ *   on FastOutSlowInEasing — no rotation, no bounce, no progress bar, no sound/vibration.
+ * - Total duration ~1.30s (strictly under the 1.5s maximum), hands off immediately
+ *   without waiting for network or database.
  */
 @Composable
 fun LaunchSplashOverlay(
     isDark: Boolean,
     onFinished: () -> Unit
 ) {
-    val logoScale = remember { Animatable(0.62f) }
-    val logoAlpha = remember { Animatable(0f) }
-    val logoOffsetY = remember { Animatable(24f) }
-    val ringProgress = remember { Animatable(0f) }
-    val textAlpha = remember { Animatable(0f) }
-    val textOffsetY = remember { Animatable(18f) }
+    val bar0 = remember { Animatable(0f) }
+    val bar1 = remember { Animatable(0f) }
+    val bar2 = remember { Animatable(0f) }
+    val titleAlpha = remember { Animatable(0f) }
     val overlayAlpha = remember { Animatable(1f) }
-    val overlayScale = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
-        launch {
-            logoAlpha.animateTo(
+        // Staggered right-to-left line draw: 90ms between each bar
+        val job0 = launch {
+            bar0.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            logoScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
-                )
-            )
-        }
-        launch {
-            logoOffsetY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            delay(140)
-            ringProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            delay(280)
-            textAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            delay(280)
-            textOffsetY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
-            )
-        }
-
-        delay(1280)
-
-        val exitScaleJob = launch {
-            overlayScale.animateTo(
-                targetValue = 1.05f,
                 animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
             )
         }
-        val exitAlphaJob = launch {
-            overlayAlpha.animateTo(
-                targetValue = 0f,
+        val job1 = launch {
+            delay(90)
+            bar1.animateTo(
+                targetValue = 1f,
                 animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
             )
         }
-        exitScaleJob.join()
-        exitAlphaJob.join()
+        val job2 = launch {
+            delay(180)
+            bar2.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+            )
+        }
+        val titleJob = launch {
+            delay(360)
+            titleAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+        }
+        job0.join()
+        job1.join()
+        job2.join()
+        titleJob.join()
+
+        // Brief calm settle (~260ms) -> smooth fade-out (~240ms) -> total ~1.14s <= 1.5s
+        delay(260)
+        overlayAlpha.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+        )
         onFinished()
     }
 
-    val bgColor = if (isDark) DarkSlateBackground else LightSlateBackground
-    val titleColor = if (isDark) DarkSlateTextPrimary else LightSlateTextPrimary
-    val subtitleColor = if (isDark) DarkSlateTextSecondary else LightSlateTextSecondary
-    val primaryAura = if (isDark) EmeraldGreen.copy(alpha = 0.20f) else EmeraldGreen.copy(alpha = 0.12f)
-    val secondaryAura = if (isDark) EarnedBlue.copy(alpha = 0.18f) else EarnedBlue.copy(alpha = 0.10f)
-    val ringColor = if (isDark) EmeraldGreen else EarnedBlue
-    val logoRes = if (isDark) R.drawable.app_logo_mark_dark else R.drawable.app_logo_mark_light
+    val splashBg = Color(0xFF0E1B17)
+    val brandEmerald = Color(0xFF17B978)
+    val barTrack = Color(0xFF1D332B)
+    val watermarkColor = Color(0xFF17B978).copy(alpha = 0.07f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                alpha = overlayAlpha.value
-                scaleX = overlayScale.value
-                scaleY = overlayScale.value
-            }
-            .background(bgColor)
+            .graphicsLayer { alpha = overlayAlpha.value }
+            .background(splashBg)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("launch_splash_overlay"),
         contentAlignment = Alignment.Center
     ) {
-        // Subtle ambient aura behind the transparent brand mark
+        // Static repeated subtle brand-mark texture (6-8% opacity, zero animation)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height * 0.45f)
-            val maxRadius = size.minDimension * 0.65f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(primaryAura, Color.Transparent),
-                    center = center,
-                    radius = maxRadius * 0.85f
-                ),
-                radius = maxRadius * 0.85f,
-                center = center
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(secondaryAura, Color.Transparent),
-                    center = Offset(center.x, center.y + maxRadius * 0.25f),
-                    radius = maxRadius * 0.72f
-                ),
-                radius = maxRadius * 0.72f,
-                center = Offset(center.x, center.y + maxRadius * 0.25f)
-            )
+            val stepX = 88.dp.toPx()
+            val stepY = 72.dp.toPx()
+            val markW = 28.dp.toPx()
+            val barH = 3.5.dp.toPx()
+            val gap = 4.dp.toPx()
+            val r = CornerRadius(barH / 2f, barH / 2f)
+            var row = 0
+            var y = -stepY / 2f
+            while (y < size.height + stepY) {
+                val xOffset = if (row % 2 == 0) 0f else stepX / 2f
+                var x = -stepX / 2f + xOffset
+                while (x < size.width + stepX) {
+                    drawRoundRect(watermarkColor, Offset(x, y), Size(markW, barH), r)
+                    drawRoundRect(watermarkColor, Offset(x + markW * 0.25f, y + barH + gap), Size(markW * 0.75f, barH), r)
+                    drawRoundRect(watermarkColor, Offset(x + markW * 0.55f, y + (barH + gap) * 2f), Size(markW * 0.45f, barH), r)
+                    x += stepX
+                }
+                y += stepY
+                row++
+            }
         }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.offset(y = (-24).dp)
+            verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier.size(168.dp),
-                contentAlignment = Alignment.Center
+            // Brand 3-bar emblem drawn right-to-left line by line
+            Canvas(
+                modifier = Modifier
+                    .size(width = 112.dp, height = 68.dp)
+                    .testTag("launch_splash_logo_bars")
             ) {
-                // Expanding subtle pulse ring
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val progress = ringProgress.value
-                    if (progress > 0f && progress < 1f) {
-                        val ringRadius = (size.minDimension * 0.30f) + (size.minDimension * 0.20f * progress)
-                        val strokeAlpha = (1f - progress) * (if (isDark) 0.42f else 0.28f)
-                        drawCircle(
-                            color = ringColor.copy(alpha = strokeAlpha),
-                            radius = ringRadius,
-                            style = Stroke(width = (3.dp * (1f - progress * 0.5f)).toPx())
+                val totalW = size.width
+                val barH = 14.dp.toPx()
+                val gap = 10.dp.toPx()
+                val corner = CornerRadius(barH / 2f, barH / 2f)
+                val topY = (size.height - (barH * 3f + gap * 2f)) / 2f
+
+                // Track silhouettes (always visible subtly right away)
+                for (i in 0..2) {
+                    drawRoundRect(
+                        color = barTrack,
+                        topLeft = Offset(0f, topY + i * (barH + gap)),
+                        size = Size(totalW, barH),
+                        cornerRadius = corner
+                    )
+                }
+
+                // Active emerald segments drawing RIGHT -> LEFT
+                val fractions = listOf(1.0f, 0.68f, 0.36f)
+                val progress = listOf(bar0.value, bar1.value, bar2.value)
+                for (i in 0..2) {
+                    val p = progress[i].coerceIn(0f, 1f)
+                    if (p > 0.01f) {
+                        val drawW = totalW * fractions[i] * p
+                        drawRoundRect(
+                            color = brandEmerald,
+                            topLeft = Offset(totalW - drawW, topY + i * (barH + gap)),
+                            size = Size(drawW, barH),
+                            cornerRadius = corner
                         )
                     }
                 }
-
-                // Pure transparent theme-adaptive logo mark
-                Image(
-                    painter = painterResource(id = logoRes),
-                    contentDescription = "شعار حساب العامل الذكي",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .size(118.dp)
-                        .graphicsLayer {
-                            scaleX = logoScale.value
-                            scaleY = logoScale.value
-                            alpha = logoAlpha.value
-                            translationY = logoOffsetY.value
-                        }
-                )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Text(
-                text = "حساب العامل الذكي",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = titleColor,
-                modifier = Modifier.graphicsLayer {
-                    alpha = textAlpha.value
-                    translationY = textOffsetY.value
-                }
+                text = "تطبيق حساب العامل الذكي",
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp
+                ),
+                color = Color(0xFFF3F6F8),
+                modifier = Modifier.graphicsLayer { alpha = titleAlpha.value }
             )
 
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = "إدارة الرواتب والحسابات بدقة ووضوح",
-                style = MaterialTheme.typography.bodyMedium,
-                color = subtitleColor,
-                modifier = Modifier.graphicsLayer {
-                    alpha = textAlpha.value * 0.9f
-                    translationY = textOffsetY.value
-                }
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                color = Color(0xFF8C99A8),
+                modifier = Modifier.graphicsLayer { alpha = titleAlpha.value * 0.9f }
             )
         }
     }

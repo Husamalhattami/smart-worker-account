@@ -1,7 +1,9 @@
 package com.example
 
 import android.content.Intent
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -9,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,9 +26,19 @@ import com.example.viewmodel.SalaryViewModel
 class MainActivity : FragmentActivity() {
     private val viewModel: SalaryViewModel by viewModels()
 
+    companion object {
+        // Cold-start guard: ensures splash animation plays ONCE per cold process launch only,
+        // never replaying on resume, activity recreation, or screen navigation.
+        @Volatile
+        private var hasPlayedColdStartSplash: Boolean = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(0xFF0E1B17.toInt()),
+            navigationBarStyle = SystemBarStyle.dark(0xFF0E1B17.toInt())
+        )
         setContent {
             val appPrefs by viewModel.appPreferences.collectAsState()
             val themeMode = appPrefs.themeMode
@@ -36,20 +49,40 @@ class MainActivity : FragmentActivity() {
                 "SYSTEM" -> systemInDark
                 else -> systemInDark
             }
-            var showSplash by rememberSaveable { mutableStateOf(true) }
+            var showSplash by rememberSaveable { mutableStateOf(!hasPlayedColdStartSplash) }
+
+            LaunchedEffect(showSplash, isDark) {
+                if (!showSplash) {
+                    val targetBg = if (isDark) 0xFF0A0F17.toInt() else 0xFFF4F7F5.toInt()
+                    window.setBackgroundDrawable(ColorDrawable(targetBg))
+                    val barStyle = if (isDark) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                }
+            }
+
             MyApplicationTheme(darkTheme = isDark) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    SalaryApp(viewModel)
+                    SalaryApp(
+                        viewModel = viewModel,
+                        isSplashVisible = showSplash
+                    )
                     if (showSplash) {
                         LaunchSplashOverlay(
                             isDark = isDark,
-                            onFinished = { showSplash = false }
+                            onFinished = {
+                                hasPlayedColdStartSplash = true
+                                showSplash = false
+                            }
                         )
                     }
                 }
             }
         }
-        
+
         handleReminderIntent(intent)
         handleOAuthIntent(intent)
     }
@@ -75,7 +108,6 @@ class MainActivity : FragmentActivity() {
 
     private fun handleReminderIntent(intent: Intent?) {
         if (intent != null && intent.getBooleanExtra("FROM_REMINDER", false)) {
-            // Wait slightly for TTS to initialize fully
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 val name = viewModel.settings.value?.employeeName ?: ""
                 val nameToCall = if (name.isBlank()) "العامل" else (name.trim().split(" ").firstOrNull()?.takeIf { it.isNotBlank() } ?: "العامل")

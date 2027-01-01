@@ -531,12 +531,12 @@ object PdfPrintHelper {
                     <title>$typeFilterTitle - $empNameHtml</title>
                     <style>
                         @page {
-                            size: A4;
-                            margin: 6mm;
+                            size: A4 portrait;
+                            margin: 10mm;
                         }
                         body {
-                            font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
-                            color: #0f172a;
+                            font-family: 'IBM Plex Sans Arabic', 'Segoe UI', Tahoma, Arial, sans-serif;
+                            color: #0E1720;
                             background-color: #ffffff;
                             margin: 0;
                             padding: 4px;
@@ -545,8 +545,8 @@ object PdfPrintHelper {
                             line-height: 1.25;
                         }
                         .header-container {
-                            border-bottom: 2px solid #059669;
-                            padding-bottom: 4px;
+                            border-bottom: 2px solid #0E9F6E;
+                            padding-bottom: 6px;
                             margin-bottom: 8px;
                             display: flex;
                             justify-content: space-between;
@@ -555,17 +555,17 @@ object PdfPrintHelper {
                         .app-title {
                             font-size: 16px;
                             font-weight: bold;
-                            color: #059669;
+                            color: #0E9F6E;
                             margin: 0;
                         }
                         .report-subtitle {
                             font-size: 10px;
-                            color: #475569;
+                            color: #68757F;
                             margin: 2px 0 0 0;
                         }
                         .employee-card {
-                            background-color: #f8fafc;
-                            border: 1px solid #cbd5e1;
+                            background-color: #F4F7F5;
+                            border: 1px solid #E1E7E3;
                             border-radius: 6px;
                             padding: 6px 10px;
                             margin-bottom: 8px;
@@ -573,7 +573,7 @@ object PdfPrintHelper {
                         .employee-name {
                             font-size: 14px;
                             font-weight: bold;
-                            color: #0f172a;
+                            color: #0E1720;
                             margin: 0 0 4px 0;
                         }
                         .meta-grid {
@@ -586,24 +586,24 @@ object PdfPrintHelper {
                             background-color: #ffffff;
                             padding: 3px 6px;
                             border-radius: 4px;
-                            border: 1px solid #e2e8f0;
+                            border: 1px solid #E1E7E3;
                             text-align: center;
                         }
                         .meta-label {
-                            color: #64748b;
+                            color: #68757F;
                             display: block;
                             font-size: 8.5px;
                             margin-bottom: 1px;
                         }
                         .meta-value {
-                            color: #0f172a;
+                            color: #0E1720;
                             font-weight: bold;
                         }
 
                         /* Accounting Calculation Summary Box */
                         .summary-box {
-                            background-color: #ecfdf5;
-                            border: 1.5px solid #059669;
+                            background-color: #F4F7F5;
+                            border: 1.5px solid #0E9F6E;
                             border-radius: 6px;
                             padding: 6px 10px;
                             margin-bottom: 10px;
@@ -612,9 +612,9 @@ object PdfPrintHelper {
                         .summary-title {
                             font-size: 11px;
                             font-weight: bold;
-                            color: #047857;
+                            color: #0B7C56;
                             margin-bottom: 4px;
-                            border-bottom: 1px solid #a7f3d0;
+                            border-bottom: 1px solid #E1E7E3;
                             padding-bottom: 3px;
                         }
                         .summary-grid {
@@ -627,11 +627,11 @@ object PdfPrintHelper {
                             background-color: #ffffff;
                             padding: 4px 6px;
                             border-radius: 4px;
-                            border: 1px solid #d1fae5;
+                            border: 1px solid #E1E7E3;
                             text-align: center;
                         }
                         .step-final-row {
-                            background-color: #059669;
+                            background-color: #0E9F6E;
                             color: #ffffff;
                             padding: 5px 8px;
                             border-radius: 5px;
@@ -642,38 +642,98 @@ object PdfPrintHelper {
                             margin-top: 3px;
                         }
 
-                        /* Compact Accounting Table */
+                        /* Compact Accounting Table — fixed single-line rows (05c) */
                         table {
                             width: 100%;
                             border-collapse: collapse;
+                            table-layout: fixed;
                             margin-bottom: 10px;
                             font-size: 9.5px;
                             page-break-inside: auto;
                         }
+                        thead {
+                            display: table-header-group;
+                        }
                         tr {
                             page-break-inside: avoid;
                             page-break-after: auto;
+                            height: 22px;
                         }
                         th {
                             padding: 5px 3px;
                             font-size: 9.5px;
                             font-weight: bold;
                             text-align: center;
-                            border: 1px solid #475569;
-                            background-color: #0f172a;
+                            border: 1px solid #22303F;
+                            background-color: #0E1720;
                             color: #ffffff;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
                         }
                         td {
-                            padding: 4px 3px;
-                            border: 1px solid #cbd5e1;
+                            padding: 3px 4px;
+                            border: 1px solid #E1E7E3;
                             font-size: 9.5px;
                             text-align: center;
                             vertical-align: middle;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                            height: 22px;
+                            max-height: 22px;
                         }
                         tr:nth-child(even) {
-                            background-color: #f8fafc;
+                            background-color: #F4F7F5;
                         }
-                        
+
+                        /* Dedicated End-of-Month Summary Page (05d) */
+                        .month-close-page {
+                            page-break-before: always;
+                            padding: 20px 18px;
+                            border: 1.5px solid #0E9F6E;
+                            border-radius: 10px;
+                            background-color: #ffffff;
+                            margin-top: 14px;
+                        }
+                        .month-close-title {
+                            font-size: 18px;
+                            font-weight: bold;
+                            color: #0E1720;
+                            margin: 0 0 4px 0;
+                        }
+                        .month-close-subtitle {
+                            font-size: 10.5px;
+                            color: #68757F;
+                            margin: 0 0 14px 0;
+                        }
+                        .month-close-grid {
+                            display: grid;
+                            grid-template-columns: repeat(5, 1fr);
+                            gap: 8px;
+                            margin-bottom: 16px;
+                        }
+                        .month-close-cell {
+                            border: 1px solid #E1E7E3;
+                            border-radius: 8px;
+                            background-color: #F4F7F5;
+                            padding: 12px 8px;
+                            text-align: center;
+                        }
+                        .month-close-cell-label {
+                            display: block;
+                            font-size: 9.5px;
+                            color: #68757F;
+                            margin-bottom: 4px;
+                        }
+                        .month-close-cell-value {
+                            display: block;
+                            font-size: 13px;
+                            font-weight: bold;
+                            color: #0E1720;
+                            white-space: nowrap;
+                        }
+
                         /* Footer signature */
                         .footer-container {
                             margin-top: 15px;
@@ -681,8 +741,8 @@ object PdfPrintHelper {
                             justify-content: space-between;
                             align-items: center;
                             font-size: 9.5px;
-                            color: #64748b;
-                            border-top: 1px solid #cbd5e1;
+                            color: #68757F;
+                            border-top: 1px solid #E1E7E3;
                             padding-top: 6px;
                             page-break-inside: avoid;
                         }
@@ -691,6 +751,7 @@ object PdfPrintHelper {
                             body {
                                 margin: 0;
                                 -webkit-print-color-adjust: exact;
+                                print-color-adjust: exact;
                             }
                         }
                     </style>
@@ -1890,9 +1951,129 @@ object PdfPrintHelper {
 
             append("""
                     <div class="footer-container">
-                        <span>مستند حساب مالي رسمي مطبوع عبر تطبيق (حساب العامل الذكي 📱)</span>
+                        <span>مستند حساب مالي رسمي صادر من تطبيق حساب العامل الذكي — فريق تطبيق حساب العامل الذكي</span>
                         <span>توقيع واستلام الموظف: ............................</span>
                     </div>
+            """.trimIndent())
+
+            // Owner spec (05d_month_close): Dedicated closing summary page for every COMPLETED past month.
+            // Totals are aggregated across ALL days of that month (never just printed/filtered rows).
+            // The current ongoing month NEVER receives a closing page.
+            if (!isSummaryOnly && transactionTypeFilter == "ALL") {
+                val nowCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+                val currentOngoingYm = "${String.format(Locale.US, "%02d", nowCal.get(Calendar.MONTH) + 1)}/${nowCal.get(Calendar.YEAR)}"
+                val monthLabelFmt = SimpleDateFormat("MM/yyyy", Locale.US)
+
+                val mcCal = Calendar.getInstance().apply {
+                    timeInMillis = effectiveStartMs
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                val txsByDay = activeAllTransactions.groupBy { SalaryCalculationEngine.startOfDayMs(it.timestamp) }
+                var mcRunningBalance = reportOpeningBalance
+                var mcYm = monthLabelFmt.format(Date(mcCal.timeInMillis))
+                var mcEarned = 0.0
+                var mcSpendings = 0.0
+                var mcDraws = 0.0
+                var mcAbsences = 0.0
+
+                fun emitMonthClosePage(ym: String, earned: Double, spendings: Double, draws: Double, absences: Double, closing: Double) {
+                    if (ym == currentOngoingYm) return
+                    val spendStr = if (spendings > 0.001) "\u2212${fmtInt(spendings)}" else "0"
+                    val drawStr = if (draws > 0.001) "\u2212${fmtInt(draws)}" else "0"
+                    val absStr = if (absences > 0.001) "\u2212${fmtInt(absences)}" else "0"
+                    val closeColor = if (closing < -0.001) "#D93A40" else "#0E9F6E"
+                    append("""
+                        <div class="month-close-page">
+                            <h2 class="month-close-title">ملخص نهاية شهر $ym</h2>
+                            <p class="month-close-subtitle">أرقام الشهر كاملة، بلا حاجة لجمع الأسطر</p>
+                            <div class="month-close-grid">
+                                <div class="month-close-cell">
+                                    <span class="month-close-cell-label">استحقاق الشهر</span>
+                                    <span class="month-close-cell-value" style="color: #0E9F6E;">${fmtInt(earned)}</span>
+                                </div>
+                                <div class="month-close-cell">
+                                    <span class="month-close-cell-label">صرفيات</span>
+                                    <span class="month-close-cell-value" style="color: #2E86DE;">$spendStr</span>
+                                </div>
+                                <div class="month-close-cell">
+                                    <span class="month-close-cell-label">سحبيات</span>
+                                    <span class="month-close-cell-value" style="color: #7C5CE0;">$drawStr</span>
+                                </div>
+                                <div class="month-close-cell">
+                                    <span class="month-close-cell-label">غياب</span>
+                                    <span class="month-close-cell-value" style="color: #C77A12;">$absStr</span>
+                                </div>
+                                <div class="month-close-cell">
+                                    <span class="month-close-cell-label">رصيد الإقفال</span>
+                                    <span class="month-close-cell-value" style="color: $closeColor;">${fmtInt(closing)}</span>
+                                </div>
+                            </div>
+                            <div class="footer-container">
+                                <span>نهاية الشهر</span>
+                                <span>$empNameHtml — فريق تطبيق حساب العامل الذكي</span>
+                            </div>
+                        </div>
+                    """.trimIndent())
+                }
+
+                while (mcCal.timeInMillis <= lastDayMidnightMs) {
+                    val dMs = mcCal.timeInMillis
+                    val ym = monthLabelFmt.format(Date(dMs))
+                    if (ym != mcYm) {
+                        emitMonthClosePage(mcYm, mcEarned, mcSpendings, mcDraws, mcAbsences, mcRunningBalance)
+                        mcYm = ym
+                        mcEarned = 0.0
+                        mcSpendings = 0.0
+                        mcDraws = 0.0
+                        mcAbsences = 0.0
+                    }
+                    val dRate = SalaryCalculationEngine.resolveDailyRateForDay(dMs, settings, activeHistories)
+                    val isTodayD = dMs == todayMidnight
+                    val inLeaveD = LeaveUtils.isDayInLeave(dMs, activeLeaves)
+                    val isUnpaidRestD = !payRestDay && weeklySchedules.isNotEmpty() &&
+                        WorkScheduleResolver.resolveForDay(dMs, weeklySchedules).isHoliday
+                    val isWorkD = !isPieceMode && !inLeaveD && !isUnpaidRestD && dMs >= effectiveWorkStart &&
+                        dMs <= todayMidnight && (effectiveWorkStop == null || dMs <= effectiveWorkStop)
+                    if (isWorkD && !isTodayD) {
+                        mcEarned += dRate
+                        mcRunningBalance += dRate
+                    }
+                    val dayList = txsByDay[dMs].orEmpty()
+                    for (tx in dayList) {
+                        when (tx.type) {
+                            "SPENDING" -> {
+                                mcSpendings += tx.amount
+                                if (settings.isSpendingDeductedFromSalary) mcRunningBalance -= tx.amount
+                            }
+                            "DRAW" -> {
+                                mcDraws += tx.amount
+                                mcRunningBalance -= tx.amount
+                            }
+                            "DEPOSIT" -> {
+                                mcEarned += tx.amount
+                                mcRunningBalance += tx.amount
+                            }
+                            "ABSENCE" -> if (!isPieceMode && !inLeaveD && !isUnpaidRestD && !isTodayD) {
+                                val absDed = shiftSnapshots[tx.clientUuid]?.salaryDeductionAmount ?: dRate
+                                mcAbsences += absDed
+                                mcRunningBalance -= absDed
+                            }
+                            "PIECE_WORK" -> if (!isTodayD) {
+                                mcEarned += tx.amount
+                                mcRunningBalance += tx.amount
+                            }
+                            "OPENING_BALANCE", "SETTLEMENT" -> mcRunningBalance = tx.amount
+                        }
+                    }
+                    mcCal.add(Calendar.DAY_OF_YEAR, 1)
+                }
+                emitMonthClosePage(mcYm, mcEarned, mcSpendings, mcDraws, mcAbsences, mcRunningBalance)
+            }
+
+            append("""
                 </body>
                 </html>
             """.trimIndent())

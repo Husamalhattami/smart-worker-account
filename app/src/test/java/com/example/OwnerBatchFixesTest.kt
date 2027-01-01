@@ -11,6 +11,7 @@ import com.example.data.SalaryHistory
 import com.example.data.SalarySettings
 import com.example.data.Transaction
 import com.example.sync.SyncManager
+import com.example.ui.BrandFormat
 import com.example.util.ArabicNumbersToWords
 import com.example.util.LeaveUtils
 import com.example.util.PdfPrintHelper
@@ -456,5 +457,52 @@ class OwnerBatchFixesTest {
             assertTrue("AFTER_EACH_TX PDF (payRestDay=$payRestDay) must show full-day deduction -4,000", htmlAfterTx.contains("-4,000") || htmlAfterTx.contains("-4000"))
             assertTrue("AFTER_EACH_TX PDF (payRestDay=$payRestDay) must show full-day deduction -5,000", htmlAfterTx.contains("-5,000") || htmlAfterTx.contains("-5000"))
         }
+    }
+
+    @Test
+    fun statementA4_hasFixedLayoutEllipsisAndMonthCloseOnlyForCompletedMonths() {
+        val start = dateMs(2024, 4, 1)
+        val nowMs = dateMs(2024, 5, 15) // April 2024 completed, May 2024 ongoing
+        val settings = SalarySettings(
+            employeeName = "سالم",
+            monthlySalary = 150_000.0,
+            startWorkDate = start,
+            isSpendingDeductedFromSalary = true,
+            currency = "ريال يمني"
+        )
+        val longNote = "ملاحظة طويلة جداً للاختبار ".repeat(5) // > 120 chars
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "apr-sp", type = "SPENDING", amount = 2_000.0, voiceText = longNote, timestamp = dateMs(2024, 4, 10, 12)),
+            Transaction(id = 2, clientUuid = "may-sp", type = "SPENDING", amount = 1_000.0, voiceText = "صرفة مايو", timestamp = dateMs(2024, 5, 5, 12))
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = txs,
+            nowMs = nowMs
+        )
+        val html = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = txs,
+            metrics = metrics,
+            balanceDisplayMode = "AFTER_EACH_TX",
+            nowMs = nowMs
+        )
+        assertTrue("Must declare A4 portrait", html.contains("A4 portrait"))
+        assertTrue("Must declare IBM Plex Sans Arabic font stack", html.contains("IBM Plex Sans Arabic"))
+        assertTrue("Must use fixed table layout", html.contains("table-layout: fixed"))
+        assertTrue("Must truncate single-line cells with ellipsis", html.contains("text-overflow: ellipsis"))
+        assertTrue("Must include team signature footer", html.contains("فريق تطبيق حساب العامل الذكي"))
+        assertTrue("Must emit month-close-page for completed month 04/2024", html.contains("ملخص نهاية شهر 04/2024"))
+        assertTrue("Must show month-close footer label", html.contains("نهاية الشهر"))
+        assertFalse("Must NOT emit month-close-page for ongoing month 05/2024", html.contains("ملخص نهاية شهر 05/2024"))
+    }
+
+    @Test
+    fun brandFormat_usesLatinIntegersAndDdMmYyyyDates() {
+        assertEquals("238,251", BrandFormat.intAmount(238_250.7))
+        assertEquals("238,250", BrandFormat.intAmount(238_250.0))
+        assertEquals("\u22121,500", BrandFormat.signedIntAmount(-1_500.0))
+        assertEquals("+5,000", BrandFormat.signedIntAmount(5_000.0))
+        assertEquals("05/04/2024", BrandFormat.formatDate(dateMs(2024, 4, 5, 14)))
     }
 }

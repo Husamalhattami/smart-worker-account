@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Three staggered emerald bars matching the brand reference (right-aligned) -->
+    <!-- Top bar: full width -->
+    <path
+        android:fillColor="#17B978"
+        android:pathData="M29,34 L79,34 A4.5,4.5 0 0,1 83.5,38.5 L83.5,39.5 A4.5,4.5 0 0,1 79,44 L29,44 A4.5,4.5 0 0,1 24.5,39.5 L24.5,38.5 A4.5,4.5 0 0,1 29,34 Z" />
+    <!-- Middle bar: dimmed left base + bright right accent -->
+    <path
+        android:fillColor="#1E3A33"
+        android:pathData="M29,49 L79,49 A4.5,4.5 0 0,1 83.5,53.5 L83.5,54.5 A4.5,4.5 0 0,1 79,59 L29,59 A4.5,4.5 0 0,1 24.5,54.5 L24.5,53.5 A4.5,4.5 0 0,1 29,49 Z" />
+    <path
+        android:fillColor="#17B978"
+        android:pathData="M45,49 L79,49 A4.5,4.5 0 0,1 83.5,53.5 L83.5,54.5 A4.5,4.5 0 0,1 79,59 L45,59 A4.5,4.5 0 0,1 40.5,54.5 L40.5,53.5 A4.5,4.5 0 0,1 45,49 Z" />
+    <!-- Bottom bar: dimmed base + short bright right accent -->
+    <path
+        android:fillColor="#1E3A33"
+        android:pathData="M29,64 L79,64 A4.5,4.5 0 0,1 83.5,68.5 L83.5,69.5 A4.5,4.5 0 0,1 79,74 L29,74 A4.5,4.5 0 0,1 24.5,69.5 L24.5,68.5 A4.5,4.5 0 0,1 29,64 Z" />
+    <path
+        android:fillColor="#17B978"
+        android:pathData="M61,64 L79,64 A4.5,4.5 0 0,1 83.5,68.5 L83.5,69.5 A4.5,4.5 0 0,1 79,74 L61,74 A4.5,4.5 0 0,1 56.5,69.5 L56.5,68.5 A4.5,4.5 0 0,1 61,64 Z" />
+</vector>
