@@ -505,4 +505,109 @@ class OwnerBatchFixesTest {
         assertEquals("+5,000", BrandFormat.signedIntAmount(5_000.0))
         assertEquals("05/04/2024", BrandFormat.formatDate(dateMs(2024, 4, 5, 14)))
     }
+
+    @Test
+    fun pdfBatch2_section9_allTenFixesVerified() {
+        val start = dateMs(2024, 3, 1)
+        val nowMs = dateMs(2024, 5, 10)
+        val settings = SalarySettings(
+            employeeName = "خالد",
+            monthlySalary = 150_000.0,
+            startWorkDate = start,
+            isSpendingDeductedFromSalary = true,
+            currency = "ريال يمني"
+        )
+        // Leave across the ENTIRE month of April 2024 so April has 0 earned / 0 spendings / 0 draws / 0 absences
+        val leaves = listOf(
+            LeaveRecord(id = 1, startDate = dateMs(2024, 4, 1), endDate = dateMs(2024, 4, 30), reason = "إجازة شهر كامل")
+        )
+        val longNote = "ملاحظة تفصيلية طويلة جداً تحتوي على بيانات إضافية لا تتسع في سطر واحد داخل جدول الكشف المالي."
+        val txs = listOf(
+            Transaction(id = 1, clientUuid = "mar-sp", type = "SPENDING", amount = 1_500.0, voiceText = longNote, timestamp = dateMs(2024, 3, 10, 12))
+        )
+        val metrics = SalaryCalculationEngine.calculateSalaryMetrics(
+            settings = settings,
+            txList = txs,
+            leaves = leaves,
+            nowMs = nowMs
+        )
+
+        val freeHtml = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = txs,
+            metrics = metrics,
+            leaves = leaves,
+            nowMs = nowMs,
+            isFreeTier = true,
+            reportVersion = 7
+        )
+        // 1. dd/MM/yyyy dates (no yyyy/MM/dd)
+        assertTrue("Expected dd/MM/yyyy date 10/03/2024", freeHtml.contains("10/03/2024"))
+        assertFalse("Must NOT contain yyyy/MM/dd date 2024/03/10", freeHtml.contains("2024/03/10"))
+        // 2. LTR signed numbers
+        assertTrue("Must wrap signed numbers with dir=\"ltr\"", freeHtml.contains("""dir="ltr""""))
+        // 3. Single currency header line
+        assertTrue("Must show single currency header line", freeHtml.contains("جميع المبالغ بالريال اليمني"))
+        // 4. Tabular numbers + auto-fit CSS
+        assertTrue("Must include tabular-nums CSS", freeHtml.contains("font-variant-numeric: tabular-nums"))
+        // 5. Appendix page for truncated long notes
+        assertTrue("Must include appendix page for truncated notes", freeHtml.contains("صفحة الملاحق"))
+        assertTrue("Appendix must include full untruncated note", freeHtml.contains(longNote))
+        // 6. break-inside: avoid
+        assertTrue("Must include break-inside: avoid", freeHtml.contains("break-inside: avoid"))
+        // 7. Running @page header/footer counters
+        assertTrue("Must include counter(page) / counter(pages)", freeHtml.contains("counter(page)") && freeHtml.contains("counter(pages)"))
+        // 8. Empty completed month close page
+        assertTrue("Empty completed month must show لا حركات في هذا الشهر", freeHtml.contains("لا حركات في هذا الشهر"))
+        // 9. Absence formatting: days + hours
+        assertEquals("22 يوماً و3 ساعات", PdfPrintHelper.formatAbsenceDaysHours(22.375, 8.0))
+        assertEquals("يوم واحد", PdfPrintHelper.formatAbsenceDaysHours(1.0, 8.0))
+        // 10. Account type + free tier watermark (no version number)
+        assertTrue("Must show worker account type badge", freeHtml.contains("كشف عامل"))
+        assertTrue("Free tier must show watermark", freeHtml.contains("""class="watermark""""))
+        assertFalse("Free tier must NOT show report version number", freeHtml.contains("نسخة الكشف: #7"))
+
+        val paidOrgHtml = PdfPrintHelper.buildSalaryReportHtml(
+            settings = settings,
+            transactions = txs,
+            metrics = metrics,
+            leaves = leaves,
+            nowMs = nowMs,
+            companyName = "شركة الأمل",
+            isFreeTier = false,
+            reportVersion = 7
+        )
+        assertTrue("Org report must show كشف مؤسسة", paidOrgHtml.contains("كشف مؤسسة"))
+        assertTrue("Subscriber report must show version number", paidOrgHtml.contains("نسخة الكشف: #7"))
+        assertFalse("Subscriber report must NOT render free watermark div", paidOrgHtml.contains("""<div class="watermark">"""))
+    }
+
+    @Test
+    fun admobInterstitialThrottle_requiresThreeActionsAndThreeMinuteCooldown() {
+        val adManager = com.example.util.AdMobManager
+        adManager.resetInitializationForTesting()
+        adManager.resetInterstitialThrottleForTesting()
+
+        val t0 = 1_700_000_000_000L
+        // First 2 actions never qualify
+        assertFalse(adManager.canShowInterstitialNow(t0))
+        assertFalse(adManager.canShowInterstitialNow(t0 + 1_000L))
+        // 3rd action qualifies on fresh session
+        assertTrue(adManager.canShowInterstitialNow(t0 + 2_000L))
+
+        // Simulate showing interstitial at t0 + 2s
+        adManager.recordInterstitialShownForTesting(t0 + 2_000L)
+        // Even after 3 actions, blocked if < 3 minutes have passed
+        assertFalse(adManager.canShowInterstitialNow(t0 + 10_000L))
+        assertFalse(adManager.canShowInterstitialNow(t0 + 20_000L))
+        assertFalse(adManager.canShowInterstitialNow(t0 + 60_000L))
+        // Once >= 3 minutes elapsed AND >= 3 actions done, allowed
+        assertTrue(adManager.canShowInterstitialNow(t0 + 2_000L + 3L * 60L * 1000L))
+
+        // Active subscriber disables ads completely
+        adManager.setAdsDisabled(true)
+        assertFalse(adManager.canShowInterstitialNow(t0 + 10L * 60L * 1000L))
+        adManager.resetInitializationForTesting()
+        adManager.resetInterstitialThrottleForTesting()
+    }
 }

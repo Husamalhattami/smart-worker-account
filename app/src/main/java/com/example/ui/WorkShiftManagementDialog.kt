@@ -232,10 +232,10 @@ fun WorkShiftManagementDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Card(
-            shape = com.example.ui.theme.AppDesignTokens.ShapeDialog,
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            border = BorderStroke(1.dp, colors.border),
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = com.example.ui.theme.LocalBrandColors.current.card,
+            border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider),
             modifier = Modifier
                 .fillMaxWidth(com.example.ui.theme.AppDesignTokens.DialogWidthFraction)
                 .widthIn(max = com.example.ui.theme.AppDesignTokens.DialogMaxWidthRegular)
@@ -249,40 +249,13 @@ fun WorkShiftManagementDialog(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ViewTimeline,
-                            contentDescription = null,
-                            tint = EarnedBlue,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.text
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("close_work_shifts_dialog_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "إغلاق إدارة الورديات",
-                            tint = colors.textSub
-                        )
-                    }
-                }
+                BrandModalSheetHeader(
+                    title = "الدوام والورديات",
+                    subtitle = "ساعات العمل وأيام الأسبوع",
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "close_work_shifts_dialog_button"
+                )
 
                 // Local storage disclosure notice
                 Surface(

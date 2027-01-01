@@ -50,6 +50,7 @@ class MainActivity : FragmentActivity() {
                 else -> systemInDark
             }
             var showSplash by rememberSaveable { mutableStateOf(!hasPlayedColdStartSplash) }
+            var mountMainContent by rememberSaveable { mutableStateOf(hasPlayedColdStartSplash) }
 
             LaunchedEffect(showSplash, isDark) {
                 if (!showSplash) {
@@ -66,15 +67,19 @@ class MainActivity : FragmentActivity() {
 
             MyApplicationTheme(darkTheme = isDark) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    SalaryApp(
-                        viewModel = viewModel,
-                        isSplashVisible = showSplash
-                    )
+                    if (mountMainContent) {
+                        SalaryApp(
+                            viewModel = viewModel,
+                            isSplashVisible = showSplash
+                        )
+                    }
                     if (showSplash) {
                         LaunchSplashOverlay(
                             isDark = isDark,
+                            onReadyForContent = { mountMainContent = true },
                             onFinished = {
                                 hasPlayedColdStartSplash = true
+                                mountMainContent = true
                                 showSplash = false
                             }
                         )

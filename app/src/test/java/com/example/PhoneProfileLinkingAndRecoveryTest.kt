@@ -853,9 +853,9 @@ class PhoneProfileLinkingAndRecoveryTest {
         }
         composeRule.waitForIdle()
 
-        // All 3 cards exist separately
+        // Email and Google cards exist; Phone card removed (Batch 2 Section 4.1)
         composeRule.onNodeWithTag("auth_method_email_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_method_phone_card").performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("auth_method_phone_card").fetchSemanticsNodes().size)
         composeRule.onNodeWithTag("auth_method_google_card").performScrollTo().assertIsDisplayed()
 
         // Selecting Google reveals Google Sign-In & optional browser fallback ONLY inside Google card

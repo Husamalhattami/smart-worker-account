@@ -66,7 +66,7 @@ internal fun AdminUserManageModal(
     ) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     val oneDayMs = 86_400_000L
 
     var selectedStatus by remember(user.id) { mutableStateOf(user.rawStatus.ifBlank { user.accountStatus }) }

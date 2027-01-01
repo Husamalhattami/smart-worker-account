@@ -245,66 +245,46 @@ fun AdminDashboardDialog(
                         .padding(pad),
                     verticalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    // Header
+                    // Header (Screen 10)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(if (isCompactHeight) 32.dp else 44.dp)
-                                    .background(EmeraldGreen.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AdminPanelSettings,
-                                    contentDescription = "إدارة النظام",
-                                    tint = EmeraldGreen,
-                                    modifier = Modifier.size(if (isCompactHeight) 20.dp else 26.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "إدارة النظام",
-                                    style = if (isCompactHeight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LocalAppColors.current.text
-                                )
-                                Text(
-                                    text = if (isOnline) "متصل بالخادم المركزي • التحكم بالصلاحيات والاشتراكات" else "لا يوجد اتصال بالإنترنت",
-                                    style = if (isCompactHeight) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = if (isOnline) EmeraldGreen else CrimsonRed
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "لوحة الإدارة",
+                                style = if (isCompactHeight) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = com.example.ui.theme.LocalBrandColors.current.textPrimary
+                            )
+                            Text(
+                                text = if (isOnline) "المستخدمون والعمال والمدفوعات" else "لا يوجد اتصال بالإنترنت",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (isOnline) com.example.ui.theme.LocalBrandColors.current.textSecondary else CrimsonRed
+                            )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            BrandCircleIconButton(
                                 onClick = onRefresh,
-                                enabled = !isLoading,
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .testTag("admin_refresh_button")
+                                contentDescription = "تحديث البيانات",
+                                testTag = "admin_refresh_button"
                             ) {
                                 if (isLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = com.example.ui.theme.LocalBrandColors.current.primary)
                                 } else {
-                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = EarnedBlue)
+                                    Icon(Icons.Default.Refresh, contentDescription = "تحديث البيانات", tint = com.example.ui.theme.LocalBrandColors.current.textPrimary, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            TextButton(
+                            BrandCircleIconButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.testTag("admin_close_button")
+                                contentDescription = "إغلاق",
+                                testTag = "admin_close_button"
                             ) {
-                                Text("إغلاق", color = LocalAppColors.current.textSub)
+                                Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = com.example.ui.theme.LocalBrandColors.current.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -931,7 +911,7 @@ private fun AdminUsersTab(
     onRewardReferrer: (referrer: AdminUserDto, invitedUser: AdminUserDto) -> Unit = { _, _ -> },
     onViewUserReferrals: (referrer: AdminUserDto) -> Unit = {}
 ) {
-    val dayFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     var query by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("ALL") }
     var pendingQuickAction by remember { mutableStateOf<Triple<AdminUserDto, String, String>?>(null) }
@@ -1479,7 +1459,7 @@ private fun AdminPaymentsTab(
     onLoadMore: () -> Unit = {},
     onOpenReview: (AdminPaymentDto) -> Unit
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     var filter by remember { mutableStateOf("ALL") }
 
     val filtered = remember(payments, filter) {
@@ -1878,7 +1858,7 @@ private fun AdminAuditTab(
     isLoading: Boolean = false,
     onLoadMore: () -> Unit = {}
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     if (actions.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("لا توجد إجراءات مسجلة في السجل بعد", color = LocalAppColors.current.textMuted)

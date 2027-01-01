@@ -292,7 +292,7 @@ BEGIN
         'phone', p_profile.phone,
         'phone_verified', v_is_phone_verified,
         'phone_verified_at', CASE WHEN v_is_phone_verified AND p_profile.phone_verified_at IS NOT NULL THEN (EXTRACT(EPOCH FROM p_profile.phone_verified_at) * 1000)::bigint ELSE NULL END,
-        'requires_phone_verification', NOT v_is_phone_verified,
+        'requires_phone_verification', false, -- Mandatory phone verification disabled per owner decision (columns/data preserved)
         'email', p_profile.email,
         'is_admin', COALESCE(p_profile.is_admin, false),
         'account_status', v_eval.effective_status,
@@ -1224,13 +1224,8 @@ BEGIN
                 RAISE EXCEPTION 'Unsupported operation: %', v_operation;
             END IF;
 
-            -- بوابة الخادم: لا تُرفع البيانات التشغيلية قبل توثيق رقم الهاتف اليمني عبر OTP
-            IF v_operation <> 'HEARTBEAT'
-               AND v_entity_type NOT IN ('PROFILE')
-               AND NOT COALESCE(v_profile.phone_verified, false) THEN
-                v_deferred := v_deferred || to_jsonb(v_event_id::text);
-                CONTINUE;
-            END IF;
+            -- Mandatory phone_verified server gate disabled per owner decision (columns/data preserved).
+            -- Email accounts can sync operational data directly without phone OTP verification.
 
             IF v_operation <> 'HEARTBEAT'
                AND v_entity_type NOT IN ('PROFILE', 'PAYMENT_REQUEST')

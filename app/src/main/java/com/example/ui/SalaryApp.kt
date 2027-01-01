@@ -501,15 +501,14 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
         LocalLayoutDirection provides layoutDirection
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
-    val currentLocalAccount = localAccountState
-    val requiresMandatoryPhoneLink = currentLocalAccount != null &&
-        currentLocalAccount.isAuthenticatedUser &&
-        !currentLocalAccount.phoneVerified
+    // Batch 2 Section 4.1: Mandatory phone verification UI gate removed.
+    // Phone number remains optional for contact only.
+    val requiresMandatoryPhoneLink = false
 
-    LaunchedEffect(requiresMandatoryPhoneLink) {
-        if (requiresMandatoryPhoneLink) {
-            showCloudAuthDialog = false
-            showAccountSyncDialog = false
+    // Batch 2 Section 3: Fresh install opens directly to Home with zero login/onboarding prompt.
+    LaunchedEffect(registeredUsers, activeUser, showEmployeesFromHub) {
+        if (registeredUsers.isEmpty() && activeUser.isNullOrBlank() && !showEmployeesFromHub) {
+            viewModel.ensureLocalDefaultWorker()
         }
     }
 
@@ -518,24 +517,6 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
             onVerifyPin = { entered -> viewModel.verifyAppPin(entered) },
             biometricEnabled = appSecurityState.isBiometricEnabled,
             onUnlockSuccess = { isAppUnlocked = true }
-        )
-    } else if (requiresMandatoryPhoneLink && currentLocalAccount != null) {
-        MandatoryPhoneLinkScreen(
-            account = currentLocalAccount,
-            phoneLinkState = phoneLinkState,
-            isBusy = cloudAuthBusy && activeAuthMethod == "PHONE_LINK",
-            errorMessage = cloudAuthError,
-            onStartPhoneLink = { initialPhone -> viewModel.startPhoneLinkFlow(initialPhone) },
-            onUpdatePhoneDigits = { raw -> viewModel.updatePhoneLinkDigits(raw) },
-            onSendPhoneLinkOtp = { viewModel.sendPhoneLinkOtp() },
-            onConfirmPhoneLinkOtp = { otp -> viewModel.confirmPhoneLinkOtp(otp) },
-            onEditPhoneNumber = {
-                viewModel.startPhoneLinkFlow(phoneLinkState.localDigits)
-            },
-            onSignOut = {
-                viewModel.resetPhoneLinkFlow()
-                viewModel.signOutCloudAccount()
-            }
         )
     } else if (settingsState == null && activeUser != null) {
         Box(
@@ -546,37 +527,16 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
         ) {
             CircularProgressIndicator(color = EmeraldGreen)
         }
-    } else if (!guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true && !showEmployeesFromHub) {
-        AccountTypeOnboardingScreen(
-            selectedTier = guestTrialState.selectedAccountTier,
-            trialPolicy = trialPolicyState,
-            isTierLocked = guestTrialState.isTrialTierLocked,
-            onSelectTier = { tier -> viewModel.selectOnboardingAccountType(tier) },
-            onStartFreeTrial = { tier ->
-                showEmployeesFromHub = false
-                viewModel.startFreeGuestTrial(tier)
-            },
-            onOpenAuth = { tier ->
-                showEmployeesFromHub = false
-                viewModel.confirmOnboardingForAuth(tier)
-                viewModel.clearCloudAuthError()
-                showCloudAuthDialog = true
-            },
-            onOpenEmployees = {
-                showEmployeesFromHub = true
-            },
-            onOpenBackupRestore = {
-                viewModel.refreshSavedBackupFiles()
-                showBackupDialog = true
-            }
-        )
-    } else if (showEmployeesFromHub || userRequestedAccountSwitch || activeUser.isNullOrBlank() || settingsState?.employeeName.isNullOrBlank() || registeredUsers.isEmpty()) {
+    } else if (showEmployeesFromHub || userRequestedAccountSwitch) {
         WelcomeLoginScreen(
             registeredUsers = registeredUsers,
             alwaysOpenDefaultAccount = alwaysOpenDefaultAccount,
             cloudAccount = localAccountState,
-            onBackToHub = if (showEmployeesFromHub && !guestTrialState.hasConfirmedOnboarding && registeredUsers.isEmpty() && localAccountState?.isAuthenticatedUser != true) {
-                { showEmployeesFromHub = false }
+            onBackToHub = if (showEmployeesFromHub || userRequestedAccountSwitch) {
+                {
+                    showEmployeesFromHub = false
+                    userRequestedAccountSwitch = false
+                }
             } else null,
             onToggleAlwaysOpen = { enabled, targetUser ->
                 viewModel.setAlwaysOpenDefaultAccount(enabled, targetUser)
@@ -680,7 +640,17 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                     }
                 }
             },
-            onBack = { showOperationsScreen = false }
+            onBack = { showOperationsScreen = false },
+            isAdFree = isAdFree,
+            onAddClick = {
+                if (!canWriteOperations) {
+                    viewModel.openSubscriptionPaywall()
+                } else {
+                    addTxInitialType = null
+                    showAddTxDialog = true
+                }
+            },
+            isAddLocked = !canWriteOperations
         )
     } else {
         Scaffold(
@@ -803,10 +773,20 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                 )
             )
         },
-        floatingActionButtonPosition = FabPosition.End,
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
+        bottomBar = {
+            // Batch 2 Sections 6 & 7: NO banner ad on Home; raised circular + button centered
+            // between Operations and Reports inside the bottom nav bar (no floating FAB).
+            BrandBottomNavBar(
+                selectedTab = BrandTab.HOME,
+                onSelectTab = { tab ->
+                    when (tab) {
+                        BrandTab.HOME -> Unit
+                        BrandTab.OPERATIONS -> showOperationsScreen = true
+                        BrandTab.REPORTS -> showPdfOptionsDialog = true
+                        BrandTab.MORE -> showMainMenuDialog = true
+                    }
+                },
+                onAddClick = {
                     if (!canWriteOperations) {
                         viewModel.openSubscriptionPaywall()
                     } else {
@@ -814,40 +794,8 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                         showAddTxDialog = true
                     }
                 },
-                containerColor = if (canWriteOperations) EmeraldGreen else AmberOrange,
-                contentColor = if (canWriteOperations) Color.White else Color.Black,
-                shape = CircleShape,
-                modifier = Modifier.padding(bottom = 12.dp, end = 12.dp)
-            ) {
-                Icon(
-                    imageVector = if (canWriteOperations) Icons.Default.Add else Icons.Default.Lock,
-                    contentDescription = if (canWriteOperations) "إضافة عملية مخصصة" else "الاشتراك منتهي — اضغط للتجديد",
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-        },
-        bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (!isAdFree) {
-                    Surface(
-                        color = com.example.ui.theme.LocalBrandColors.current.background,
-                        tonalElevation = 0.dp
-                    ) {
-                        AdMobBanner()
-                    }
-                }
-                BrandBottomNavBar(
-                    selectedTab = BrandTab.HOME,
-                    onSelectTab = { tab ->
-                        when (tab) {
-                            BrandTab.HOME -> Unit
-                            BrandTab.OPERATIONS -> showOperationsScreen = true
-                            BrandTab.REPORTS -> showPdfOptionsDialog = true
-                            BrandTab.MORE -> showMainMenuDialog = true
-                        }
-                    }
-                )
-            }
+                isAddLocked = !canWriteOperations
+            )
         },
         containerColor = LocalAppColors.current.bg
     ) { innerPadding ->
@@ -1015,97 +963,69 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                 }
             }
 
-            // --- ACTIVE LEAVE / WORK PAUSED BANNER ---
+            // --- SINGLE COMPACT ACTIVE LEAVE CARD (Batch 2 Section 7.1) ---
             val activeLeave = LeaveUtils.getCurrentlyActiveLeave(leavesState)
             if (activeLeave != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = AmberOrange.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.2.dp, AmberOrange)
+                val brand = com.example.ui.theme.LocalBrandColors.current
+                val endTxt = if (activeLeave.endDate != null) "حتى ${BrandFormat.formatDate(activeLeave.endDate)}" else "حتى اليوم"
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_single_active_leave_card"),
+                    color = brand.card,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, brand.amber.copy(alpha = 0.75f))
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .background(AmberOrange.copy(alpha = 0.2f), shape = CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.BeachAccess,
-                                    contentDescription = null,
-                                    tint = AmberOrange,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "🏖️ العامل في فترة إجازة حالياً",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = LocalAppColors.current.text
-                                )
-                                val endTxt = if (activeLeave.endDate != null) "حتى ${LeaveUtils.formatLeaveDate(activeLeave.endDate)}" else "مفتوحة حتى الآن"
-                                Text(
-                                    text = "بدأت من: ${LeaveUtils.formatLeaveDate(activeLeave.startDate)} ($endTxt) - ${activeLeave.reason}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LocalAppColors.current.textSub,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "العامل في إجازة حالياً",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = brand.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "من ${BrandFormat.formatDate(activeLeave.startDate)} $endTxt · ${activeLeave.reason.ifBlank { "إجازة" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = brand.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            text = "💡 الأجر اليومي والصرفيات التلقائية متوقفة خلال الإجازة. يمكنك تسجيل السحبيات أو الحوالات أو صرفة يوم السفر بصورة طبيعية.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalAppColors.current.textMuted
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (activeLeave.endDate == null) {
-                                Button(
-                                    onClick = {
-                                        if (!canWriteOperations) {
-                                            viewModel.openSubscriptionPaywall()
-                                        } else {
-                                            activeLeaveToPickEndDate = activeLeave
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = if (canWriteOperations) EmeraldGreen else CrimsonRed),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1.2f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("active_leave_end_button_${activeLeave.id}")
-                                ) {
-                                    Text(
-                                        text = if (canWriteOperations) "إنهاء الإجازة والعودة ◀️" else "مغلق — اشترك للتعديل 🔒",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { showLeaveManagementDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        if (activeLeave.endDate == null) {
+                            Button(
+                                onClick = {
+                                    if (!canWriteOperations) {
+                                        viewModel.openSubscriptionPaywall()
+                                    } else {
+                                        activeLeaveToPickEndDate = activeLeave
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = if (canWriteOperations) brand.primary else brand.danger),
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 40.dp)
+                                    .testTag("active_leave_end_button_${activeLeave.id}")
                             ) {
-                                Text("إدارة الإجازات ⚙️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (canWriteOperations) "إنهاء الإجازة" else "مغلق",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        } else {
+                            TextButton(onClick = { showLeaveManagementDialog = true }) {
+                                Text("التفاصيل", color = brand.primary, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1340,7 +1260,8 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                     weeklySchedules = pdfWeeklySchedules,
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
-                    payRestDay = appPreferencesState.payRestDay
+                    payRestDay = appPreferencesState.payRestDay,
+                    isFreeTier = !isAdFree
                 )
             },
             onPrint = { startDate, endDate, showSummary, balanceMode, typeFilter ->
@@ -1368,9 +1289,8 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
                     payRestDay = appPreferencesState.payRestDay,
-                    onSuccess = {
-                        AdMobManager.showInterstitialAd(activity)
-                    }
+                    isFreeTier = !isAdFree,
+                    onSuccess = {}
                 )
             }
         )
@@ -1417,7 +1337,8 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
                     shiftSnapshots = activeShiftSnapshotsState,
                     workShifts = activeWorkShifts,
                     payRestDay = appPreferencesState.payRestDay,
-                    onSuccess = { AdMobManager.showInterstitialAd(activity) }
+                    isFreeTier = !isAdFree,
+                    onSuccess = {}
                 )
             }
         )
@@ -1680,7 +1601,7 @@ fun SalaryApp(viewModel: SalaryViewModel, isSplashVisible: Boolean = false) {
         var cutOffDateMs by remember { mutableStateOf(System.currentTimeMillis()) }
         var showCutoffDatePicker by remember { mutableStateOf(false) }
 
-        val sdfCutoff = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+        val sdfCutoff = SimpleDateFormat("dd/MM/yyyy", Locale.US)
         val cutoffFormatted = sdfCutoff.format(Date(cutOffDateMs))
 
         if (showCutoffDatePicker) {
@@ -2788,11 +2709,11 @@ fun WelcomeSection(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (isPieceMode) {
+            if (isPieceMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
                         onClick = onAddPieceWorkClick,
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
@@ -2804,7 +2725,7 @@ fun WelcomeSection(
                             .testTag("add_piece_work_button")
                     ) {
                         Text(
-                            text = "➕ تسجيل إنتاج اليوم",
+                            text = "تسجيل إنتاج اليوم",
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
@@ -2824,28 +2745,12 @@ fun WelcomeSection(
                             .testTag("manage_piece_prices_button")
                     ) {
                         Text(
-                            text = "✂️ أسعار القطع",
+                            text = "أسعار القطع",
                             color = EmeraldGreen,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onManageLeavesClick,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberOrange),
-                        border = BorderStroke(1.dp, AmberOrange.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("manage_leaves_button")
-                    ) {
-                        Icon(Icons.Default.BeachAccess, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("سجل الإجازات 🏖️", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
@@ -5271,53 +5176,13 @@ fun SettingsDialog(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(EmeraldGreen.copy(alpha = 0.14f), RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = null,
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "الإعدادات والتحكم",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = stColors.text,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "تخصيص المظهر والتنبيهات والحماية",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = stColors.textMuted
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "إغلاق",
-                            tint = stColors.textSub,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                BrandModalSheetHeader(
+                    title = "الإعدادات",
+                    subtitle = "المظهر والتنبيهات والحماية",
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "settings_close_button"
+                )
 
                 // Scrollable Grouped Cards
                 Column(
@@ -5815,7 +5680,7 @@ fun PdfOptionsDialog(
     onPreview: ((startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit)? = null,
     onPrint: (startDate: Long?, endDate: Long?, showTotalSummary: Boolean, balanceDisplayMode: String, transactionTypeFilter: String) -> Unit
 ) {
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
     val startOfMonthMs = remember {
         Calendar.getInstance().apply {
             set(Calendar.DAY_OF_MONTH, 1)
@@ -5880,50 +5745,13 @@ fun PdfOptionsDialog(
             ) {
                 val colors = LocalAppColors.current
 
-                // Header (Single crisp Material icon, no duplicate emoji)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .background(EmeraldGreen.copy(alpha = 0.14f), RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Print,
-                                contentDescription = null,
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "طباعة وتصدير كشف PDF",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.text
-                            )
-                            Text(
-                                text = "خصّص الفترة والمحتوى قبل الطباعة أو المشاركة",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textMuted
-                            )
-                        }
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = colors.textSub)
-                    }
-                }
-
-                HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+                BrandModalSheetHeader(
+                    title = "التقارير",
+                    subtitle = "اختر الفترة والصيغة",
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "pdf_options_close_button"
+                )
 
                 // 1. Date Range Options (Wrapped FlowRow — zero horizontal clipping!)
                 Text(
@@ -6355,7 +6183,7 @@ fun UserSettingsDialog(
     var priorSpendingsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorSpendingsAmount)) }
     var priorDrawsInput by remember(currentSettings) { mutableStateOf(formatMoneyInput(currentSettings.priorDrawsAmount)) }
 
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateInMillis by remember(currentSettings) { mutableStateOf(currentSettings.startWorkDate) }
 
@@ -7644,7 +7472,7 @@ fun EditTransactionDialog(
     var voiceTextInput by remember { mutableStateOf(transaction.voiceText ?: "") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val dateFormater = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val dateFormater = SimpleDateFormat("dd/MM/yyyy", Locale.US)
     val formattedDate = dateFormater.format(Date(transaction.timestamp))
 
     val typeLabel = when (transaction.type) {
@@ -8315,7 +8143,7 @@ fun WorkerAccountsDialog(
     var selectedDateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
     
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
     
     val isDarkPicker = LocalIsDarkTheme.current
     val timePickerDialog = remember(isDarkPicker) {
@@ -9512,13 +9340,13 @@ fun PrintWorkersOptionsDialog(
         SimpleDateFormat("MMMM", Locale("ar")).format(cal.time)
     }
     val prevMonthDateStr = remember {
-        SimpleDateFormat("yyyy/MM/dd", Locale.US).format(Date(lastDayOfPreviousMonthMs))
+        SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Date(lastDayOfPreviousMonthMs))
     }
 
     var customDateMs by remember { mutableStateOf(lastDayOfPreviousMonthMs) }
     var showCustomDatePicker by remember { mutableStateOf(false) }
 
-    val dateSdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val dateSdf = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
 
     val effectiveCutoffMs: Long? = when (dateMode) {
         0 -> null
@@ -10062,7 +9890,7 @@ fun WelcomeLoginScreen(
     var selectedDateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     var showDatePicker by remember { mutableStateOf(false) }
     
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
     
     val isDarkPicker = LocalIsDarkTheme.current
     val timePickerDialog = remember(isDarkPicker) {
@@ -11336,57 +11164,19 @@ fun MainMenuDialog(
                                 .background(LocalAppColors.current.border.copy(alpha = 0.85f), CircleShape)
                         )
 
-                        // Sheet Header
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                com.example.ui.theme.AppOfficialLogo(
-                                    size = 42.dp,
-                                    cornerRadius = 10.dp,
-                                    useSubtleContainer = false,
-                                    contentDescription = "شعار حساب العامل الذكي"
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = "حساب العامل الذكي",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = LocalAppColors.current.text
-                                    )
-                                    Text(
-                                        text = "إدارة الإعدادات والخدمات والحساب",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LocalAppColors.current.textMuted
-                                    )
-                                }
-                            }
+                        BrandModalSheetHeader(
+                            title = "القائمة",
+                            subtitle = "تطبيق حساب العامل الذكي",
+                            onDismiss = { dismissWithAnimation() },
+                            showHandle = false,
+                            closeTestTag = "main_menu_close_button"
+                        )
 
-                            IconButton(
-                                onClick = { dismissWithAnimation() }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "إغلاق",
-                                    tint = LocalAppColors.current.textSub,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 1.dp)
-
-                        // Section 0: Cloud Account, Sync & Subscription
-                        MenuSectionGroup(title = "الحساب والاشتراك") {
+                        // Section 0: Account & Subscription (Screen 12)
+                        MenuSectionGroup(title = "الحساب") {
                             MenuOptionCard(
-                                title = "الحساب السحابي والمزامنة",
-                                subtitle = "النسخ التلقائي، التوثيق، واستعادة البيانات",
+                                title = "الحساب والمزامنة",
+                                subtitle = "تسجيل الدخول أو إدارة حسابك على الجهاز",
                                 icon = Icons.Default.CloudSync,
                                 color = EarnedBlue,
                                 onClick = { dismissWithAnimation(); onOpenAccountSync() }
@@ -12166,7 +11956,7 @@ fun SalaryHistoryDialog(
     var showDatePicker by remember { mutableStateOf(false) }
     var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
 
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val sdf = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     val todayStartMs = remember { startOfTodayMs() }
 
     val activeHistories = remember(salaryHistories) {
@@ -12555,7 +12345,7 @@ fun SpendingHistoryDialog(
     var selectedDateMs by remember { mutableStateOf(startOfTodayMs()) }
     var editingHistoryId by remember { mutableStateOf<Int?>(null) }
 
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val sdf = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     val todayStartMs = remember { startOfTodayMs() }
 
     val activeHistories = remember(spendingHistories) {
@@ -13010,7 +12800,7 @@ fun LeaveManagementDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
 
     var startDateMs by remember {
         mutableStateOf(Calendar.getInstance().apply {
@@ -13063,56 +12853,13 @@ fun LeaveManagementDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .background(AmberOrange.copy(alpha = 0.2f), shape = CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.BeachAccess,
-                                contentDescription = null,
-                                tint = AmberOrange,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "🏖️ إدارة وسجل الإجازات",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = LocalAppColors.current.text
-                            )
-                            Text(
-                                text = "تحديد أوقات الإجازة وإيقاف الرواتب التلقائية",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = LocalAppColors.current.textSub
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onDismiss
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "إغلاق",
-                            tint = LocalAppColors.current.textSub
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
+                BrandModalSheetHeader(
+                    title = "الإجازات",
+                    subtitle = "سجل الإجازات وأثرها على الراتب",
+                    onDismiss = onDismiss,
+                    showHandle = true,
+                    closeTestTag = "close_leaves_dialog_button"
+                )
 
                 // Tab Switcher (إضافة إجازة / سجل الإجازات)
                 Row(
@@ -13638,7 +13385,7 @@ fun LeaveEndDatePickerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val sdf = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
+    val sdf = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
     val currentOnConfirm by rememberUpdatedState(onConfirm)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 

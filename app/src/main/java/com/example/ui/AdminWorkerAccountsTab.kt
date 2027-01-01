@@ -54,8 +54,8 @@ fun AdminWorkerAccountsTab(
     isOnline: Boolean = true,
     onSetWorkerSuspended: (workerAccountId: String, suspend: Boolean, reason: String) -> Unit = { _, _, _ -> }
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd", Locale.US) }
-    val dateTimeFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy", Locale.US) }
+    val dateTimeFmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US) }
     var query by remember { mutableStateOf("") }
     var selectedOwnerId by remember { mutableStateOf("ALL") }
     val expandedWorkerIds = remember { mutableStateMapOf<String, Boolean>() }

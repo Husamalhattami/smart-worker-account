@@ -184,7 +184,12 @@ class SecurityAndPricingContractTest {
 
         assertEquals(0, composeRule.onAllNodesWithText("4.99", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeRule.onAllNodesWithText("39.99", substring = true).fetchSemanticsNodes().size)
-        composeRule.onNodeWithTag("empty_plans_notice").assertIsDisplayed()
-        composeRule.onNodeWithTag("refresh_plans_empty_button").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("7,500", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("14,000", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("25,000", substring = true).fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("subscription_three_doors_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("subscription_door_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("subscription_door_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("subscription_door_2").assertIsDisplayed()
     }
 }

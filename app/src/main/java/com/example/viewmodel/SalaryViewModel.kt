@@ -762,6 +762,35 @@ class SalaryViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /**
+     * Ensures a fresh offline installation has a local default worker profile so the app
+     * opens directly to Home with zero login/email/phone wall (Batch 2 Section 3).
+     */
+    fun ensureLocalDefaultWorker(defaultName: String = "العامل") {
+        if (registeredUsers.value.isNotEmpty() || !activeUser.value.isNullOrBlank()) return
+        val prefsNow = _appPreferences.value
+        val s = settings.value ?: SalarySettings()
+        registerNewUserAccount(
+            name = defaultName,
+            salary = s.monthlySalary.takeIf { it > 0.0 } ?: 150_000.0,
+            startDate = s.startWorkDate.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            currency = s.currency.ifBlank { "ريال يمني" },
+            standardSpending = s.standardSpendingAmount,
+            dailyReminderEnabled = s.dailyReminderEnabled,
+            dailyReminderHour = s.dailyReminderHour,
+            dailyReminderMinute = s.dailyReminderMinute,
+            openingBalance = 0.0,
+            workMode = s.workMode.ifBlank { "MONTHLY" },
+            initialPieces = emptyList()
+        )
+        if (!guestTrialState.value.hasConfirmedOnboarding) {
+            _guestTrialState.value = com.example.util.GuestTrialManager.confirmOnboardingForAuth(
+                sharedPrefs,
+                com.example.sync.AccountTier.INDIVIDUAL
+            )
+        }
+    }
+
     fun effectiveAccountTier(): String {
         val cloudAcc = localAccountState.value
         if (cloudAcc?.isAuthenticatedUser == true) {

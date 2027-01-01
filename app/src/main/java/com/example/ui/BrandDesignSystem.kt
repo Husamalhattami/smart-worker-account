@@ -22,9 +22,11 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.Button
@@ -136,73 +138,139 @@ enum class BrandTab(val label: String, val tag: String) {
 fun BrandBottomNavBar(
     selectedTab: BrandTab,
     onSelectTab: (BrandTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onAddClick: (() -> Unit)? = null,
+    isAddLocked: Boolean = false
 ) {
     val colors = LocalBrandColors.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = colors.navBar,
-        tonalElevation = 0.dp
+    val leftTabs = listOf(BrandTab.HOME, BrandTab.OPERATIONS)
+    val rightTabs = listOf(BrandTab.REPORTS, BrandTab.MORE)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(thickness = 1.dp, color = colors.divider)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                BrandTab.entries.forEach { tab ->
-                    val isSelected = tab == selectedTab
-                    val tint = if (isSelected) colors.primary else colors.textSecondary
-                    val icon = when (tab) {
-                        BrandTab.HOME -> if (isSelected) Icons.Rounded.GridView else Icons.Outlined.GridView
-                        BrandTab.OPERATIONS -> if (isSelected) Icons.Rounded.ReceiptLong else Icons.Outlined.ReceiptLong
-                        BrandTab.REPORTS -> if (isSelected) Icons.Rounded.BarChart else Icons.Outlined.BarChart
-                        BrandTab.MORE -> if (isSelected) Icons.Rounded.Menu else Icons.Outlined.Menu
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = colors.navBar,
+            tonalElevation = 0.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(66.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    leftTabs.forEach { tab ->
+                        BrandBottomNavTabItem(
+                            tab = tab,
+                            isSelected = tab == selectedTab,
+                            onClick = { onSelectTab(tab) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTab(tab) }
-                            .padding(vertical = 6.dp)
-                            .testTag(tab.tag),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 11.5.sp
-                            ),
-                            color = tint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(20.dp)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) colors.primary else Color.Transparent)
+                    if (onAddClick != null) {
+                        Spacer(modifier = Modifier.width(64.dp))
+                    }
+                    rightTabs.forEach { tab ->
+                        BrandBottomNavTabItem(
+                            tab = tab,
+                            isSelected = tab == selectedTab,
+                            onClick = { onSelectTab(tab) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
         }
+
+        if (onAddClick != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(bottom = 16.dp)
+            ) {
+                Surface(
+                    onClick = onAddClick,
+                    shape = CircleShape,
+                    color = if (isAddLocked) colors.amber else colors.primary,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(3.dp, colors.navBar),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(56.dp)
+                        .testTag("bottom_nav_center_add_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isAddLocked) Icons.Rounded.Lock else Icons.Rounded.Add,
+                            contentDescription = if (isAddLocked) "الاشتراك مطلوب" else "إضافة عملية",
+                            tint = if (isAddLocked) Color.Black else Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrandBottomNavTabItem(
+    tab: BrandTab,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalBrandColors.current
+    val tint = if (isSelected) colors.primary else colors.textSecondary
+    val icon = when (tab) {
+        BrandTab.HOME -> if (isSelected) Icons.Rounded.GridView else Icons.Outlined.GridView
+        BrandTab.OPERATIONS -> if (isSelected) Icons.Rounded.ReceiptLong else Icons.Outlined.ReceiptLong
+        BrandTab.REPORTS -> if (isSelected) Icons.Rounded.BarChart else Icons.Outlined.BarChart
+        BrandTab.MORE -> if (isSelected) Icons.Rounded.Menu else Icons.Outlined.Menu
+    }
+    Column(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp)
+            .testTag(tab.tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = tab.label,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 11.5.sp
+            ),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .width(20.dp)
+                .height(3.dp)
+                .clip(CircleShape)
+                .background(if (isSelected) colors.primary else Color.Transparent)
+        )
     }
 }
 

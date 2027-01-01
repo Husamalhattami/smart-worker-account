@@ -57,23 +57,22 @@ fun BackupDialog(
 ) {
     val appLang = AppLanguage.fromCode(appLanguage)
     val strings = LanguageStrings(appLang)
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.US) }
 
     Dialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Card(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth(AppDesignTokens.DialogWidthFraction)
                 .widthIn(max = AppDesignTokens.DialogMaxWidthRegular)
                 .imePadding()
                 .padding(vertical = 12.dp)
-                .heightIn(max = 680.dp)
+                .heightIn(max = 700.dp)
                 .testTag("backup_dialog"),
-            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface),
-            shape = AppDesignTokens.ShapeDialog,
-            border = BorderStroke(1.dp, LocalAppColors.current.border)
+            color = com.example.ui.theme.LocalBrandColors.current.card,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, com.example.ui.theme.LocalBrandColors.current.divider)
         ) {
             Column(
                 modifier = Modifier
@@ -83,30 +82,13 @@ fun BackupDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Inventory2,
-                        contentDescription = null,
-                        tint = AccentPurple,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "النسخ الاحتياطي الشامل والاستعادة",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = LocalAppColors.current.text
-                        )
-                        Text(
-                            text = "يحفظ جميع حسابات العمال ويدعم استعادة النسخ المحفوظة محلياً أو في السحابة بأمان",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalAppColors.current.textMuted
-                        )
-                    }
-                }
+                BrandModalSheetHeader(
+                    title = "النسخ الاحتياطي",
+                    subtitle = "النسخة تحفظ محلياً على هذا الجهاز فقط.",
+                    onDismiss = { if (!isBusy) onDismiss() },
+                    showHandle = true,
+                    closeTestTag = "backup_close_button"
+                )
 
                 if (isBusy) {
                     LinearProgressIndicator(
@@ -148,7 +130,7 @@ fun BackupDialog(
                                 color = LocalAppColors.current.text
                             )
                             Text(
-                                text = "الوقت: ${dateFmt.format(Date(lastBackupInfo.createdAtMs))}",
+                                text = "الوقت: ${BrandFormat.formatDateAndTime(lastBackupInfo.createdAtMs)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalAppColors.current.textSub
                             )
@@ -180,7 +162,7 @@ fun BackupDialog(
                                 fontWeight = FontWeight.Bold,
                                 color = cloudColor
                             )
-                            val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { dateFmt.format(Date(it)) } ?: "لم يتم الرفع بعد"
+                            val lastAtTxt = cloudBackupStatus.lastBackupAtMs?.let { BrandFormat.formatDateAndTime(it) } ?: "لم يتم الرفع بعد"
                             Text(
                                 text = "آخر نسخة سحابية: $lastAtTxt",
                                 style = MaterialTheme.typography.labelSmall,
@@ -335,7 +317,7 @@ fun BackupDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val dateStr = dateFmt.format(Date(file.lastModified()))
+                                    val dateStr = BrandFormat.formatDateAndTime(file.lastModified())
                                     val badge = when {
                                         isGzipJson -> "نسخة شاملة مضغوطة"
                                         isZip -> "أرشيف سابق"
@@ -387,7 +369,7 @@ fun BackupSelectionDialog(
     onConfirmLegacyImport: ((targetWorkerName: String?) -> Unit)? = null,
     onCancel: () -> Unit
 ) {
-    val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("dd/MM/yyyy · hh:mm a", Locale.US) }
 
     if (isAuthenticatedUser &&
         onConfirmLegacyImport != null &&

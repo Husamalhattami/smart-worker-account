@@ -70,7 +70,10 @@ fun OperationsListScreen(
     onToggleTheme: () -> Unit,
     onTransactionClick: (Transaction) -> Unit,
     onSelectTab: (BrandTab) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isAdFree: Boolean = true,
+    onAddClick: (() -> Unit)? = null,
+    isAddLocked: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     val colors = LocalBrandColors.current
@@ -123,10 +126,19 @@ fun OperationsListScreen(
     Scaffold(
         containerColor = colors.background,
         bottomBar = {
-            BrandBottomNavBar(
-                selectedTab = BrandTab.OPERATIONS,
-                onSelectTab = onSelectTab
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!isAdFree) {
+                    Surface(color = colors.background, tonalElevation = 0.dp) {
+                        com.example.util.AdMobBanner()
+                    }
+                }
+                BrandBottomNavBar(
+                    selectedTab = BrandTab.OPERATIONS,
+                    onSelectTab = onSelectTab,
+                    onAddClick = onAddClick,
+                    isAddLocked = isAddLocked
+                )
+            }
         }
     ) { innerPadding ->
         Column(

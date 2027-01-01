@@ -216,7 +216,7 @@ class AuditFixesVerificationTest {
         assertTrue("Pre-settlement tx must appear in full statement", fullHtml.contains("سلفة قبل الإقفال"))
         assertTrue("Settlement tx must appear in full statement", fullHtml.contains("إقفال وتصفية نوفمبر"))
         assertTrue("Post-settlement tx must appear in full statement", fullHtml.contains("سلفة بعد الإقفال"))
-        assertTrue("Full statement must start from first work day", fullHtml.contains("2026/11/01"))
+        assertTrue("Full statement must start from first work day", fullHtml.contains("01/11/2026"))
 
         // Explicit December-only filter MUST exclude November pre-settlement transaction and include December
         val decOnlyHtml = PdfPrintHelper.buildSalaryReportHtml(

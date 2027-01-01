@@ -256,7 +256,7 @@ class Phase345ComprehensiveTest {
         assertTrue("V-025: PDF must include unauthorized absence for engine parity", html.contains("غياب إداري بدون صرفية"))
         val occurrences = Regex("سلفة قبل التصفية").findAll(html).count()
         assertEquals("Duplicate clientUuid transaction must appear only once", 1, occurrences)
-        assertTrue("Full statement header must start from 2026/11/01", html.contains("2026/11/01"))
+        assertTrue("Full statement header must start from 01/11/2026", html.contains("01/11/2026"))
 
         val shareText = PdfPrintHelper.buildStatementShareText(
             settings = settings,
