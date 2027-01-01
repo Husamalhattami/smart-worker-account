@@ -24,11 +24,3 @@ my-upload-key*.base64
 release.keystore*
 release-keystore*
 
-
-# design tooling
-__pycache__/
-design/out/
-design/screens/
-design_package.zip
-حزمة-المطور.zip
-deliverables/developer_bundle/
