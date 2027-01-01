@@ -3179,6 +3179,149 @@ object SupabaseClient : SupabaseTransport {
         }
     }
 
+    data class ActivationCodeIssueResult(
+        val ok: Boolean,
+        val code: String = "",
+        val seatsCount: Int = 0,
+        val durationDays: Int = 0,
+        val expiresAt: String = "",
+        val issuedBy: String = "",
+        val issuedAt: String = "",
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun generateActivationCode(prefix: String = "SW"): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val random = java.security.SecureRandom()
+        val suffix = buildString(8) {
+            repeat(8) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+        val cleanPrefix = prefix.trim().uppercase(Locale.US).ifBlank { "SW" }
+        return "$cleanPrefix-$suffix"
+    }
+
+    fun mapIssueActivationCodeError(errorCode: String): String = when (errorCode.trim().uppercase(Locale.US)) {
+        "NOT_SIGNED_IN", "28000" -> "يرجى تسجيل الدخول بحساب الأدمن أولاً لإصدار الأكواد."
+        "FORBIDDEN", "42501" -> "هذا الإجراء متاح لحسابات الأدمن المعتمدة فقط."
+        "INVALID_CODE" -> "صيغة الكود غير صحيحة (4 أحرف على الأقل)."
+        "INVALID_PARAMETERS" -> "عدد المقاعد ومدة التفعيل يجب أن يكونا 1 على الأقل."
+        "INVALID_EXPIRY" -> "تاريخ انتهاء صلاحية الكود يجب أن يكون في المستقبل."
+        "CODE_EXISTS" -> "هذا الكود موجود مسبقاً. اختر كوداً آخر أو اضغط توليد."
+        "NOT_CONFIGURED" -> "الخدمة غير متصلة بالخادم حالياً."
+        "NETWORK_ERROR" -> "تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً."
+        else -> "تعذر إصدار الكود حالياً. تحقق من البيانات وحاول مجدداً."
+    }
+
+    fun parseActivationCodeIssueResponse(json: JSONObject, fallbackCode: String): ActivationCodeIssueResult {
+        val ok = json.optBoolean("ok", false)
+        return if (ok) {
+            val code = json.optString("code", fallbackCode)
+            val seats = json.optInt("seats_count", 1)
+            val days = json.optInt("duration_days", 0)
+            val tierNote = if (seats > 1) " (يرقّي الحساب إلى ENTERPRISE)" else ""
+            ActivationCodeIssueResult(
+                ok = true,
+                code = code,
+                seatsCount = seats,
+                durationDays = days,
+                expiresAt = json.optString("expires_at", ""),
+                issuedBy = json.optString("issued_by", ""),
+                issuedAt = json.optString("issued_at", ""),
+                messageAr = "تم إصدار الكود $code بنجاح: $seats مقاعد • $days يوماً$tierNote."
+            )
+        } else {
+            val err = json.optString("error", "UNKNOWN")
+            ActivationCodeIssueResult(
+                ok = false,
+                code = fallbackCode,
+                errorCode = err,
+                messageAr = mapIssueActivationCodeError(err)
+            )
+        }
+    }
+
+    suspend fun issueActivationCode(
+        context: Context,
+        rawCode: String,
+        seatsCount: Int,
+        durationDays: Int,
+        expiresAtIso: String,
+        note: String = ""
+    ): ActivationCodeIssueResult {
+        val normCode = rawCode.trim().uppercase(Locale.US)
+        if (normCode.length < 4) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_CODE",
+                messageAr = mapIssueActivationCodeError("INVALID_CODE")
+            )
+        }
+        if (seatsCount < 1 || durationDays < 1) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_PARAMETERS",
+                messageAr = mapIssueActivationCodeError("INVALID_PARAMETERS")
+            )
+        }
+        if (expiresAtIso.isBlank()) {
+            return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_EXPIRY",
+                messageAr = mapIssueActivationCodeError("INVALID_EXPIRY")
+            )
+        }
+        val session = getSavedSession(context)
+            ?: return ActivationCodeIssueResult(
+                ok = false,
+                code = normCode,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapIssueActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject()
+            .put("p_code", normCode)
+            .put("p_seats_count", seatsCount)
+            .put("p_duration_days", durationDays)
+            .put("p_expires_at", expiresAtIso.trim())
+            .put("p_note", note.trim().take(240))
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "issue_activation_code", params)) {
+                is TransportCallResult.Success -> parseActivationCodeIssueResponse(res.data, normCode)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.code == 403 || res.message.contains("42501") || res.message.contains("Forbidden", ignoreCase = true) -> "FORBIDDEN"
+                        res.message.contains("CODE_EXISTS", ignoreCase = true) -> "CODE_EXISTS"
+                        res.message.contains("INVALID_EXPIRY", ignoreCase = true) -> "INVALID_EXPIRY"
+                        res.message.contains("INVALID_PARAMETERS", ignoreCase = true) -> "INVALID_PARAMETERS"
+                        else -> "HTTP_${res.code}"
+                    }
+                    ActivationCodeIssueResult(
+                        ok = false,
+                        code = normCode,
+                        errorCode = mappedCode,
+                        messageAr = mapIssueActivationCodeError(mappedCode)
+                    )
+                }
+                is TransportCallResult.NetworkError -> ActivationCodeIssueResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapIssueActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> ActivationCodeIssueResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapIssueActivationCodeError("NOT_CONFIGURED")
+                )
+            }
+        }
+    }
+
     private fun parseProfileRowToAccountStatus(row: JSONObject, session: SupabaseSession): ServerAccountStatus {
         val rawStatus = row.optString("account_status", AccountStatus.TRIAL).ifBlank { AccountStatus.TRIAL }
         val trialStarted = parseIsoOrEpochMs(row.opt("trial_started_at")) ?: 0L

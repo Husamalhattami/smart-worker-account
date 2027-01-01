@@ -112,6 +112,43 @@ class ActivationCodeTest {
     }
 
     @Test
+    fun generateAndParseIssueActivationCode_worksForSuccessAndErrors() {
+        val generated = SupabaseClient.generateActivationCode()
+        assertTrue("Generated code must start with SW-", generated.startsWith("SW-"))
+        assertTrue("Generated code length must be >= 11", generated.length >= 11)
+
+        val okJson = JSONObject()
+            .put("ok", true)
+            .put("code", generated)
+            .put("seats_count", 3)
+            .put("duration_days", 90)
+            .put("expires_at", "2027-06-01T00:00:00Z")
+            .put("issued_by", "admin-uid")
+            .put("issued_at", "2027-01-01T00:00:00Z")
+        val okRes = SupabaseClient.parseActivationCodeIssueResponse(okJson, generated)
+        assertTrue(okRes.ok)
+        assertEquals(3, okRes.seatsCount)
+        assertEquals(90, okRes.durationDays)
+        assertTrue(okRes.messageAr.contains("ENTERPRISE"))
+
+        val errCases = listOf(
+            "CODE_EXISTS" to "موجود مسبقاً",
+            "FORBIDDEN" to "الأدمن",
+            "INVALID_EXPIRY" to "المستقبل",
+            "INVALID_PARAMETERS" to "1 على الأقل",
+            "NOT_SIGNED_IN" to "تسجيل الدخول"
+        )
+        for ((err, expectedSnippet) in errCases) {
+            val res = SupabaseClient.parseActivationCodeIssueResponse(
+                JSONObject().put("ok", false).put("error", err),
+                generated
+            )
+            assertFalse(res.ok)
+            assertTrue(res.messageAr.contains(expectedSnippet))
+        }
+    }
+
+    @Test
     fun activationCodesMigration_hasZeroTrustRlsAuditAtomicRowLockAndEnterpriseUpgrade() {
         val migrationFile = listOf(
             File("supabase/migrations/20270101_activation_codes.sql"),
@@ -148,26 +185,28 @@ class ActivationCodeTest {
     }
 
     @Test
-    fun disablePhoneVerificationGateMigration_existsWithOnlyAllowedFunctionsAndNoGrants() {
-        val migrationFile = listOf(
-            File("supabase/migrations/20270101_disable_phone_verification_gate.sql"),
-            File("../supabase/migrations/20270101_disable_phone_verification_gate.sql")
+    fun unsafeDisablePhoneGateMigration_removedAndRecordCloudBackupMigrationStandalone() {
+        assertFalse(
+            "Unsafe migration overwriting process_sync_batch must be removed",
+            File("supabase/migrations/20270101_disable_phone_verification_gate.sql").exists()
+        )
+        assertFalse(
+            "Unsafe migration overwriting process_sync_batch must be removed",
+            File("../supabase/migrations/20270101_disable_phone_verification_gate.sql").exists()
+        )
+
+        val backupMigration = listOf(
+            File("supabase/migrations/20270101_record_cloud_backup_metadata.sql"),
+            File("../supabase/migrations/20270101_record_cloud_backup_metadata.sql")
         ).firstOrNull { it.exists() }
-
-        assertTrue("Migration 20270101_disable_phone_verification_gate.sql must exist", migrationFile != null)
-        val sql = migrationFile!!.readText()
-
+        assertTrue("20270101_record_cloud_backup_metadata.sql must exist", backupMigration != null)
+        val sql = backupMigration!!.readText()
         assertTrue(sql.contains("BEGIN;"))
         assertTrue(sql.contains("COMMIT;"))
-        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.build_account_status_payload("))
-        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.process_sync_batch("))
-        assertTrue(sql.contains("'requires_phone_verification', false"))
-        assertFalse("Must not contain GRANT", Regex("\\bGRANT\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql))
-        assertFalse("Must not contain REVOKE", Regex("\\bREVOKE\\b", RegexOption.IGNORE_CASE).containsMatchIn(sql))
-        assertEquals(
-            2,
-            Regex("\\bCREATE\\s+OR\\s+REPLACE\\s+FUNCTION\\b", RegexOption.IGNORE_CASE).findAll(sql).count()
-        )
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION public.record_cloud_backup_metadata("))
+        assertTrue(sql.contains("WHERE auth_user_id = v_auth_uid"))
+        assertFalse("Must not depend on missing resolve_current_profile", sql.contains("resolve_current_profile"))
+        assertFalse("Must not touch compat_account_status_payload", sql.contains("compat_account_status_payload"))
     }
 
     @Test

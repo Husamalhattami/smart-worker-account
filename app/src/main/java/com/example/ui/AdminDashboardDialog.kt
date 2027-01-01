@@ -187,6 +187,7 @@ fun AdminDashboardDialog(
     var reviewingPayment by remember { mutableStateOf<AdminPaymentDto?>(null) }
     var viewingReferralsForUser by remember { mutableStateOf<AdminUserDto?>(null) }
     var grantingRewardForReferral by remember { mutableStateOf<AdminReferralDto?>(null) }
+    var showIssueActivationCodeModal by remember { mutableStateOf(false) }
     val locallyRewardedInvitedIds = remember { mutableStateListOf<String>() }
 
     val grantedInvitedIds = remember(snapshot?.referrals, snapshot?.adminActions, locallyRewardedInvitedIds.size) {
@@ -268,6 +269,20 @@ fun AdminDashboardDialog(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (isAuthorizedAdmin) {
+                                BrandCircleIconButton(
+                                    onClick = { showIssueActivationCodeModal = true },
+                                    contentDescription = "إصدار كود تفعيل",
+                                    testTag = "admin_issue_activation_code_button"
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VpnKey,
+                                        contentDescription = "إصدار كود تفعيل",
+                                        tint = EmeraldGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             BrandCircleIconButton(
                                 onClick = onRefresh,
                                 contentDescription = "تحديث البيانات",
@@ -687,6 +702,13 @@ fun AdminDashboardDialog(
                 }
             },
             onDismiss = { editingUser = null }
+        )
+    }
+
+    if (showIssueActivationCodeModal) {
+        AdminIssueActivationCodeModal(
+            isOnline = isOnline,
+            onDismiss = { showIssueActivationCodeModal = false }
         )
     }
 
