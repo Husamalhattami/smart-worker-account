@@ -65,6 +65,7 @@ import com.example.viewmodel.PhoneOtpUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private enum class CloudAuthMethodSection {
     EMAIL,
@@ -874,6 +875,9 @@ fun SubscriptionPaywallDialog(
     var lastQueuedOffline by remember { mutableStateOf(false) }
     var whatsappLaunchFailed by remember { mutableStateOf(false) }
     var showCustomEnterpriseDialog by remember { mutableStateOf(false) }
+    val redeemScope = rememberCoroutineScope()
+    var isRedeemingCode by remember { mutableStateOf(false) }
+    var activationCodeSucceeded by remember { mutableStateOf(false) }
 
     fun openWhatsAppUrl(url: String) {
         try {
@@ -1108,9 +1112,11 @@ fun SubscriptionPaywallDialog(
                                     onValueChange = {
                                         activationCodeInput = it.uppercase(Locale.US)
                                         activationCodeMsg = null
+                                        activationCodeSucceeded = false
                                     },
                                     label = { Text("كود التفعيل") },
                                     singleLine = true,
+                                    enabled = !isRedeemingCode,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("activation_code_input")
@@ -1119,16 +1125,50 @@ fun SubscriptionPaywallDialog(
                                     Text(
                                         text = activationCodeMsg!!,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = AmberOrange
+                                        color = if (activationCodeSucceeded) EmeraldGreen else CrimsonRed,
+                                        modifier = Modifier.testTag("activation_code_status_message")
                                     )
                                 }
+                                if (isRedeemingCode) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = EmeraldGreen
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "جارٍ التحقق من كود التفعيل...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LocalAppColors.current.textSub
+                                        )
+                                    }
+                                }
                                 BrandPrimaryPillButton(
-                                    text = "تطبيق الكود",
+                                    text = if (isRedeemingCode) "جارٍ التطبيق..." else "تطبيق الكود",
+                                    enabled = !isRedeemingCode,
                                     onClick = {
-                                        activationCodeMsg = if (activationCodeInput.isBlank()) {
-                                            "أدخل كود التفعيل الصادر من الإدارة أولاً."
+                                        val codeToRedeem = activationCodeInput.trim()
+                                        if (codeToRedeem.isBlank()) {
+                                            activationCodeSucceeded = false
+                                            activationCodeMsg = "أدخل كود التفعيل الصادر من الإدارة أولاً."
                                         } else {
-                                            "سيتم تفعيل الربط الآلي بالأكواد قريباً — يرجى إرسال الكود عبر باب «طلب تفعيل» لتفعيله يدوياً."
+                                            isRedeemingCode = true
+                                            activationCodeMsg = null
+                                            redeemScope.launch {
+                                                val result = SupabaseClient.redeemActivationCode(context, codeToRedeem)
+                                                isRedeemingCode = false
+                                                activationCodeSucceeded = result.ok
+                                                activationCodeMsg = result.messageAr
+                                                if (result.ok) {
+                                                    activationCodeInput = ""
+                                                    onRefreshStatus()
+                                                }
+                                            }
                                         }
                                     },
                                     testTag = "apply_activation_code_button"

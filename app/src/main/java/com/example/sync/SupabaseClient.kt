@@ -11,7 +11,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class SupabaseSession(
     val accessToken: String,
@@ -3059,6 +3062,117 @@ object SupabaseClient : SupabaseTransport {
             is TransportCallResult.HttpError -> res
             is TransportCallResult.NetworkError -> res
             TransportCallResult.NotConfigured -> TransportCallResult.NotConfigured
+        }
+    }
+
+    data class ActivationCodeRedeemResult(
+        val ok: Boolean,
+        val code: String = "",
+        val seatsAdded: Int = 0,
+        val newMaxWorkers: Int = 0,
+        val durationDays: Int = 0,
+        val accessUntil: String = "",
+        val errorCode: String = "",
+        val messageAr: String = ""
+    )
+
+    fun mapActivationCodeError(errorCode: String): String = when (errorCode.trim().uppercase(Locale.US)) {
+        "NOT_SIGNED_IN", "28000" -> "يرجى تسجيل الدخول إلى حسابك أولاً لتطبيق كود التفعيل."
+        "INVALID_CODE" -> "صيغة كود التفعيل غير صحيحة. تحقق من الحروف والأرقام."
+        "CODE_NOT_FOUND" -> "كود التفعيل غير موجود. تأكد من إدخاله كما صدر من الإدارة."
+        "CODE_ALREADY_USED" -> "هذا الكود مستهلك مسبقاً ولا يمكن استخدامه أكثر من مرة."
+        "CODE_EXPIRED" -> "انتهت صلاحية هذا الكود. يرجى طلب كود جديد من الإدارة."
+        "PROFILE_NOT_FOUND" -> "تعذر العثور على ملف حسابك في الخادم. سجّل الدخول أو أعد المحاولة."
+        "NOT_CONFIGURED" -> "الخدمة غير متصلة بالخادم حالياً."
+        "NETWORK_ERROR" -> "تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً."
+        else -> "تعذر تطبيق الكود حالياً. تحقق من صحته أو تواصل عبر باب «طلب تفعيل»."
+    }
+
+    fun parseActivationCodeRedeemResponse(json: JSONObject, fallbackCode: String): ActivationCodeRedeemResult {
+        val ok = json.optBoolean("ok", false)
+        return if (ok) {
+            val seatsAdded = json.optInt("seats_added", 0)
+            val newMax = json.optInt("new_max_workers", 0)
+            val durationDays = json.optInt("duration_days", 0)
+            val msg = buildString {
+                append("تم تفعيل الكود بنجاح")
+                if (seatsAdded > 0) append(" (+$seatsAdded مقاعد")
+                if (durationDays > 0) {
+                    if (seatsAdded > 0) append(" • ") else append(" (")
+                    append("$durationDays يوماً")
+                }
+                if (seatsAdded > 0 || durationDays > 0) append(")")
+                if (newMax > 0) append(" — الإجمالي الآن: $newMax مقاعد.")
+            }
+            ActivationCodeRedeemResult(
+                ok = true,
+                code = json.optString("code", fallbackCode),
+                seatsAdded = seatsAdded,
+                newMaxWorkers = newMax,
+                durationDays = durationDays,
+                accessUntil = json.optString("access_until", ""),
+                messageAr = msg
+            )
+        } else {
+            val err = json.optString("error", "UNKNOWN")
+            ActivationCodeRedeemResult(
+                ok = false,
+                code = fallbackCode,
+                errorCode = err,
+                messageAr = mapActivationCodeError(err)
+            )
+        }
+    }
+
+    suspend fun redeemActivationCode(context: Context, rawCode: String): ActivationCodeRedeemResult {
+        val normCode = rawCode.trim().uppercase(Locale.US)
+        if (normCode.length < 4) {
+            return ActivationCodeRedeemResult(
+                ok = false,
+                code = normCode,
+                errorCode = "INVALID_CODE",
+                messageAr = mapActivationCodeError("INVALID_CODE")
+            )
+        }
+        val session = getSavedSession(context)
+            ?: return ActivationCodeRedeemResult(
+                ok = false,
+                code = normCode,
+                errorCode = "NOT_SIGNED_IN",
+                messageAr = mapActivationCodeError("NOT_SIGNED_IN")
+            )
+        val params = JSONObject().put("p_code", normCode)
+        return withContext(Dispatchers.IO) {
+            when (val res = callRpc(session, "redeem_activation_code", params)) {
+                is TransportCallResult.Success -> parseActivationCodeRedeemResponse(res.data, normCode)
+                is TransportCallResult.HttpError -> {
+                    val mappedCode = when {
+                        res.code == 401 -> "NOT_SIGNED_IN"
+                        res.message.contains("CODE_ALREADY_USED", ignoreCase = true) -> "CODE_ALREADY_USED"
+                        res.message.contains("CODE_EXPIRED", ignoreCase = true) -> "CODE_EXPIRED"
+                        res.message.contains("CODE_NOT_FOUND", ignoreCase = true) -> "CODE_NOT_FOUND"
+                        else -> "HTTP_${res.code}"
+                    }
+                    ActivationCodeRedeemResult(
+                        ok = false,
+                        code = normCode,
+                        errorCode = mappedCode,
+                        messageAr = mapActivationCodeError(mappedCode)
+                    )
+                }
+                is TransportCallResult.NetworkError -> ActivationCodeRedeemResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NETWORK_ERROR",
+                    messageAr = mapActivationCodeError("NETWORK_ERROR")
+                )
+                TransportCallResult.NotConfigured -> ActivationCodeRedeemResult(
+                    ok = false,
+                    code = normCode,
+                    errorCode = "NOT_CONFIGURED",
+                    messageAr = mapActivationCodeError("NOT_CONFIGURED")
+                )
+            }
         }
     }
 

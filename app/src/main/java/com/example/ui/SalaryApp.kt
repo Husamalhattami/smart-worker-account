@@ -10,6 +10,7 @@ import com.example.data.PieceType
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.ContentValues
 import android.os.Environment
 import android.provider.MediaStore
@@ -5604,6 +5605,30 @@ fun SettingsDialog(
                                 testTag = "open_individual_work_shifts_button"
                             )
                         }
+                    }
+                    val settingsContext = LocalContext.current
+                    OutlinedButton(
+                        onClick = { openPrivacyPolicy(settingsContext) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, stColors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_privacy_policy_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PrivacyTip,
+                            contentDescription = "سياسة الخصوصية",
+                            tint = EmeraldGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "سياسة الخصوصية",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = stColors.text
+                        )
                     }
                 }
 
@@ -11882,6 +11907,31 @@ fun DeveloperInfoDialog(
                     }
                 }
 
+                val devContext = LocalContext.current
+                OutlinedButton(
+                    onClick = { openPrivacyPolicy(devContext) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, LocalAppColors.current.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("developer_privacy_policy_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PrivacyTip,
+                        contentDescription = "سياسة الخصوصية",
+                        tint = EmeraldGreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "سياسة الخصوصية",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LocalAppColors.current.text
+                    )
+                }
+
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(containerColor = LocalAppColors.current.border),
@@ -11892,6 +11942,29 @@ fun DeveloperInfoDialog(
                 }
             }
         }
+    }
+}
+
+const val PRIVACY_POLICY_URL: String = ""
+
+internal fun openPrivacyPolicy(context: Context) {
+    val trimmed = PRIVACY_POLICY_URL.trim()
+    if (trimmed.isEmpty()) {
+        Toast.makeText(
+            context,
+            "سيتم تفعيل رابط سياسة الخصوصية فور نشره من الإدارة.",
+            Toast.LENGTH_LONG
+        ).show()
+        return
+    }
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+    } catch (_: Exception) {
+        Toast.makeText(
+            context,
+            "تعذر فتح رابط سياسة الخصوصية على هذا الجهاز.",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }
 
