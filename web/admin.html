@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة حساب العامل الذكي</title>
+<style>
+:root{
+  --bg:#0F172A; --surface:#1E293B; --surface2:#273449; --border:rgba(71,85,105,.55);
+  --text:#F8FAFC; --sub:#CBD5E1; --muted:#94A3B8;
+  --green:#10B981; --red:#EF4444; --amber:#F59E0B; --blue:#3B82F6; --violet:#7C3AED; --cyan:#00ACC1;
+  --r:14px;
+}
+*{box-sizing:border-box}
+html,body{min-height:100%;margin:0}
+body{
+  background:
+    radial-gradient(900px 520px at 85% -10%,rgba(59,130,246,.16),transparent 60%),
+    radial-gradient(800px 460px at 5% 105%,rgba(16,185,129,.14),transparent 60%),
+    var(--bg);
+  color:var(--text); font-family:'IBM Plex Arabic','Segoe UI',Tahoma,system-ui,sans-serif;
+  font-size:14px; padding:16px; max-width:1080px; margin:0 auto;
+}
+h1,h2,h3{margin:0}
+button{font-family:inherit; cursor:pointer}
+input,select,textarea{
+  font-family:inherit; font-size:13px; color:var(--text); background:var(--surface2);
+  border:1px solid var(--border); border-radius:10px; padding:11px 12px; width:100%; outline:none;
+}
+input:focus,select:focus,textarea:focus{border-color:var(--blue); box-shadow:0 0 0 3px rgba(59,130,246,.16)}
+label{font-size:11px; font-weight:700; color:var(--muted); display:block; margin-bottom:5px}
+.btn{
+  border:0; border-radius:10px; padding:11px 16px; font-size:13px; font-weight:700;
+  display:inline-flex; align-items:center; gap:6px; justify-content:center; min-height:44px;
+}
+.btn.green{background:var(--green); color:#fff}
+.btn.red{background:var(--red); color:#fff}
+.btn.blue{background:var(--blue); color:#fff}
+.btn.amber{background:var(--amber); color:#111}
+.btn.ghost{background:transparent; border:1px solid var(--border); color:var(--sub)}
+.btn.sm{padding:7px 11px; font-size:12px; min-height:34px; border-radius:9px}
+.btn:disabled{opacity:.45; cursor:not-allowed}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r); padding:14px}
+.grid{display:grid; gap:12px}
+.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.muted{color:var(--muted); font-size:12px; line-height:1.7}
+.row{display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+.spread{display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap}
+.hidden{display:none !important}
+
+/* header */
+header{display:flex; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap}
+header img{width:40px;height:40px;object-fit:contain}
+header .t1{font-size:17px;font-weight:800}
+header .t2{font-size:11.5px;color:var(--green);font-weight:700}
+
+/* stat */
+.stat{background:var(--surface); border:1px solid var(--border); border-radius:var(--r); padding:14px}
+.stat .k{font-size:11.5px;color:var(--muted);font-weight:700}
+.stat .v{font-size:24px;font-weight:800;margin-top:6px;letter-spacing:-.3px}
+
+/* tabs */
+.tabs{display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; margin-bottom:14px}
+.tabs button{
+  background:var(--surface); border:1px solid var(--border); color:var(--sub);
+  padding:9px 14px; border-radius:999px; font-size:12.5px; font-weight:700; white-space:nowrap;
+}
+.tabs button.on{background:var(--green); border-color:var(--green); color:#fff}
+
+/* table */
+.tbl{width:100%; border-collapse:collapse; font-size:12.5px}
+.tbl th{text-align:start; color:var(--muted); font-size:11px; font-weight:700; padding:8px 10px; border-bottom:1px solid var(--border)}
+.tbl td{padding:10px; border-bottom:1px solid rgba(71,85,105,.35); vertical-align:middle}
+.tbl tr:last-child td{border-bottom:0}
+.scroll{overflow-x:auto}
+.chip{display:inline-block; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:700}
+.chip.ok{background:rgba(16,185,129,.15); color:var(--green)}
+.chip.warn{background:rgba(245,158,11,.15); color:var(--amber)}
+.chip.bad{background:rgba(239,68,68,.15); color:var(--red)}
+.chip.info{background:rgba(59,130,246,.15); color:var(--blue)}
+.chip.off{background:rgba(148,163,184,.15); color:var(--muted)}
+
+/* modal */
+#ov{position:fixed; inset:0; background:rgba(2,6,23,.72); display:none; place-items:center; padding:16px; z-index:50}
+#ov.on{display:grid}
+.modal{background:#1B2537; border:1px solid var(--border); border-radius:18px; width:min(520px,100%); max-height:88vh; overflow:auto}
+.modal .h{padding:16px 18px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center}
+.modal .b{padding:16px 18px; display:grid; gap:12px}
+.modal .f{padding:14px 18px; border-top:1px solid var(--border); display:flex; gap:8px; justify-content:flex-end}
+
+#toast{
+  position:fixed; inset-inline:16px; bottom:16px; z-index:99; display:none;
+  background:#0b1220; border:1px solid var(--border); border-radius:12px; padding:12px 14px;
+  font-size:12.5px; font-weight:700; text-align:center; max-width:520px; margin:0 auto;
+}
+#toast.on{display:block}
+#toast.ok{border-color:var(--green)} #toast.err{border-color:var(--red)}
+pre{background:#0b1220; border:1px solid var(--border); border-radius:10px; padding:12px; overflow:auto; font-size:11px; line-height:1.6; margin:0}
+</style>
+</head>
+<body>
+
+<header class="hidden" id="hdr">
+  <img src="logo.png" alt="">
+  <div style="flex:1">
+    <div class="t1">لوحة حساب العامل الذكي</div>
+    <div class="t2" id="who">—</div>
+  </div>
+  <button class="btn ghost sm" onclick="refreshAll()">تحديث</button>
+  <button class="btn ghost sm" onclick="logout()">خروج</button>
+</header>
+
+<!-- ============ GATE: setup + login ============ -->
+<div id="gate">
+  <div class="card" style="max-width:520px;margin:6vh auto">
+    <h1 style="font-size:19px;margin-bottom:6px">الدخول</h1>
+    <p class="muted" style="margin:0 0 16px">
+      لوحة شخصية تتصل بقاعدة بياناتك مباشرة. المفتاح يُحفظ في هذا المتصفح فقط ولا يُرسل لأي طرف آخر.
+    </p>
+
+    <div class="grid" style="gap:12px">
+      <div>
+        <label>عنوان المشروع (Supabase URL)</label>
+        <input id="f_url" value="https://uhltmyilhsjusssvughr.supabase.co" dir="ltr">
+      </div>
+      <div>
+        <label>المفتاح العام (Publishable / anon key)</label>
+        <input id="f_key" placeholder="sb_publishable_… أو eyJhbGci…" dir="ltr">
+        <div class="muted" style="margin-top:5px">من لوحة Supabase → Settings → API Keys</div>
+      </div>
+      <div>
+        <label>البريد الإلكتروني</label>
+        <input id="f_email" type="email" placeholder="you@example.com" dir="ltr">
+      </div>
+      <div>
+        <label>كلمة المرور</label>
+        <input id="f_pass" type="password" placeholder="••••••••" dir="ltr">
+      </div>
+      <button class="btn green" id="btnLogin" onclick="login()">تسجيل الدخول</button>
+      <div class="muted" id="gateMsg"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="app" class="hidden">
+  <div class="tabs" id="tabs">
+    <button data-tab="overview" class="on">نظرة عامة</button>
+    <button data-tab="payments">المدفوعات</button>
+    <button data-tab="plans">الباقات</button>
+    <button data-tab="users">المستخدمون</button>
+    <button data-tab="workers">عمالي</button>
+    <button data-tab="templates">القوالب</button>
+    <button data-tab="raw">البيانات الخام</button>
+  </div>
+  <div id="panel"></div>
+</div>
+
+<div id="ov"><div class="modal" id="modalBox"></div></div>
+<div id="toast"></div>
+
+<script>
+/* ================= الأساسيات ================= */
+const $ = s => document.querySelector(s);
+const LS = {
+  get: k => { try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } },
+  set: (k,v) => { try { localStorage.setItem(k,v); } catch(e){} },
+  del: k => { try { localStorage.removeItem(k); } catch(e){} }
+};
+let CFG = { url: LS.get('swa_url') || 'https://uhltmyilhsjusssvughr.supabase.co', key: LS.get('swa_key') || '' };
+let SES = { access: LS.get('swa_access') || '', refresh: LS.get('swa_refresh') || '', email: LS.get('swa_email') || '' };
+let SNAP = null;
+
+function toast(msg, kind){
+  const t = $('#toast'); t.textContent = msg; t.className = 'on ' + (kind||'');
+  clearTimeout(t._t); t._t = setTimeout(()=>{ t.className=''; }, 4200);
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function num(n){ return Number(n||0).toLocaleString('en-US'); }
+function dt(v){ if(!v) return '—'; try { return new Date(v).toLocaleString('ar',{dateStyle:'medium',timeStyle:'short'}); } catch(e){ return String(v); } }
+function jwarn(e){ toast(e.message || String(e), 'err'); }
+
+/* ================= HTTP ================= */
+async function api(path, opts){
+  opts = opts || {};
+  if(!CFG.key) throw new Error('أدخل المفتاح العام أولاً');
+  const headers = Object.assign({
+    'apikey': CFG.key,
+    'Content-Type': 'application/json'
+  }, opts.headers || {});
+  if(SES.access) headers['Authorization'] = 'Bearer ' + SES.access;
+  else if(!path.startsWith('/auth/')) headers['Authorization'] = 'Bearer ' + CFG.key;
+
+  const res = await fetch(CFG.url + path, {
+    method: opts.method || 'GET',
+    headers,
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch(e){ data = text; }
+  if(!res.ok){
+    const msg = (data && (data.message || data.error_description || data.error || data.hint)) || ('HTTP ' + res.status);
+    const err = new Error(msg + (data && data.code ? ' [' + data.code + ']' : ''));
+    err.status = res.status; err.data = data;
+    throw err;
+  }
+  return data;
+}
+const rpc = (name, args) => api('/rest/v1/rpc/' + name, { method:'POST', body: args || {} });
+
+/* ================= AUTH ================= */
+async function login(){
+  const btn = $('#btnLogin'); btn.disabled = true; $('#gateMsg').textContent = 'جارٍ الدخول…';
+  try{
+    CFG.url = $('#f_url').value.trim().replace(/\/+$/,'');
+    CFG.key = $('#f_key').value.trim();
+    const email = $('#f_email').value.trim();
+    const pass = $('#f_pass').value;
+    if(!CFG.key) throw new Error('المفتاح العام مطلوب');
+    if(!email || !pass) throw new Error('أدخل البريد وكلمة المرور');
+    LS.set('swa_url', CFG.url); LS.set('swa_key', CFG.key);
+
+    const r = await fetch(CFG.url + '/auth/v1/token?grant_type=password', {
+      method:'POST',
+      headers:{ 'apikey': CFG.key, 'Content-Type':'application/json' },
+      body: JSON.stringify({ email, password: pass })
+    });
+    const d = await r.json();
+    if(!r.ok) throw new Error((d && (d.error_description || d.msg || d.message)) || ('فشل الدخول HTTP ' + r.status));
+
+    SES.access = d.access_token; SES.refresh = d.refresh_token; SES.email = (d.user && d.user.email) || email;
+    LS.set('swa_access', SES.access); LS.set('swa_refresh', SES.refresh); LS.set('swa_email', SES.email);
+    await enterApp();
+  }catch(e){
+    $('#gateMsg').textContent = '';
+    toast('تعذر الدخول: ' + (e.message||e), 'err');
+  }finally{ btn.disabled = false; }
+}
+async function refreshToken(){
+  if(!SES.refresh) return false;
+  try{
+    const r = await fetch(CFG.url + '/auth/v1/token?grant_type=refresh_token', {
+      method:'POST', headers:{ 'apikey': CFG.key, 'Content-Type':'application/json' },
+      body: JSON.stringify({ refresh_token: SES.refresh })
+    });
+    if(!r.ok) return false;
+    const d = await r.json();
+    SES.access = d.access_token; SES.refresh = d.refresh_token || SES.refresh;
+    LS.set('swa_access', SES.access); LS.set('swa_refresh', SES.refresh);
+    return true;
+  }catch(e){ return false; }
+}
+function logout(){ LS.del('swa_access'); LS.del('swa_refresh'); SES = {access:'',refresh:'',email:''}; $('#app').classList.add('hidden'); $('#hdr').classList.add('hidden'); $('#gate').classList.remove('hidden'); }
+
+async function callRpc(name, args){
+  try{ return await rpc(name, args); }
+  catch(e){
+    if(e.status === 401 && await refreshToken()) return await rpc(name, args);
+    throw e;
+  }
+}
+
+/* ================= APP ================= */
+let TAB = 'overview';
+async function enterApp(){
+  $('#gate').classList.add('hidden');
+  $('#hdr').classList.remove('hidden');
+  $('#who').textContent = SES.email + ' • أدمِن';
+  $('#app').classList.remove('hidden');
+  await refreshAll();
+}
+async function refreshAll(){
+  $('#panel').innerHTML = '<div class="card muted">جارٍ التحميل…</div>';
+  try{
+    SNAP = await callRpc('admin_get_dashboard_snapshot', { p_payments_limit: 60, p_payments_offset: 0, p_actions_limit: 40, p_actions_offset: 0 });
+    render();
+  }catch(e){
+    $('#panel').innerHTML =
+      '<div class="card" style="border-color:rgba(239,68,68,.6)">'+
+      '<b style="color:#EF4444">تعذر تحميل لوحة الإدارة</b>'+
+      '<div class="muted" style="margin-top:8px">'+esc(e.message||e)+'</div>'+
+      '<div class="muted" style="margin-top:8px">تحقق أن الحساب الذي سجّلت به يملك <code>is_admin = true</code> في جدول profiles.</div></div>';
+  }
+}
+
+document.querySelectorAll('#tabs button').forEach(b=>{
+  b.onclick = ()=>{
+    TAB = b.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on', x===b));
+    render();
+  };
+});
+
+function render(){
+  if(!SNAP){ return; }
+  const p = $('#panel');
+  if(TAB==='overview') p.innerHTML = viewOverview();
+  else if(TAB==='payments') p.innerHTML = viewPayments();
+  else if(TAB==='plans') p.innerHTML = viewPlans();
+  else if(TAB==='users') p.innerHTML = viewUsers();
+  else if(TAB==='workers') { p.innerHTML = '<div class="card muted">جارٍ التحميل…</div>'; loadWorkers(); }
+  else if(TAB==='templates') { p.innerHTML = '<div class="card muted">جارٍ التحميل…</div>'; loadTemplates(); }
+  else p.innerHTML = viewRaw();
+}
+
+
+/* يلتقط المصفوفة الصحيحة حتى لو اختلف اسم المفتاح في الاستجابة */
+function pickArray(names, probeKey){
+  for(const n of names){ if(Array.isArray(SNAP[n])) return SNAP[n]; }
+  for(const k of Object.keys(SNAP||{})){
+    const v = SNAP[k];
+    if(Array.isArray(v) && v.length && probeKey in v[0]) return v;
+  }
+  return [];
+}
+const arrPayments = () => pickArray(['payments','pending_payments','payment_requests'], 'amount');
+const arrPlans    = () => pickArray(['plans','subscription_plans'], 'duration_days');
+const arrUsers    = () => pickArray(['users','profiles'], 'display_name');
+const arrActions  = () => pickArray(['actions','admin_actions'], 'created_at');
+
+/* ---------- نظرة عامة ---------- */
+function viewOverview(){
+  const users = arrUsers();
+  const plans = arrPlans();
+  const pays = arrPayments();
+  const acts = arrActions();
+  const pending = pays.filter(x => String(x.status||'').toLowerCase() === 'pending').length;
+  const activePlans = plans.filter(x => x.is_active !== false).length;
+  const admins = users.filter(u => u.is_admin).length;
+  const cards = [
+    ['المستخدمون', num(users.length), 'var(--blue)'],
+    ['اشتراكات/طلبات معلّقة', num(pending), pending ? 'var(--amber)':'var(--green)'],
+    ['الباقات المفعّلة', num(activePlans), 'var(--violet)'],
+    ['مديرون', num(admins), 'var(--cyan)']
+  ];
+  return '<div class="grid g4">'+cards.map(([k,v,c])=>
+      '<div class="stat"><div class="k">'+k+'</div><div class="v" style="color:'+c+'">'+v+'</div></div>').join('')+'</div>'+
+    '<div class="grid g2" style="margin-top:14px">'+
+      '<div class="card"><h3 style="font-size:14px;margin-bottom:10px">آخر الإجراءات</h3>'+
+        (acts.length ? acts.slice(0,8).map(a=>'<div style="padding:7px 0;border-bottom:1px solid rgba(71,85,105,.35)">'+
+          '<div style="font-size:12.5px">'+esc(a.action_type || a.action || a.action_name || 'إجراء')+'</div>'+
+          '<div class="muted">'+esc(a.created_at ? dt(a.created_at) : '')+'</div></div>').join('')
+          : '<div class="muted">لا إجراءات بعد.</div>')+
+      '</div>'+
+      '<div class="card"><h3 style="font-size:14px;margin-bottom:10px">مدفوعات تحتاج قراراً</h3>'+
+        (pays.filter(x=>String(x.status||'').toLowerCase()==='pending').slice(0,5).map(x=>
+          '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid rgba(71,85,105,.35)">'+
+            '<div style="font-size:12.5px">'+esc(x.plan_name || x.plan_code || 'باقة')+'</div>'+
+            '<div style="font-weight:800;color:var(--amber)">'+num(x.amount)+'</div></div>').join('')
+          || '<div class="muted">لا طلبات معلّقة.</div>')+
+      '</div>'+
+    '</div>'+
+    '<div class="muted" style="margin-top:12px">المصدر: <code>admin_get_dashboard_snapshot()</code> — قراءة فقط، محمية بالتحقق من صلاحية الأدمن في قاعدة البيانات.</div>';
+}
+
+/* ---------- المدفوعات ---------- */
+function viewPayments(){
+  const pays = arrPayments();
+  if(!pays.length) return '<div class="card muted">لا توجد مدفوعات في الاستجابة.</div>';
+  const rows = pays.map(x=>{
+    const st = String(x.status||'').toLowerCase();
+    const cls = st==='pending'?'warn':(st==='approved'||st==='paid'?'ok':(st==='rejected'?'bad':'off'));
+    const name = x.display_name || x.user_name || x.user_email || (x.user_id ? String(x.user_id).slice(0,8) : '—');
+    return '<tr>'+
+      '<td>'+esc(name)+'</td>'+
+      '<td>'+esc(x.plan_name || x.plan_code || '—')+'</td>'+
+      '<td style="font-weight:800">'+num(x.amount)+' '+esc(x.currency_name || x.currency || '')+'</td>'+
+      '<td><span class="chip '+cls+'">'+esc(x.status||'—')+'</span></td>'+
+      '<td>'+esc(x.transfer_reference||'—')+'</td>'+
+      '<td class="muted">'+esc(dt(x.created_at))+'</td>'+
+      '<td>'+(st==='pending'
+        ? '<div class="row"><button class="btn green sm" onclick="openReview(\''+x.id+'\',\'APPROVE\')">قبول</button>'+
+          '<button class="btn red sm" onclick="openReview(\''+x.id+'\',\'REJECT\')">رفض</button></div>'
+        : '—')+'</td>'+
+    '</tr>';
+  }).join('');
+  return '<div class="card"><div class="scroll"><table class="tbl">'+
+    '<thead><tr><th>المستخدم</th><th>الباقة</th><th>المبلغ</th><th>الحالة</th><th>المرجع</th><th>التاريخ</th><th></th></tr></thead>'+
+    '<tbody>'+rows+'</tbody></table></div></div>';
+}
+function openReview(id, decision){
+  const approve = decision === 'APPROVE';
+  modal({
+    title: approve ? 'قبول الدفع وتفعيل الاشتراك' : 'رفض الدفع',
+    body:
+      '<div class="muted">'+(approve
+        ? 'سيُفعّل اشتراك المستخدم على باقة الدفعة، مع إمكانية تمديد أيام إضافية.'
+        : 'سيُرفض الطلب ويُبلّغ المستخدم بالسبب.')+'</div>'+
+      (approve ? '<div><label>أيام إضافية (اختياري)</label><input id="m_days" type="number" min="0" placeholder="0"></div>' : '')+
+      '<div><label>'+(approve?'ملاحظات':'سبب الرفض')+'</label><input id="m_note" placeholder="'+(approve?'تم التحقق من التحويل':'رقم الحوالة غير مطابق')+'"></div>',
+    ok: approve ? 'قبول وتفعيل' : 'رفض الطلب',
+    okClass: approve ? 'green' : 'red',
+    onOk: async ()=>{
+      const days = approve ? (parseInt(($('#m_days')||{}).value||'0') || null) : null;
+      const note = (($('#m_note')||{}).value||'').trim();
+      await callRpc('admin_review_payment', {
+        p_payment_id: id,
+        p_decision: decision,
+        p_custom_days: days,
+        p_custom_expires_at: null,
+        p_rejection_reason: approve ? (note || null) : (note || 'مرفوض من الإدارة')
+      });
+      closeModal();
+      toast(approve?'تم قبول الدفع وتفعيل الاشتراك ✓':'تم رفض الطلب', 'ok');
+      await refreshAll();
+    }
+  });
+}
+
+/* ---------- الباقات ---------- */
+function viewPlans(){
+  const plans = arrPlans().slice().sort((a,b)=>(a.sort_order||0)-(b.sort_order||0));
+  const rows = plans.map(x=>'<tr>'+
+      '<td><b>'+esc(x.name||'')+'</b><div class="muted">'+esc(x.code||'')+'</div></td>'+
+      '<td>'+num(x.duration_days)+' يوم</td>'+
+      '<td style="font-weight:800">'+num(x.price)+' '+esc(x.currency_name||x.currency||'')+'</td>'+
+      '<td>'+esc(x.account_tier||'—')+'</td>'+
+      '<td>'+num(x.max_workers||1)+'</td>'+
+      '<td><span class="chip '+(x.is_active!==false?'ok':'off')+'">'+(x.is_active!==false?'مفعّلة':'موقوفة')+'</span></td>'+
+      '<td><div class="row"><button class="btn ghost sm" onclick="openPlan(\''+x.id+'\')">تعديل</button>'+
+        '<button class="btn '+(x.is_active!==false?'ghost':'green')+' sm" onclick="togglePlan(\''+x.id+'\','+(x.is_active!==false)+')">'+(x.is_active!==false?'إيقاف':'تفعيل')+'</button></div></td>'+
+    '</tr>').join('');
+  return '<div class="spread" style="margin-bottom:12px"><h3 style="font-size:15px">الباقات ('+plans.length+')</h3>'+
+      '<button class="btn green sm" onclick="openPlan(null)">+ إضافة باقة</button></div>'+
+    '<div class="card"><div class="scroll"><table class="tbl">'+
+    '<thead><tr><th>الباقة</th><th>المدة</th><th>السعر</th><th>الفئة</th><th>العمال</th><th>الحالة</th><th></th></tr></thead>'+
+    '<tbody>'+(rows||'<tr><td colspan="7" class="muted">لا باقات.</td></tr>')+'</tbody></table></div></div>'+
+    '<div class="muted" style="margin-top:10px">تُحفظ التغييرات عبر <code>admin_manage_plan()</code>.</div>';
+}
+function findPlan(id){ return arrPlans().find(p=>p.id===id) || {}; }
+function openPlan(id){
+  const p = id ? findPlan(id) : { currency:'YER', duration_days:30, is_active:true, account_tier:'INDIVIDUAL', max_workers:1, sort_order:(arrPlans().length+1) };
+  modal({
+    title: id ? 'تعديل باقة' : 'إضافة باقة جديدة',
+    body:
+      '<div class="grid g2">'+
+      '<div><label>اسم الباقة</label><input id="p_name" value="'+esc(p.name||'')+'" placeholder="شهري"></div>'+
+      '<div><label>الرمز (code)</label><input id="p_code" value="'+esc(p.code||'')+'" placeholder="MONTHLY" dir="ltr"></div>'+
+      '<div><label>السعر</label><input id="p_price" type="number" value="'+(p.price||0)+'"></div>'+
+      '<div><label>المدة (أيام)</label><input id="p_days" type="number" value="'+(p.duration_days||30)+'"></div>'+
+      '<div><label>العملة</label><input id="p_cur" value="'+esc(p.currency||'YER')+'" dir="ltr"></div>'+
+      '<div><label>اسم العملة للعرض</label><input id="p_curname" value="'+esc(p.currency_name||'ريال يمني')+'"></div>'+
+      '<div><label>رمز العملة</label><input id="p_cursym" value="'+esc(p.currency_symbol||'ر.ي')+'"></div>'+
+      '<div><label>الفئة</label><select id="p_tier">'+
+        ['INDIVIDUAL','ENTERPRISE'].map(t=>'<option value="'+t+'"'+(p.account_tier===t?' selected':'')+'>'+t+'</option>').join('')+'</select></div>'+
+      '<div><label>أقصى عدد عمال</label><input id="p_workers" type="number" value="'+(p.max_workers||1)+'"></div>'+
+      '<div><label>حد العمليات (اختياري)</label><input id="p_ops" type="number" value="'+(p.operations_limit||'')+'"></div>'+
+      '<div><label>نسبة الخصم %</label><input id="p_disc" type="number" value="'+(p.discount_percent||0)+'"></div>'+
+      '<div><label>الترتيب</label><input id="p_sort" type="number" value="'+(p.sort_order||1)+'"></div>'+
+      '</div>'+
+      '<div><label>الوصف</label><input id="p_desc" value="'+esc(p.description||'')+'"></div>'+
+      '<div><label>المزايا (نص)</label><input id="p_feat" value="'+esc(typeof p.features==='string'?p.features:JSON.stringify(p.features||{}))+'"></div>'+
+      '<div class="row"><label style="margin:0">مفعّلة</label><input id="p_active" type="checkbox" '+(p.is_active!==false?'checked':'')+' style="width:auto"></div>',
+    ok: 'حفظ',
+    okClass: 'green',
+    onOk: async ()=>{
+      const val = s => { const e = $(s); return e ? (e.type==='checkbox'? e.checked : e.value) : null; };
+      await callRpc('admin_manage_plan', {
+        p_id: id || null,
+        p_code: (val('#p_code')||'').trim(),
+        p_name: (val('#p_name')||'').trim(),
+        p_description: val('#p_desc') || null,
+        p_billing_period: (p.billing_period || (Number(val('#p_days'))>=300?'YEARLY':'MONTHLY')),
+        p_price: Number(val('#p_price')||0),
+        p_currency: (val('#p_cur')||'YER').trim(),
+        p_duration_days: Number(val('#p_days')||30),
+        p_discount_percent: Number(val('#p_disc')||0),
+        p_is_active: !!val('#p_active'),
+        p_currency_name: val('#p_curname') || null,
+        p_currency_symbol: val('#p_cursym') || null,
+        p_account_tier: val('#p_tier') || 'INDIVIDUAL',
+        p_max_workers: Number(val('#p_workers')||1),
+        p_operations_limit: val('#p_ops') ? Number(val('#p_ops')) : null,
+        p_features: val('#p_feat') || null
+      });
+      closeModal(); toast(id?'تم تحديث الباقة ✓':'تمت إضافة الباقة ✓','ok'); await refreshAll();
+    }
+  });
+}
+async function togglePlan(id, isActive){
+  const p = findPlan(id);
+  try{
+    await callRpc('admin_manage_plan', {
+      p_id: id, p_code: p.code, p_name: p.name, p_description: p.description || null,
+      p_billing_period: p.billing_period || null, p_price: Number(p.price||0),
+      p_currency: p.currency || 'YER', p_duration_days: Number(p.duration_days||30),
+      p_discount_percent: Number(p.discount_percent||0), p_is_active: !isActive,
+      p_currency_name: p.currency_name || null, p_currency_symbol: p.currency_symbol || null,
+      p_account_tier: p.account_tier || 'INDIVIDUAL', p_max_workers: Number(p.max_workers||1),
+      p_operations_limit: p.operations_limit || null, p_features: typeof p.features==='string'?p.features:JSON.stringify(p.features||{})
+    });
+    toast(!isActive?'تم تفعيل الباقة':'تم إيقاف الباقة','ok'); await refreshAll();
+  }catch(e){ jwarn(e); }
+}
+
+/* ---------- المستخدمون ---------- */
+function viewUsers(){
+  const users = arrUsers();
+  if(!users.length) return '<div class="card muted">لا مستخدمين في الاستجابة.</div>';
+  const rows = users.map(u=>{
+    const st = String(u.effective_status || u.account_status || '').toLowerCase();
+    const cls = /active|paid|subscri/.test(st)?'ok':(/expired|blocked/.test(st)?'bad':(/trial/.test(st)?'info':'off'));
+    return '<tr>'+
+      '<td><b>'+esc(u.display_name||'بدون اسم')+'</b>'+(u.is_admin?' <span class="chip bad">أدمن</span>':'')+'<div class="muted">'+esc(u.email||u.phone||'')+'</div></td>'+
+      '<td><span class="chip '+cls+'">'+esc(u.effective_status||u.account_status||'—')+'</span></td>'+
+      '<td>'+esc(u.account_tier||'INDIVIDUAL')+'</td>'+
+      '<td class="muted">'+esc(u.access_until?dt(u.access_until):'—')+'</td>'+
+      '<td><div class="row">'+
+        '<button class="btn green sm" onclick="openActivate(\''+u.id+'\',\''+esc((u.display_name||'').replace(/'/g,''))+'\')">تجديد/تفعيل</button>'+
+        '<button class="btn ghost sm" onclick="openAccess(\''+u.id+'\')">ضبط الوصول</button>'+
+      '</div></td></tr>';
+  }).join('');
+  return '<div class="card"><div class="scroll"><table class="tbl">'+
+    '<thead><tr><th>المستخدم</th><th>الحالة</th><th>الفئة</th><th>الوصول حتى</th><th></th></tr></thead>'+
+    '<tbody>'+rows+'</tbody></table></div></div>';
+}
+function openActivate(userId, name){
+  const plans = arrPlans().filter(p=>p.is_active!==false);
+  modal({
+    title: 'تجديد / تفعيل اشتراك',
+    body: '<div class="muted">المستخدم: <b>'+esc(name||userId)+'</b></div>'+
+      '<div><label>الباقة</label><select id="a_plan">'+
+        plans.map(p=>'<option value="'+p.id+'">'+esc(p.name)+' — '+num(p.price)+' — '+num(p.duration_days)+' يوم</option>').join('')+
+      '</select></div>'+
+      '<div><label>أيام مخصصة (تتجاوز مدة الباقة)</label><input id="a_days" type="number" min="0" placeholder="اتركه فارغاً لاستخدام مدة الباقة"></div>'+
+      '<div><label>السبب</label><input id="a_reason" value="تجديد يدوي من لوحة الإدارة"></div>',
+    ok: 'تفعيل', okClass: 'green',
+    onOk: async ()=>{
+      const planId = ($('#a_plan')||{}).value;
+      if(!planId) throw new Error('لا توجد باقة مفعّلة');
+      const days = parseInt((($('#a_days')||{}).value)||'0') || null;
+      await callRpc('admin_manual_activate_subscription', {
+        p_user_id: userId, p_plan_id: planId, p_custom_days: days,
+        p_reason: (($('#a_reason')||{}).value||'تجديد يدوي')
+      });
+      closeModal(); toast('تم تفعيل الاشتراك ✓','ok'); await refreshAll();
+    }
+  });
+}
+function openAccess(userId){
+  modal({
+    title:'ضبط الوصول',
+    body:'<div><label>الحالة</label><select id="s_status">'+
+      ['active','trial','expired','blocked'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+'</select></div>'+
+      '<div><label>الوصول حتى</label><input id="s_until" type="datetime-local"></div>'+
+      '<div><label>السبب</label><input id="s_reason" value="تعديل من لوحة الإدارة"></div>',
+    ok:'حفظ', okClass:'green',
+    onOk: async ()=>{
+      const until = ($('#s_until')||{}).value;
+      await callRpc('admin_set_user_access', {
+        p_user_id: userId,
+        p_status: ($('#s_status')||{}).value,
+        p_access_until: until ? new Date(until).toISOString() : null,
+        p_reason: (($('#s_reason')||{}).value||null)
+      });
+      closeModal(); toast('تم تحديث الوصول ✓','ok'); await refreshAll();
+    }
+  });
+}
+
+/* ---------- عمالي (RLS: صفوفك فقط) ---------- */
+async function loadWorkers(){
+  try{
+    const rows = await api('/rest/v1/worker_accounts?select=id,employee_name,work_mode,monthly_salary,currency,opening_balance,is_suspended,is_archived,is_deleted&order=updated_at.desc&limit=100');
+    $('#panel').innerHTML = '<div class="card"><div class="scroll"><table class="tbl">'+
+      '<thead><tr><th>العامل</th><th>النظام</th><th>الراتب</th><th>الرصيد الافتتاحي</th><th>الحالة</th></tr></thead><tbody>'+
+      (rows.length? rows.map(w=>'<tr>'+
+        '<td><b>'+esc(w.employee_name||'—')+'</b></td>'+
+        '<td>'+esc(w.work_mode||'—')+'</td>'+
+        '<td>'+num(w.monthly_salary)+' '+esc(w.currency||'')+'</td>'+
+        '<td>'+num(w.opening_balance)+'</td>'+
+        '<td>'+(w.is_deleted?'<span class="chip bad">محذوف</span>':(w.is_archived?'<span class="chip off">مؤرشف</span>':(w.is_suspended?'<span class="chip warn">موقوف</span>':'<span class="chip ok">نشط</span>')))+'</td>'+
+      '</tr>').join('') : '<tr><td colspan="5" class="muted">لا عمال في حسابك.</td></tr>')+
+      '</tbody></table></div></div>'+
+      '<div class="muted" style="margin-top:10px">هذه القراءة تمر بسياسة RLS: تُظهر صفوفك أنت فقط، لا صفوف المستخدمين.</div>';
+  }catch(e){
+    $('#panel').innerHTML = '<div class="card" style="border-color:rgba(239,68,68,.6)"><b style="color:#EF4444">تعذر قراءة العمال</b><div class="muted" style="margin-top:6px">'+esc(e.message)+'</div></div>';
+  }
+}
+
+/* ---------- القوالب ---------- */
+async function loadTemplates(){
+  try{
+    const rows = await api('/rest/v1/message_templates?select=template_key,title_ar,channel,is_active,version&order=template_key.asc&limit=60');
+    $('#panel').innerHTML = '<div class="card"><div class="scroll"><table class="tbl">'+
+      '<thead><tr><th>المفتاح</th><th>الوصف</th><th>القناة</th><th>الإصدار</th><th>الحالة</th></tr></thead><tbody>'+
+      (rows.length? rows.map(t=>'<tr><td dir="ltr" style="font-family:monospace;font-size:11.5px">'+esc(t.template_key)+'</td>'+
+        '<td>'+esc(t.title_ar||'')+'</td><td>'+esc(t.channel||'')+'</td><td>'+num(t.version)+'</td>'+
+        '<td>'+(t.is_active?'<span class="chip ok">مفعّل</span>':'<span class="chip off">موقوف</span>')+'</td></tr>').join('')
+        : '<tr><td colspan="5" class="muted">لا قوالب مرئية.</td></tr>')+
+      '</tbody></table></div></div>';
+  }catch(e){
+    $('#panel').innerHTML = '<div class="card" style="border-color:rgba(239,68,68,.6)"><b style="color:#EF4444">تعذر قراءة القوالب</b><div class="muted" style="margin-top:6px">'+esc(e.message)+'</div><div class="muted">سياسة RLS قد تمنع قراءتها من المتصفح — هذا متوقع وآمن.</div></div>';
+  }
+}
+
+/* ---------- خام ---------- */
+function viewRaw(){
+  return '<div class="card"><div class="spread" style="margin-bottom:10px"><h3 style="font-size:14px">استجابة لوحة الإدارة</h3>'+
+    '<button class="btn ghost sm" onclick="navigator.clipboard.writeText(document.getElementById(\'jsonBox\').textContent).then(()=>toast(\'تم النسخ\',\'ok\'))">نسخ</button></div>'+
+    '<pre id="jsonBox" dir="ltr">'+esc(JSON.stringify(SNAP,null,2).slice(0,60000))+'</pre></div>';
+}
+
+/* ---------- modal ---------- */
+let MODAL_OK = null;
+function modal(cfg){
+  MODAL_OK = cfg.onOk || null;
+  $('#modalBox').innerHTML =
+    '<div class="h"><b>'+esc(cfg.title)+'</b><button class="btn ghost sm" onclick="closeModal()">✕</button></div>'+
+    '<div class="b">'+cfg.body+'</div>'+
+    '<div class="f"><button class="btn ghost" onclick="closeModal()">إلغاء</button>'+
+    '<button class="btn '+(cfg.okClass||'green')+'" id="mOk">'+esc(cfg.ok||'حفظ')+'</button></div>';
+  $('#ov').classList.add('on');
+  $('#mOk').onclick = async ()=>{
+    const b = $('#mOk'); b.disabled = true;
+    try{ if(MODAL_OK) await MODAL_OK(); }
+    catch(e){ jwarn(e); }
+    finally{ b.disabled = false; }
+  };
+}
+function closeModal(){ $('#ov').classList.remove('on'); MODAL_OK = null; }
+$('#ov').addEventListener('click', e=>{ if(e.target.id==='ov') closeModal(); });
+
+/* ---------- boot ---------- */
+(function boot(){
+  $('#f_key').value = CFG.key;
+  $('#f_url').value = CFG.url;
+  if(SES.access && SES.email){
+    $('#f_email').value = SES.email;
+    enterApp().catch(()=>{ /* توكن منتهٍ */ });
+  }
+})();
+</script>
+</body>
+</html>

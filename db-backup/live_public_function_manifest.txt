@@ -1,0 +1,75 @@
+# ============================================================================
+# جرد دوال قاعدة الإنتاج (smart-worker-account / uhltmyilhsjusssvughr)
+# المصدر: pg_proc + pg_get_function_identity_arguments + pg_get_function_result
+# التاريخ: 2026-12-30 — العدد: 57 دالة في public
+# هذا هو المرجع الحقيقي؛ ما في المستودع ليس بالضرورة مطابقاً.
+# ============================================================================
+
+admin_approve_payment(p_payment_id uuid, p_start_at timestamptz, p_notes text) -> jsonb  [3948]
+admin_get_dashboard_snapshot(p_payments_limit int, p_payments_offset int, p_actions_limit int, p_actions_offset int) -> jsonb  [6987]
+admin_get_dashboard_snapshot_base(p_payments_limit int, p_payments_offset int, p_actions_limit int, p_actions_offset int) -> jsonb  [10745]
+admin_manage_plan(p_id uuid, p_code text, p_name text, p_description text, p_billing_period text, p_price numeric, p_currency text, p_duration_days int, p_discount_percent numeric, p_is_active boolean, p_currency_name text, p_currency_symbol text, p_account_tier text, p_max_workers int, p_operations_limit int, p_features text) -> jsonb  [7917]
+admin_manual_activate_subscription(p_user_id uuid, p_plan_id uuid, p_custom_days int, p_reason text) -> jsonb  [3366]
+admin_reject_payment(p_payment_id uuid, p_reason text) -> jsonb  [4490]
+admin_retry_reward_sms(p_sms_request_id uuid, p_reason text) -> jsonb  [4170]
+admin_review_payment(p_payment_id uuid, p_decision text, p_custom_days int, p_custom_expires_at timestamptz, p_rejection_reason text) -> jsonb  [5148]
+admin_set_user_access(p_user_id uuid, p_status text, p_access_until timestamptz, p_reason text) -> jsonb  [2198]
+admin_set_worker_suspended(p_worker_account_id uuid, p_suspend boolean, p_reason text) -> jsonb  [1792]
+admin_update_trial_config(p_trial_mode text, p_default_trial_days int, p_default_operations_limit int, p_start_trigger text, p_default_grace_days int, p_support_contact text, p_admin_whatsapp_number text, p_transfer_instructions text) -> jsonb  [1757]
+admin_update_user_access(p_user_id uuid, p_account_status text, p_access_until timestamptz, p_trial_operations_limit int, p_grace_days int, p_admin_note text, p_reason text) -> jsonb  [1515]
+admin_update_user_tier(p_user_id uuid, p_account_tier text, p_max_workers int, p_reason text) -> jsonb  [1669]
+allocate_employee_number(p_profile_id uuid, p_requested_number int) -> int  [3002]
+bootstrap_offline_account(p_local_user_id uuid, p_device_id text, p_install_id uuid, p_installed_at timestamptz, p_account_created_at timestamptz, p_app_version text, p_version_code int, p_device_model text, p_os_version text, p_display_name text, p_phone text, p_email text, p_is_upgraded_install boolean) -> jsonb  [10916]
+claim_or_check_guest_trial(p_install_id_hash text, p_account_tier text) -> jsonb  [3370]
+close_worker_period(p_local_user_id uuid, p_device_id text, p_local_worker_key text, p_close_uuid uuid, p_period_start_ms bigint, p_period_end_ms bigint, p_opening_balance double precision, p_closing_balance double precision, p_currency text, p_work_mode text, p_snapshot jsonb) -> jsonb  [8384]
+compat_account_status_payload(p_profile profiles) -> jsonb  [862]
+compat_account_status_payload_base(p_profile profiles) -> jsonb  [5925]
+compute_effective_profile_access(p_profile profiles) -> TABLE(effective_status text, can_write boolean, calculated_grace_until timestamptz)  [4609]
+create_checkout_payment(p_plan_id uuid, p_provider text) -> jsonb  [2438]
+create_referral_reward_notification() -> trigger  [3574]
+current_auth_phone_link_status() -> jsonb  [2654]
+enforce_account_write_access() -> trigger  [1397]
+enforce_reward_sms_security() -> trigger  [3365]
+ensure_current_profile(p_display_name text, p_phone text, p_email text) -> jsonb  [2094]
+ensure_profile_for_auth_user(p_auth_user_id uuid) -> jsonb  [1794]
+expire_stale_pending_otp_requests(p_stale_after interval) -> int  [1019]
+fetch_account_status(p_local_user_id uuid, p_device_id text) -> jsonb  [1184]
+grant_referral_reward(p_invited_profile_id uuid, p_reward_type text, p_reward_value text, p_reward_days int, p_reward_plan_id uuid, p_reward_points int, p_reward_target text, p_reason text, p_queue_sms boolean) -> jsonb  [15038]
+guard_profile_referral_fields() -> trigger  [1531]
+is_current_admin() -> boolean  [273]
+issue_activation_code(p_code text, p_seats_count int, p_duration_days int, p_expires_at timestamptz, p_note text) -> jsonb  [1909]
+link_current_auth_phone_identity() -> jsonb  [4207]
+link_guest_trial_install_to_profile(p_install_id_hash text, p_account_tier text) -> jsonb  [3154]
+normalize_phone_digits(p_phone text) -> text  [332]
+normalize_worker_financial_precision() -> trigger  [1251]
+otp_gateway_health() -> jsonb  [1491]
+prevent_client_access_tampering() -> trigger  [3154]
+prevent_closed_worker_period_mutation() -> trigger  [4396]
+prevent_employee_number_change() -> trigger  [992]
+process_sync_batch(p_local_user_id uuid, p_device_id text, p_app_version text, p_events jsonb) -> jsonb  [34769]
+pull_user_cloud_data() -> jsonb  [3576]
+push_user_notification(p_template_key text, p_title text, p_body text, p_template_vars jsonb, p_dedupe_seed text) -> jsonb  [3672]
+reclaim_stale_otp_requests(p_stale_after interval) -> int  [988]
+record_guest_trial_operation(p_install_id_hash text, p_operation_key text) -> jsonb  [4422]
+redeem_activation_code(p_code text) -> jsonb  [2795]
+reopen_account_period(p_closure_id uuid, p_reason text) -> jsonb  [3355]
+require_admin_uid() -> uuid  [581]
+require_verified_contact_for_profile_insert() -> trigger  [1662]
+sanitize_real_email(p_email text) -> text  [398]
+scrub_expired_otp_secrets(p_older_than interval) -> int  [900]
+send_sms_to_gateway(event jsonb) -> void  [224]
+send_sms_to_gateway_v2(event jsonb) -> jsonb  [2746]
+submit_manual_payment_request(p_client_uuid uuid, p_plan_id uuid, p_plan_code text, p_billing_period text, p_transfer_reference text, p_user_note text) -> jsonb  [3737]
+submit_manual_payment_request(p_client_uuid uuid, p_local_user_id uuid, p_plan_code text, p_amount numeric, p_currency text, p_transfer_reference text, p_user_note text) -> jsonb  [3302]
+sync_profile_phone_verification_from_auth() -> trigger  [1210]
+
+# ============================================================================
+# ملاحظات فحص:
+# 1) submit_manual_payment_request لها نسختان (overload) على الإنتاج — خطر غموض عند النداء.
+# 2) الدوال التالية يستدعيها التطبيق ولا وجود لها على الإنتاج:
+#    build_account_status_payload, create_phone_link_challenge,
+#    complete_phone_link_challenge, record_cloud_backup_metadata.
+# 3) لا يوجد أي اعتماد على build_account_status_payload في الإنتاج.
+# 4) process_sync_batch الحيّ [34769] لا يحتوي أي بوابة هاتف.
+# 5) الأرقام بين [ ] = طول تعريف الدالة (pg_get_functiondef) بالبايت.
+# ============================================================================

@@ -1,0 +1,734 @@
+<script>
+/* ===================== MAIN MENU (bottom sheet) ===================== */
+App.openMenu = ()=>{
+  const pend = S.app.admin ? 2 : 0;
+  const item = (icon,color,title,sub,fn)=>'<button class="menu-item" onclick="'+fn+'">'+
+    '<div class="ic" style="background:'+color+'22;color:'+color+'">'+ic(icon,color,20)+'</div>'+
+    '<div class="mt"><b>'+title+'</b><span>'+sub+'</span></div>'+
+    '<div class="chev">'+ic('chevron',null,16)+'</div></button>';
+  const body =
+    '<div class="menu-group"><div class="gt">الحساب والاشتراك</div>'+
+      item('cloud',C.blue,'الحساب السحابي والمزامنة','النسخ التلقائي، التوثيق، واستعادة البيانات','App.openAccountSync()')+
+      item('premium',C.amber,'الباقات والاشتراك','حالة التجربة المجانية والترقية الشهرية أو السنوية','App.openSubscription()')+
+      (S.app.admin ? item('admin',C.red,'إدارة النظام ('+pend+' طلب جديد)','المستخدمون، الباقات، مراجعة الحوالات','App.openAdmin()') : '')+
+    '</div>'+
+    '<div class="menu-group"><div class="gt">الإدارة والإعدادات</div>'+
+      item('gear',C.green,'إعدادات التطبيق','المظهر، التنبيهات، الصوت، والحماية','App.openSettings()')+
+      item('person',C.blue,'إعدادات الموظف','البيانات، الراتب الشهري، وساعات العمل','App.openUserSettings()')+
+      item('users',C.teal,'حسابات العمال','التبديل بين العمال أو إضافة عامل جديد','App.openWorkers()')+
+      item('beach',C.amber,'إدارة الإجازات','تسجيل إجازة مفتوحة أو محددة وإيقاف المستحقات','App.openLeaves()')+
+      item('cut',C.green,'أصناف وأسعار القطع','إدارة أسعار القطع لنظام الشغل بالقطعة','App.openPieces()')+
+      item('settle',C.red,'تصفية وإقفال الفترة','تدوير الصافي المتبقي كرصيد افتتاحي للفترة القادمة','App.openSettle()')+
+    '</div>'+
+    '<div class="menu-group"><div class="gt">التقارير والبيانات</div>'+
+      item('chart',C.blue,'سجل الرواتب اليومية','الأجر اليومي وتغيّره عبر الفترات','App.openSalaryHistory()')+
+      item('receipt',C.red,'سجل المصروفات المعتادة','تغيّر قيمة الصرفة اليومية بمرور الوقت','App.openSpendingHistory()')+
+      item('print',C.green,'كشف أرصدة جميع العمال (PDF)','تصدير تقرير شامل لجميع العمال وأرصدتهم','App.openPdf(true)')+
+      item('download',C.purple,'النسخ الاحتياطي المحلي','حفظ واسترجاع ملف قاعدة البيانات بأمان','App.openBackup()')+
+      item('refresh',C.cyan,'تحديثات التطبيق','التحقق من أحدث الإصدارات والمميزات','App.openUpdate()')+
+    '</div>'+
+    '<div class="menu-group"><div class="gt">المساعدة والدعم</div>'+
+      item('info',C.warm,'دليل الاستخدام','شرح طريقة عمل الحسابات والتقارير المالية','App.openGuide()')+
+      item('star',C.amber,'معلومات المطور','التواصل مع مطور التطبيق للدعم والمقترحات','App.openDeveloper()')+
+    '</div>'+
+    '<div class="menu-group"><div class="gt">المحاكاة</div>'+
+      item('users',C.blue,'حساب وهمي — السيناريوهات','بدّل الحالة: فردي، قطعة، منشأة، منتهي، إجازة…','App.openScenarios()')+
+      item('pieces',C.violet,'خريطة الشاشات — كل الواجهات','٢٥ واجهة تعمل فعلياً: اضغط أي واحدة للانتقال إليها','App.openScreenMap()')+
+      item('refresh',C.slate,'إعادة تعيين بيانات المحاكاة','حذف كل تعديلاتك والعودة لبيانات العرض الافتراضية','App.confirmReset()')+
+    '</div>'+
+    '<div class="small center" style="padding:6px 0 4px">تطبيق حساب العامل الذكي — محاكاة تفاعلية · v1</div>';
+  openModal({sheet:true, title:'حساب العامل الذكي', subtitle:'إدارة الإعدادات والخدمات والحساب', icon:'menu', body:body});
+};
+
+/* ===================== ADD / EDIT TRANSACTION ===================== */
+let addType = 'SPENDING';
+App.openAddTx = (type)=>{
+  addType = type || 'SPENDING';
+  openModal({sheet:true, icon:'plus', iconColor:C.green, title:'إضافة عملية', subtitle:'اختر النوع ثم أدخل المبلغ',
+    body:addTxBody(), foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn green" style="flex:1" onclick="App.submitTx()">حفظ العملية</button>'});
+  App._lastModal = ()=>App.openAddTxKeep();
+};
+App.openAddTxKeep = ()=>{
+  openModal({sheet:true, icon:'plus', iconColor:C.green, title:'إضافة عملية', subtitle:'اختر النوع ثم أدخل المبلغ',
+    body:addTxBody(), foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn green" style="flex:1" onclick="App.submitTx()">حفظ العملية</button>'});
+  App._lastModal = ()=>App.openAddTxKeep();
+};
+function addTxBody(){
+  const c = CUR(), w = W();
+  const types = ['SPENDING','DRAW','DEPOSIT','ABSENCE','PIECE_WORK'];
+  const seg = '<div class="seg">'+types.map(t=>{
+    const m = TYPE_META[t];
+    return '<button class="'+(addType===t?'on accent':'')+'" onclick="App.pickType(\''+t+'\')">'+m.ar+'</button>';
+  }).join('')+'</div>';
+
+  let form = '';
+  if(addType==='ABSENCE'){
+    form = '<div class="field"><label>عدد ساعات الغياب</label><input id="tx_amount" type="number" inputmode="decimal" value="8" min="0" step="0.5"></div>'+
+      '<div class="small">الخصم = الأجر اليومي × (الساعات ÷ ساعات الدوام). يوم كامل = خصم كامل.</div>';
+  } else if(addType==='PIECE_WORK'){
+    const pieces = (w.pieces&&w.pieces.length)? w.pieces : [{name:'قطعة',price:0}];
+    form = '<div class="grid2">'+
+        '<div class="field"><label>نوع القطعة</label><select id="tx_piece" onchange="App.calcPieceAmount()">'+
+          pieces.map(p=>'<option value="'+p.name+'|'+p.price+'">'+p.name+' — '+money(p.price)+'</option>').join('')+
+        '</select></div>'+
+        '<div class="field"><label>الكمية</label><input id="tx_qty" type="number" inputmode="decimal" value="1" min="0" step="1" oninput="App.calcPieceAmount()"></div>'+
+      '</div>'+
+      '<div class="amount-box"><input id="tx_amount" type="number" inputmode="decimal" value="0" min="0"><span class="cur">'+c+'</span></div>'+
+      '<div class="small">المبلغ يُحسب تلقائياً: الكمية × سعر القطعة. يمكنك تعديله يدوياً.</div>';
+  } else {
+    form = '<div class="amount-box"><input id="tx_amount" type="number" inputmode="decimal" value="" placeholder="0" min="0"><span class="cur">'+c+'</span></div>'+
+      '<div class="rowbtn" style="flex-wrap:wrap">'+
+        [500,1000,2000,5000,10000].map(v=>'<button class="btn sm ghost" onclick="document.getElementById(\'tx_amount\').value='+v+'">'+money(v)+'</button>').join('')+
+      '</div>';
+  }
+  return seg + form +
+    '<div class="grid2">'+
+      '<div class="field"><label>التاريخ</label><input id="tx_date" type="date" value="'+isoDate(Date.now())+'"></div>'+
+      '<div class="field"><label>ملاحظة (اختياري)</label><input id="tx_note" placeholder="مثال: صرفة السوق"></div>'+
+    '</div>';
+}
+App.pickType = (t)=>{ addType = t; App.openAddTxKeep(); };
+App.calcPieceAmount = ()=>{
+  const sel = $('#tx_piece'); if(!sel) return;
+  const price = Number(sel.value.split('|')[1]||0);
+  const qty = Number($('#tx_qty').value||0);
+  $('#tx_amount').value = Math.round(price*qty);
+};
+App.submitTx = ()=>{
+  const amtEl = $('#tx_amount'); const amt = parseFloat((amtEl&&amtEl.value)||'0');
+  const note = ($('#tx_note')&&$('#tx_note').value.trim())||'';
+  const dateV = $('#tx_date')&&$('#tx_date').value;
+  const ts = tsForDate(dateV);
+  if(addType==='PIECE_WORK'){
+    const sel = $('#tx_piece'); const parts = (sel?sel.value:'|0').split('|');
+    const qty = parseFloat(($('#tx_qty')&&$('#tx_qty').value)||'0');
+    if(!(qty>0)){ toast('أدخل كمية صحيحة','err'); return; }
+    App.addTx('PIECE_WORK', amt, {note, timestamp:ts, pieceName:parts[0], pieceQuantity:qty, pieceUnitPrice:Number(parts[1]||0)});
+  } else if(addType==='ABSENCE'){
+    if(!(amt>0)){ toast('أدخل عدد الساعات','err'); return; }
+    App.addTx('ABSENCE', amt, {note, timestamp:ts});
+  } else {
+    if(!(amt>0)){ toast('أدخل مبلغاً أكبر من صفر','err'); return; }
+    App.addTx(addType, amt, {note, timestamp:ts});
+  }
+  closeModal();
+  opFeedback(true,'تمت إضافة العملية', TYPE_META[addType].ar+' — '+(addType==='ABSENCE'? num(amt)+' ساعة' : money(amt)+' '+CUR()));
+  App._lastModal = null;
+};
+
+App.openEditTx = (id)=>{
+  const t = W().transactions.find(x=>x.id===id); if(!t) return;
+  const meta = TYPE_META[t.type]||TYPE_META.SPENDING;
+  openModal({sheet:true, icon:'edit', iconColor:meta.color, title:'تعديل: '+meta.ar, subtitle:arShort(t.timestamp),
+    body:'<div class="field"><label>المبلغ'+(t.type==='ABSENCE'?' (ساعات)':'')+'</label>'+
+        '<input id="e_amount" type="number" inputmode="decimal" value="'+t.amount+'"></div>'+
+      '<div class="field"><label>التاريخ</label><input id="e_date" type="date" value="'+isoDate(t.timestamp)+'"></div>'+
+      '<div class="field"><label>ملاحظة</label><input id="e_note" value="'+(t.note||'').replace(/"/g,'&quot;')+'"></div>'+
+      (t.pieceName?'<div class="li"><div class="mid"><b>'+t.pieceName+'</b><span>الكمية: '+num(t.pieceQuantity)+' × '+money(t.pieceUnitPrice)+'</span></div></div>':'')+
+      '<div class="small">الحذف لا يمسّ العمليات الأخرى، ويُعيد حساب الأرصدة فوراً.</div>',
+    foot:'<button class="btn outline-red" onclick="App.deleteTx(\''+id+'\')">'+ic('trash',null,16)+' حذف</button>'+
+         '<button class="btn green" style="flex:1" onclick="App.saveTxEdit(\''+id+'\')">حفظ التعديل</button>'});
+};
+
+/* ===================== FULL HISTORY ===================== */
+App.openHistory = ()=>{
+  const c = CUR();
+  const list = (W().transactions||[]).filter(t=>!t.deleted);
+  const body = list.length ? '<div class="list">'+list.map(t=>{
+    const meta = TYPE_META[t.type]||TYPE_META.SPENDING;
+    return '<div class="li" style="border-color:'+meta.color+'44" onclick="App.openEditTx(\''+t.id+'\')">'+
+      '<div class="ic" style="width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:'+meta.color+'22;color:'+meta.color+'">'+ic(meta.icon,meta.color,18)+'</div>'+
+      '<div class="mid"><b>'+meta.ar+'</b><span>'+arShort(t.timestamp)+(t.note?' • '+t.note:'')+'</span></div>'+
+      '<span class="end" style="color:'+meta.color+'">'+(t.type==='ABSENCE'?num(t.amount)+' س':money(t.amount)+' '+c)+'</span></div>';
+  }).join('')+'</div>' : '<div class="empty">لا توجد عمليات.</div>';
+  openModal({title:'سجل العمليات الكامل', icon:'receipt', iconColor:C.blue, subtitle:list.length+' عملية', body:body});
+};
+
+/* ===================== SETTINGS (app) ===================== */
+App.openSettings = ()=>{
+  const a = S.app;
+  const swRow = (label, sub, path, on)=>'<div class="switch-row"><div class="st"><b>'+label+'</b><span>'+sub+'</span></div>'+
+    '<div class="sw '+(on?'on':'')+'" onclick="App.toggle(\''+path+'\')"></div></div>';
+  const body =
+    '<div class="field"><label>المظهر</label><div class="seg">'+
+      ['dark','light'].map(t=>'<button class="'+(S.theme===t?'on':'')+'" onclick="App.setTheme(\''+t+'\')">'+(t==='dark'?'🌙 داكن':'☀️ فاتح')+'</button>').join('')+
+    '</div></div>'+
+    '<div class="field"><label>اللغة</label><div class="seg">'+
+      [['ar','العربية'],['en','English']].map(([k,v])=>'<button class="'+(a.language===k?'on':'')+'" onclick="App.setLang(\''+k+'\')">'+v+'</button>').join('')+
+    '</div></div>'+
+    '<div class="card" style="padding:0 12px">'+
+      swRow('التنبيه اليومي','تذكير بتسجيل صرفة اليوم في الساعة '+a.reminderHour+':00','app.dailyReminderEnabled',a.dailyReminderEnabled)+
+      swRow('الإشعارات','إشعارات المستحقات والإجازات والاشتراك','app.notifications',a.notifications)+
+      swRow('الصوت','نطق الملخص المالي عند الضغط على السماعة','app.voiceEnabled',a.voiceEnabled)+
+      swRow('الاهتزاز','تأكيد لمسي عند حفظ أي عملية','app.haptic',a.haptic)+
+      swRow('قفل التطبيق','رمز سري عند كل فتح','app.securityEnabled',a.securityEnabled)+
+      swRow('البصمة','فتح سريع ببصمة الإصبع','app.biometric',a.biometric)+
+    '</div>'+
+    '<div class="field"><label>العملة</label><div class="seg" style="flex-wrap:wrap">'+
+      DEFAULT_CURRENCIES.slice(0,4).map(x=>'<button class="'+(CUR()===x?'on':'')+'" onclick="App.setCurrency(\''+x+'\')">'+x+'</button>').join('')+
+    '</div></div>'+
+    '<button class="btn ghost wide" onclick="App.openCurrency()">عملات أخرى…</button>'+
+    '<button class="btn ghost wide" onclick="App.resetApp()">'+ic('refresh',null,16)+' إعادة تعيين بيانات المحاكاة</button>';
+  openModal({title:'إعدادات التطبيق', icon:'gear', iconColor:C.green, subtitle:'المظهر، التنبيهات، الصوت، والحماية', body:body});
+};
+App.toggle = (path)=>{
+  const parts = path.split('.'); let o = S;
+  for(let i=0;i<parts.length-1;i++) o = o[parts[i]];
+  const k = parts[parts.length-1]; o[k] = !o[k]; save();
+  if(path==='app.securityEnabled') toast(o[k]?'قفل التطبيق مُفعّل (الرمز 1234)':'قفل التطبيق مُعطّل');
+  App.openSettings();
+};
+App.setLang = (l)=>{ S.app.language = l; save(); App.openSettings(); toast(l==='ar'?'العربية':'English'); };
+App.openCurrency = ()=>{
+  openModal({title:'اختيار العملة', icon:'wallet', iconColor:C.blue, subtitle:'تُطبَّق على العامل الحالي',
+    body:'<div class="list">'+DEFAULT_CURRENCIES.map(x=>'<div class="li '+(CUR()===x?'sel':'')+'" onclick="App.setCurrency(\''+x+'\')">'+
+      '<div class="mid"><b>'+x+'</b></div>'+(CUR()===x?'<span class="end" style="color:'+C.green+'">'+ic('check',C.green,18)+'</span>':'')+'</div>').join('')+'</div>'});
+};
+App.resetApp = ()=>{
+  localStorage.removeItem(KEY); S = seed(); save(); closeModal(); render(); toast('تمت إعادة تعيين المحاكاة','ok');
+};
+
+/* ===================== USER SETTINGS ===================== */
+App.openUserSettings = ()=>{
+  const w = W();
+  const body =
+    '<div class="grid2">'+
+      '<div class="field"><label>اسم العامل</label><input id="us_name" value="'+(w.name||'')+'"></div>'+
+      '<div class="field"><label>رقم العامل</label><input id="us_no" type="number" value="'+(w.employeeNumber||0)+'"></div>'+
+    '</div>'+
+    '<div class="grid2">'+
+      '<div class="field"><label>الراتب الشهري</label><input id="us_salary" type="number" value="'+(w.monthlySalary||0)+'"></div>'+
+      '<div class="field"><label>الصرفة اليومية المعتادة</label><input id="us_spend" type="number" value="'+(w.standardSpending||0)+'"></div>'+
+    '</div>'+
+    '<div class="grid2">'+
+      '<div class="field"><label>بداية العمل</label><input id="us_start" type="date" value="'+isoDate(w.startWorkDate)+'"></div>'+
+      '<div class="field"><label>الرصيد الافتتاحي</label><input id="us_open" type="number" value="'+(w.openingBalance||0)+'"></div>'+
+    '</div>'+
+    '<div class="field"><label>نظام الأجر</label><div class="seg">'+
+      [['MONTHLY','📅 بالشهر'],['PIECE','🧵 بالقطعة']].map(([k,v])=>'<button class="'+(w.workMode===k?'on':'')+'" onclick="App.setWorkMode(\''+k+'\')">'+v+'</button>').join('')+
+    '</div></div>'+
+    '<div class="field"><label>خصم الصرفة من الراتب</label><div class="seg">'+
+      [['1','نعم تُخصم'],['0','لا تُخصم']].map(([k,v])=>'<button class="'+(String(w.spendDeducted?1:0)===k?'on':'')+'" onclick="App.setSpendDeduct('+k+')">'+v+'</button>').join('')+
+    '</div></div>'+
+    '<div class="divider"></div><div class="card-title" style="font-size:13px">أرصدة سابقة (تُضاف تلقائياً)</div>'+
+    '<div class="grid2">'+
+      '<div class="field"><label>أيام غياب سابقة</label><input id="us_pa" type="number" value="'+(w.priorAbsence||0)+'"></div>'+
+      '<div class="field"><label>مصروفات سابقة</label><input id="us_ps" type="number" value="'+(w.priorSpendings||0)+'"></div>'+
+    '</div>'+
+    '<div class="field"><label>سحبيات سابقة</label><input id="us_pd" type="number" value="'+(w.priorDraws||0)+'"></div>'+
+    '<div class="divider"></div>'+
+    '<div class="grid2">'+
+      '<div class="field"><label>الهاتف</label><input id="us_phone" value="'+(w.contactPhone||'')+'"></div>'+
+      '<div class="field"><label>البريد</label><input id="us_email" value="'+(w.contactEmail||'')+'"></div>'+
+    '</div>'+
+    '<div class="field"><label>نوع الحساب</label><div class="seg">'+
+      [['INDIVIDUAL','فرد'],['ENTERPRISE','منشأة']].map(([k,v])=>'<button class="'+(w.tier===k?'on':'')+'" onclick="App.setTier(\''+k+'\')">'+v+'</button>').join('')+
+    '</div></div>';
+  openModal({title:'إعدادات الموظف', icon:'person', iconColor:C.blue, subtitle:'البيانات والراتب وساعات العمل',
+    body:body, foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn green" style="flex:1" onclick="App.saveUserSettings()">حفظ</button>'});
+};
+App.setSpendDeduct = (v)=>{ W().spendDeducted = !!v; save(); App.openUserSettings(); };
+App.setTier = (t)=>{ W().tier = t; save(); App.openUserSettings(); };
+App.saveUserSettings = ()=>{
+  const w = W();
+  w.name = $('#us_name').value.trim();
+  w.employeeNumber = parseInt($('#us_no').value||'0');
+  w.monthlySalary = parseFloat($('#us_salary').value||'0');
+  w.standardSpending = parseFloat($('#us_spend').value||'0');
+  w.startWorkDate = fromIso($('#us_start').value);
+  w.openingBalance = parseFloat($('#us_open').value||'0');
+  w.priorAbsence = parseFloat($('#us_pa').value||'0');
+  w.priorSpendings = parseFloat($('#us_ps').value||'0');
+  w.priorDraws = parseFloat($('#us_pd').value||'0');
+  w.contactPhone = $('#us_phone').value.trim();
+  w.contactEmail = $('#us_email').value.trim();
+  save(); closeModal(); render();
+  opFeedback(true,'تم حفظ البيانات','أُعيد حساب المستحقات والأرصدة بالكامل.');
+};
+
+/* ===================== WORKERS ===================== */
+App.openWorkers = ()=>{
+  const list = S.workers.filter(x=>!x.archived);
+  const body = '<div class="list">'+list.map(w=>{
+    const m = calc(w), on = w.id===S.activeId;
+    return '<div class="li '+(on?'sel':'')+'" onclick="App.switchWorker(\''+w.id+'\')">'+
+      '<div class="mid"><b>'+(w.name||'بدون اسم')+(on?' ✓':'')+'</b>'+
+      '<span>رقم '+(w.employeeNumber||'—')+' • '+money(m.netBalance)+' '+w.currency+'</span></div>'+
+      (list.length>1?'<button class="iconbtn" style="width:32px;height:32px;color:'+C.red+'" onclick="event.stopPropagation();App.archiveWorker(\''+w.id+'\')">'+ic('trash',C.red,17)+'</button>':'')+
+    '</div>';
+  }).join('')+'</div>'+
+  '<div class="divider"></div>'+
+  '<div class="grid2"><div class="field"><label>اسم العامل الجديد</label><input id="wk_name" placeholder="مثال: أحمد"></div>'+
+  '<div class="field"><label>الراتب الشهري</label><input id="wk_salary" type="number" value="150000"></div></div>'+
+  '<button class="btn blue wide" onclick="App.addWorker()">'+ic('plus',null,16)+' إضافة عامل</button>'+
+  '<div class="small">التبديل يحفظ بيانات كل عامل منفصلة تماماً.</div>';
+  openModal({title:'حسابات العمال', icon:'users', iconColor:C.teal, subtitle:list.length+' حساب نشط', body:body});
+};
+App.addWorker = ()=>{
+  const name = ($('#wk_name').value||'').trim() || 'عامل '+(S.workers.length+1);
+  const salary = parseFloat($('#wk_salary').value||'150000');
+  const w = newWorker(name, salary);
+  S.workers.push(w); S.activeId = w.id; save(); closeModal(); render();
+  opFeedback(true,'تمت إضافة العامل', name+' — حساب مستقل برصيد صفر.');
+};
+App.archiveWorker = (id)=>{
+  if(S.workers.filter(x=>!x.archived).length<=1){ toast('لا يمكن أرشفة العامل الوحيد','err'); return; }
+  const w = S.workers.find(x=>x.id===id); w.archived = true;
+  if(S.activeId===id) S.activeId = S.workers.find(x=>!x.archived).id;
+  save(); closeModal(); render(); toast('تمت أرشفة '+w.name,'ok');
+};
+
+/* ===================== SALARY / SPENDING HISTORY ===================== */
+App.openSalaryHistory = ()=>{
+  const w = W(), c = CUR();
+  const list = (w.salaryHistory||[]).filter(h=>!h.deleted).sort((a,b)=>b.effectiveStartDate-a.effectiveStartDate);
+  const body = (list.length? '<div class="list">'+list.map(h=>'<div class="li">'+
+      '<div class="mid"><b>'+money(h.dailyRate)+' '+c+' / يوم</b><span>ساري من '+isoDate(h.effectiveStartDate)+'</span></div>'+
+      '<span class="end" style="color:'+C.blue+'">'+money(h.monthlySalary)+'</span></div>').join('')+'</div>'
+    : '<div class="empty">لا يوجد سجل — الأجر الحالي محسوب من الراتب ÷ ٣٠.</div>')+
+    '<div class="divider"></div>'+
+    '<div class="grid2"><div class="field"><label>الأجر اليومي الجديد</label><input id="sh_rate" type="number" placeholder="5000"></div>'+
+    '<div class="field"><label>ساري من</label><input id="sh_from" type="date" value="'+isoDate(Date.now())+'"></div></div>'+
+    '<button class="btn blue wide" onclick="App.addSalaryHistory()">إضافة أجر جديد</button>'+
+    '<div class="small">الأجر الجديد يطبَّق على الأيام من تاريخ سريانه فقط، والقديم يبقى للأيام السابقة.</div>';
+  openModal({title:'سجل الرواتب اليومية', icon:'chart', iconColor:C.blue, subtitle:'تغيّر الأجر عبر الفترات', body:body});
+};
+App.addSalaryHistory = ()=>{
+  const rate = parseFloat($('#sh_rate').value||'0');
+  if(!(rate>0)){ toast('أدخل أجراً يومياً صحيحاً','err'); return; }
+  const w = W();
+  w.salaryHistory.push({id:uid('h'), dailyRate:rate, monthlySalary:rate*30, effectiveStartDate:fromIso($('#sh_from').value), createdAt:Date.now(), deleted:false});
+  save(); App.openSalaryHistory(); toast('تمت إضافة الأجر','ok');
+};
+App.openSpendingHistory = ()=>{
+  const w = W(), c = CUR();
+  const list = (w.spendingHistory||[]).filter(h=>!h.deleted).sort((a,b)=>b.effectiveDate-a.effectiveDate);
+  const body = (list.length? '<div class="list">'+list.map(h=>'<div class="li">'+
+      '<div class="mid"><b>'+money(h.amount)+' '+c+'</b><span>سارية من '+isoDate(h.effectiveDate)+'</span></div></div>').join('')+'</div>'
+    : '<div class="empty">لا يوجد سجل — الصرفة الحالية '+money(w.standardSpending)+' '+c+'.</div>')+
+    '<div class="divider"></div>'+
+    '<div class="grid2"><div class="field"><label>الصرفة اليومية</label><input id="sp_amt" type="number" placeholder="2000"></div>'+
+    '<div class="field"><label>سارية من</label><input id="sp_from" type="date" value="'+isoDate(Date.now())+'"></div></div>'+
+    '<button class="btn red wide" onclick="App.addSpendingHistory()">إضافة صرفة جديدة</button>';
+  openModal({title:'سجل المصروفات المعتادة', icon:'receipt', iconColor:C.red, subtitle:'تغيّر قيمة الصرفة اليومية', body:body});
+};
+App.addSpendingHistory = ()=>{
+  const amt = parseFloat($('#sp_amt').value||'0');
+  if(!(amt>0)){ toast('أدخل مبلغاً صحيحاً','err'); return; }
+  const w = W();
+  w.spendingHistory.push({id:uid('s'), amount:amt, effectiveDate:fromIso($('#sp_from').value), createdAt:Date.now(), deleted:false});
+  w.standardSpending = amt;
+  save(); App.openSpendingHistory(); toast('تم تحديث الصرفة','ok');
+};
+
+/* ===================== LEAVES ===================== */
+App.openLeaves = ()=>{
+  const w = W();
+  const list = (w.leaves||[]).filter(l=>!l.deleted);
+  const body = (list.length? '<div class="list">'+list.map(l=>{
+      const active = SOS(l.from)<=SOS(Date.now()) && (l.open || SOS(l.to)>=SOS(Date.now()));
+      return '<div class="li" style="border-color:'+(active?C.amber+'88':'var(--border)')+'">'+
+        '<div class="mid"><b>'+(active?'🏖️ جارية':'إجازة')+' — من '+isoDate(l.from)+'</b>'+
+        '<span>'+(l.open?'مفتوحة (بدون تاريخ نهاية)':'إلى '+isoDate(l.to))+' • '+(l.reason||'بدون سبب')+'</span></div>'+
+        '<button class="iconbtn" style="width:32px;height:32px;color:'+C.red+'" onclick="App.delLeave(\''+l.id+'\')">'+ic('trash',C.red,17)+'</button></div>';
+    }).join('')+'</div>' : '<div class="empty">لا توجد إجازات مسجّلة.</div>')+
+    '<div class="divider"></div>'+
+    '<div class="grid2"><div class="field"><label>من تاريخ</label><input id="lv_from" type="date" value="'+isoDate(Date.now())+'"></div>'+
+    '<div class="field"><label>إلى تاريخ</label><input id="lv_to" type="date" value="'+isoDate(Date.now()+3*DAY)+'"></div></div>'+
+    '<div class="field"><label>السبب</label><input id="lv_reason" placeholder="سفر / مرض / ظرف عائلي"></div>'+
+    '<div class="field"><label>نوع الإجازة</label><div class="seg"><button class="on" onclick="this.parentNode.querySelectorAll(\'button\').forEach(b=>b.classList.remove(\'on\'));this.classList.add(\'on\')">محددة</button>'+
+      '<button onclick="document.getElementById(\'lv_to\').value=\'\'">مفتوحة</button></div></div>'+
+    '<button class="btn amber wide" onclick="App.addLeave()">'+ic('beach',null,16)+' تسجيل إجازة</button>'+
+    '<div class="small">أيام الإجازة لا تُحتسب مستحقات، ولا تُحسب غياباً.</div>';
+  openModal({title:'إدارة الإجازات', icon:'beach', iconColor:C.amber, subtitle:list.length+' إجازة مسجّلة', body:body});
+};
+App.addLeave = ()=>{
+  const from = fromIso($('#lv_from').value);
+  const toV = $('#lv_to').value;
+  const to = toV ? fromIso(toV) : null;
+  if(to && to<from){ toast('تاريخ النهاية قبل البداية','err'); return; }
+  W().leaves.push({id:uid('l'), from, to, open:!to, reason:($('#lv_reason').value||'').trim(), deleted:false});
+  save(); App.openLeaves(); render(); toast('تم تسجيل الإجازة','ok');
+};
+App.delLeave = (id)=>{ const l = W().leaves.find(x=>x.id===id); if(l){ l.deleted = true; save(); App.openLeaves(); render(); } };
+
+/* ===================== PIECES ===================== */
+App.openPieces = ()=>{
+  const w = W(), c = CUR();
+  const list = w.pieces||[];
+  const body = (list.length? '<div class="list">'+list.map(p=>'<div class="li">'+
+      '<div class="mid"><b>'+p.name+'</b><span>سعر القطعة: '+money(p.price)+' '+c+'</span></div>'+
+      '<button class="iconbtn" style="width:32px;height:32px;color:'+C.red+'" onclick="App.delPiece(\''+p.id+'\')">'+ic('trash',C.red,17)+'</button></div>').join('')+'</div>'
+    : '<div class="empty">لا توجد أصناف. أضف صنفاً لتبدأ الإنتاج بالقطعة.</div>')+
+    '<div class="divider"></div>'+
+    '<div class="grid2"><div class="field"><label>اسم الصنف</label><input id="pc_name" placeholder="قميص"></div>'+
+    '<div class="field"><label>سعر القطعة</label><input id="pc_price" type="number" placeholder="350"></div></div>'+
+    '<button class="btn green wide" onclick="App.addPiece()">إضافة صنف</button>';
+  openModal({title:'أصناف وأسعار القطع', icon:'cut', iconColor:C.green, subtitle:list.length+' صنف', body:body});
+};
+App.addPiece = ()=>{
+  const name = ($('#pc_name').value||'').trim(); const price = parseFloat($('#pc_price').value||'0');
+  if(!name || !(price>0)){ toast('أدخل اسم الصنف والسعر','err'); return; }
+  W().pieces.push({id:uid('p'), name, price}); save(); App.openPieces(); toast('تمت إضافة الصنف','ok');
+};
+App.delPiece = (id)=>{ const w=W(); w.pieces = w.pieces.filter(p=>p.id!==id); save(); App.openPieces(); };
+
+/* ===================== BACKUP ===================== */
+App.openBackup = ()=>{
+  const last = S.app.lastBackup;
+  const body =
+    '<div class="card" style="background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.4)">'+
+      '<div class="card-title" style="color:'+C.green+'">💾 النسخ الاحتياطي المحلي</div>'+
+      '<div class="small" style="margin-top:6px">ملف واحد يحوي كل العمال والعمليات والإعدادات والسجلات.</div>'+
+      (last?'<div class="small" style="margin-top:8px;color:var(--sub)">آخر نسخة: '+arDate(last.at)+' • '+last.size+' كيلوبايت</div>':'')+
+    '</div>'+
+    '<button class="btn green wide" onclick="App.exportBackup()">'+ic('download',null,16)+' تصدير نسخة احتياطية</button>'+
+    '<label class="btn ghost wide" style="cursor:pointer">'+ic('upload',null,16)+' استرجاع من ملف<input type="file" accept=".json,.txt" style="display:none" onchange="App.importBackup(this)"></label>'+
+    '<div class="small">الاسترجاع يستبدل البيانات الحالية بالكامل بعد تأكيد.</div>'+
+    '<div class="divider"></div>'+
+    '<div class="card-title" style="font-size:13px">النسخ المحفوظة داخل التطبيق</div>'+
+    ((S.app.backups&&S.app.backups.length)? '<div class="list">'+S.app.backups.map((b,i)=>'<div class="li">'+
+        '<div class="mid"><b>نسخة '+arShort(b.at)+'</b><span>'+b.size+' كيلوبايت • '+b.workers+' عامل</span></div>'+
+        '<button class="btn sm ghost" onclick="App.restoreSnapshot('+i+')">استرجاع</button></div>').join('')+'</div>'
+      : '<div class="empty">لا توجد نسخ محفوظة.</div>');
+  openModal({title:'النسخ الاحتياطي المحلي', icon:'download', iconColor:C.purple, subtitle:'حفظ واسترجاع بأمان', body:body});
+};
+App.exportBackup = ()=>{
+  const data = JSON.stringify(S, null, 1);
+  const blob = new Blob([data], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'smart-worker-backup-'+isoDate(Date.now())+'.json';
+  a.click();
+  S.app.lastBackup = {at: Date.now(), size: (blob.size/1024).toFixed(1)};
+  S.app.backups = [ {at:Date.now(), size:(blob.size/1024).toFixed(1), workers:S.workers.length, data:JSON.parse(JSON.stringify(S.workers))}, ...(S.app.backups||[]) ].slice(0,5);
+  save(); App.openBackup();
+  opFeedback(true,'تم تصدير النسخة','ملف JSON جاهز في التنزيلات، ونسخة داخل التطبيق.');
+};
+App.importBackup = (input)=>{
+  const f = input.files[0]; if(!f) return;
+  const r = new FileReader();
+  r.onload = ()=>{
+    try{
+      const obj = JSON.parse(r.result);
+      if(!obj.workers || !obj.workers.length) throw new Error('ملف غير صالح');
+      if(!confirm('سيتم استبدال كل البيانات الحالية. المتابعة؟')) return;
+      S = obj; save(); closeModal(); render();
+      opFeedback(true,'تم الاسترجاع بنجاح', S.workers.length+' عامل و'+S.workers.reduce((s,w)=>s+(w.transactions||[]).length,0)+' عملية.');
+    }catch(e){ opFeedback(false,'ملف غير صالح','تأكد أن الملف نسخة احتياطية صادرة من التطبيق.'); }
+  };
+  r.readAsText(f);
+};
+App.restoreSnapshot = (i)=>{
+  const b = S.app.backups[i]; if(!b) return;
+  if(!confirm('استرجاع نسخة '+arShort(b.at)+'؟')) return;
+  S.workers = JSON.parse(JSON.stringify(b.data));
+  S.activeId = S.workers[0].id; save(); closeModal(); render();
+  opFeedback(true,'تم الاسترجاع','أُعيدت البيانات إلى نسخة '+arShort(b.at)+'.');
+};
+
+/* ===================== CLOUD / SUBSCRIPTION / ADMIN ===================== */
+App.openAccountSync = ()=>{
+  const cl = S.app.cloud;
+  let body;
+  if(!cl.signedIn){
+    body = '<div class="card blue" style="background:rgba(59,130,246,.1);border-color:rgba(59,130,246,.45)">'+
+      '<div class="card-title">☁️ الحساب السحابي</div>'+
+      '<div class="small" style="margin-top:6px">اربط حسابك ليُنسخ عملك تلقائياً، وتستعيد بياناتك على أي جهاز.</div></div>'+
+      '<div class="field"><label>البريد الإلكتروني</label><input id="ac_email" type="email" placeholder="you@example.com" value="owner@example.com"></div>'+
+      '<div class="field"><label>كلمة المرور</label><input id="ac_pass" type="password" value="••••••••"></div>'+
+      '<button class="btn blue wide" onclick="App.cloudSignIn()">تسجيل الدخول</button>'+
+      '<div class="rowbtn"><button class="btn ghost" style="flex:1" onclick="App.cloudGoogle()">Google</button>'+
+      '<button class="btn ghost" style="flex:1" onclick="App.openOtp()">رمز الهاتف (OTP)</button></div>'+
+      '<div class="small">محاكاة فقط: لا تُرسل أي بيانات إلى أي خادم.</div>';
+  } else {
+    body = '<div class="card" style="background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.4)">'+
+      '<div class="wrow"><div class="card-title" style="color:'+C.green+'">✓ متصل</div><span class="chip green">نشط</span></div>'+
+      '<div class="small" style="margin-top:6px">'+cl.email+'</div>'+
+      '<div class="small" style="margin-top:4px">آخر مزامنة: '+(cl.lastSync?arShort(cl.lastSync):'لم تتم بعد')+'</div></div>'+
+      '<div class="li"><div class="mid"><b>عمليات بانتظار المزامنة</b><span>تُرفع عند توفر الشبكة</span></div>'+
+        '<span class="end" style="color:'+(cl.pending?C.amber:C.green)+'">'+num(cl.pending)+'</span></div>'+
+      '<div class="switch-row"><div class="st"><b>نسخ احتياطي سحابي تلقائي</b><span>كل 24 ساعة عند وجود تغييرات</span></div>'+
+        '<div class="sw '+(cl.autoBackup?'on':'')+'" onclick="App.toggle(\'app.cloud.autoBackup\')"></div></div>'+
+      '<button class="btn blue wide" onclick="App.cloudSync()">'+ic('sync',null,16)+' مزامنة الآن</button>'+
+      '<button class="btn ghost wide" onclick="App.cloudRestore()">'+ic('download',null,16)+' استعادة البيانات من السحابة</button>'+
+      '<button class="btn outline-red wide" onclick="App.cloudSignOut()">'+ic('logout',null,16)+' تسجيل الخروج</button>';
+  }
+  openModal({title:'الحساب السحابي والمزامنة', icon:'cloud', iconColor:C.blue, subtitle:'النسخ التلقائي والتوثيق والاستعادة', body:body});
+};
+App.cloudSignIn = ()=>{
+  const email = ($('#ac_email').value||'').trim();
+  S.app.cloud.signedIn = true; S.app.cloud.email = email || 'you@example.com';
+  S.app.cloud.lastSync = Date.now(); S.app.cloud.pending = 0;
+  save(); App.openAccountSync(); opFeedback(true,'تم تسجيل الدخول','حسابك مرتبط، والبيانات جاهزة للمزامنة.');
+};
+App.cloudGoogle = ()=>{ S.app.cloud.signedIn=true; S.app.cloud.email='owner@gmail.com'; S.app.cloud.lastSync=Date.now(); S.app.cloud.pending=0; save(); App.openAccountSync(); opFeedback(true,'تم الربط عبر Google','owner@gmail.com'); };
+App.cloudSync = ()=>{ S.app.cloud.lastSync = Date.now(); S.app.cloud.pending = 0; save(); App.openAccountSync(); opFeedback(true,'تمت المزامنة','رُفعت كل العمليات المعلّقة إلى الحساب السحابي.'); };
+App.cloudRestore = ()=>{ opFeedback(true,'تمت الاستعادة','أُعيدت بيانات الحساب السحابي إلى هذا الجهاز.'); };
+App.cloudSignOut = ()=>{ S.app.cloud.signedIn=false; S.app.cloud.email=''; save(); App.openAccountSync(); toast('تم تسجيل الخروج'); };
+
+App.openOtp = ()=>{
+  openModal({title:'رمز التحقق (OTP)', icon:'phone', iconColor:C.green, subtitle:'المسار الفعلي في التطبيق: رمز من ٦ أرقام',
+    body:'<div class="card" style="background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.4)">'+
+      '<div class="small" style="color:var(--sub)">يُرسل الرمز عبر تطبيق إرسال كود التفعيل (SMS Gateway) ويُقرأ من القاعدة. هنا محاكاة فقط.</div></div>'+
+      '<div class="field"><label>رقم الهاتف</label><input id="otp_phone" value="+967778462670"></div>'+
+      '<div class="field"><label>الرمز</label><input id="otp_code" placeholder="123456" maxlength="6" style="letter-spacing:6px;font-size:20px;text-align:center"></div>'+
+      '<div class="small">نموذج الرسالة: 🔐 حساب العامل الذكي: رمز التفعيل 493112 — لا تشاركه مع أحد.</div>',
+    foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn green" style="flex:1" onclick="App.verifyOtp()">تحقّق</button>'});
+};
+App.verifyOtp = ()=>{
+  if(!($('#otp_code').value||'').length){ toast('أدخل الرمز','err'); return; }
+  closeModal(); opFeedback(true,'تم التحقق','رقم الهاتف موثّق — ظهر شعار التوثيق بجانب الاسم.');
+};
+
+App.openSubscription = ()=>{
+  const sub = S.app.sub;
+  const plans = [{k:'M',n:'شهري',p:3000,d:'٣٠ يوم'},{k:'Y',n:'سنوي',p:30000,d:'٣٦٥ يوم • شهرين مجاناً'}];
+  const body =
+    '<div class="card" style="background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.5)">'+
+      '<div class="card-title" style="color:'+C.amber+'">'+(sub.tier==='TRIAL'?'⏳ تجربة مجانية':'⭐ اشتراك '+sub.tier)+'</div>'+
+      '<div class="small" style="margin-top:6px">'+(sub.tier==='TRIAL'?'متبقٍ ١٢ يوم من أصل ١٤. بعدها يصبح التطبيق للقراءة فقط.':'الاشتراك نشط — كل المزايا متاحة بدون إعلانات.')+'</div>'+
+    '</div>'+
+    plans.map(p=>'<div class="li" onclick="App.subscribe(\''+p.k+'\')" style="cursor:pointer">'+
+      '<div class="mid"><b>'+p.n+'</b><span>'+p.d+'</span></div>'+
+      '<span class="end" style="color:'+C.amber+'">'+money(p.p)+' '+CUR()+'</span></div>').join('')+
+    '<div class="divider"></div>'+
+    '<div class="card-title" style="font-size:13px">تفعيل بكود</div>'+
+    '<div class="grid2"><div class="field"><label>الكود</label><input id="sub_code" placeholder="SW-XXXX-XXXX"></div>'+
+    '<div class="field" style="justify-content:flex-end"><button class="btn amber" onclick="App.activateCode()">تفعيل</button></div></div>'+
+    '<div class="small">الدفع الحقيقي يتم بتحويل بنكي أو محفظة ثم مراجعة من الإدارة. هذه المحاكاة تفعّل الاشتراك مباشرة.</div>'+
+    (S.app.admin?'<button class="btn ghost wide" onclick="App.toggleAdmin()">'+(S.app.admin?'إلغاء صلاحية الأدمن':'تفعيل صلاحية الأدمن (للعرض)')+'</button>':'<button class="btn ghost wide" onclick="App.toggleAdmin()">تفعيل صلاحية الأدمن (للعرض)</button>');
+  openModal({title:'الباقات والاشتراك', icon:'premium', iconColor:C.amber, subtitle:'التجربة المجانية والترقية', body:body});
+};
+App.subscribe = (k)=>{ S.app.sub.tier = k==='Y'?'PREMIUM_Y':'PREMIUM_M'; S.app.sub.activatedAt=Date.now(); save(); closeModal(); render(); opFeedback(true,'تم تفعيل الاشتراك','كل المزايا متاحة الآن — شكراً لك.'); };
+App.activateCode = ()=>{ const c=($('#sub_code').value||'').trim(); if(c.length<6){ toast('كود غير صالح','err'); return; } App.subscribe('M'); };
+App.toggleAdmin = ()=>{ S.app.admin = !S.app.admin; save(); closeModal(); render(); toast(S.app.admin?'صلاحية الأدمن مفعّلة':'صلاحية الأدمن ملغاة'); };
+
+App.openAdmin = ()=>{
+  const workers = S.workers;
+  const total = workers.reduce((s,w)=>s+calc(w).netBalance,0);
+  const body =
+    '<div class="stats-2">'+
+      statCard('عمال مسجّلون', num(workers.length), 'حساب', C.blue, 'users')+
+      statCard('إجمالي الأرصدة', money(total), CUR(), C.green, 'bank')+
+      statCard('طلبات اشتراك', '2', 'بانتظار المراجعة', C.red, 'premium')+
+      statCard('سجلات اليوم', num(workers.reduce((s,w)=>s+(w.transactions||[]).filter(t=>SOS(t.timestamp)===SOS(Date.now())).length,0)), 'عملية', C.amber, 'receipt')+
+    '</div>'+
+    '<div class="card-title" style="font-size:13px;margin-top:4px">مراجعة الحوالات</div>'+
+    '<div class="list">'+
+      '<div class="li"><div class="mid"><b>حسام الحطامي</b><span>اشتراك سنوي • 30000 '+CUR()+' • منذ ساعتين</span></div>'+
+        '<div class="rowbtn"><button class="btn sm green" onclick="App.adminAct(\'قبول\')">قبول</button><button class="btn sm ghost" onclick="App.adminAct(\'رفض\')">رفض</button></div></div>'+
+      '<div class="li"><div class="mid"><b>أحمد سالم</b><span>اشتراك شهري • 3000 '+CUR()+' • منذ ٥ ساعات</span></div>'+
+        '<div class="rowbtn"><button class="btn sm green" onclick="App.adminAct(\'قبول\')">قبول</button><button class="btn sm ghost" onclick="App.adminAct(\'رفض\')">رفض</button></div></div>'+
+    '</div>'+
+    '<div class="card-title" style="font-size:13px;margin-top:4px">المستخدمون</div>'+
+    '<div class="list">'+workers.map(w=>'<div class="li"><div class="mid"><b>'+w.name+'</b><span>رقم '+(w.employeeNumber||'—')+' • '+(w.tier==='ENTERPRISE'?'منشأة':'فرد')+'</span></div>'+
+      '<span class="end" style="color:'+(w.tier==='ENTERPRISE'?C.violet:C.blue)+'">'+money(calc(w).netBalance)+'</span></div>').join('')+'</div>';
+  openModal({title:'إدارة النظام', icon:'admin', iconColor:C.red, subtitle:'المستخدمون، الباقات، مراجعة الحوالات', body:body});
+};
+App.adminAct = (a)=>opFeedback(a==='قبول','تم '+a+' الطلب', a==='قبول'?'فُعّل الاشتراك وأُشعر المستخدم.':'رُفض الطلب وأُشعر المستخدم بالسبب.');
+
+/* ===================== HELPERS / UPDATE / DEVELOPER / GUIDE ===================== */
+App.openGuide = ()=>{
+  openModal({title:'دليل الاستخدام', icon:'info', iconColor:C.warm, subtitle:'كيف تُحسب أرقامك بالضبط',
+    body:
+    '<div class="card"><div class="card-title">١. الأجر اليومي</div><div class="small" style="margin-top:6px">الأجر اليومي = الراتب الشهري ÷ ٣٠. إن أضفت أجراً جديداً بتاريخ سريان، يُطبَّق على الأيام من ذلك التاريخ فقط.</div></div>'+
+    '<div class="card"><div class="card-title">٢. المستحقات المتراكمة</div><div class="small" style="margin-top:6px">مجموع أجر الأيام السابقة ناقص خصم الغياب. أيام الإجازة لا تُحتسب.</div></div>'+
+    '<div class="card"><div class="card-title">٣. مستحقات اليوم المعلّقة</div><div class="small" style="margin-top:6px">أجر اليوم الحالي يبقى «معلّقاً» ولا يدخل الرصيد إلا بعد أن يصبح اليوم السابق — حتى لا يتضخّم الرصيد أثناء اليوم.</div></div>'+
+    '<div class="card"><div class="card-title">٤. الصافي</div><div class="small" style="margin-top:6px">الصافي = المستحقات المتراكمة + الرصيد السابق + الإيداعات − المصروفات − السحبيات والسلف. ويمكن جعل الصرفة لا تُخصم من الراتب من إعدادات الموظف.</div></div>'+
+    '<div class="card"><div class="card-title">٥. الغياب</div><div class="small" style="margin-top:6px">الخصم = الأجر اليومي × (ساعات الغياب ÷ ساعات الدوام لذلك اليوم). الغياب الكامل = خصم يوم كامل.</div></div>'+
+    '<div class="card"><div class="card-title">٦. بالقطعة</div><div class="small" style="margin-top:6px">المستحق = الكمية × سعر القطعة. تُسجّل من «تسجيل إنتاج اليوم» وتظهر تفصيلاً حسب الصنف.</div></div>'+
+    '<div class="small center">فريق تطبيق حساب العامل الذكي</div>'});
+};
+App.openDeveloper = ()=>{
+  openModal({title:'معلومات المطور', icon:'star', iconColor:C.amber, subtitle:'الدعم والمقترحات',
+    body:'<div class="card center" style="padding:22px">'+
+      '<img src="__LOGO__" style="width:76px;height:76px;object-fit:contain;margin-bottom:10px">'+
+      '<div class="card-title" style="font-size:16px">تطبيق حساب العامل الذكي</div>'+
+      '<div class="small" style="margin-top:6px">تطبيق لحساب الراتب والصرفة والسلف والتقارير لعامل واحد أو منشأة كاملة.</div></div>'+
+      '<div class="li"><div class="mid"><b>البريد</b><span>support@smartworker.app</span></div></div>'+
+      '<div class="li"><div class="mid"><b>الهاتف</b><span>+967 778 462 670</span></div></div>'+
+      '<div class="li"><div class="mid"><b>الإصدار</b><span>4.0.0 (محاكاة)</span></div></div>'});
+};
+App.openUpdate = ()=>{
+  openModal({title:'تحديثات التطبيق', icon:'refresh', iconColor:C.cyan, subtitle:'التحقق من أحدث إصدار',
+    body:'<div class="card center" style="padding:22px"><div style="color:'+C.green+';display:flex;justify-content:center">'+ic('check',C.green,44)+'</div>'+
+      '<div class="card-title" style="margin-top:10px">أنت على أحدث إصدار</div>'+
+      '<div class="small" style="margin-top:6px">الإصدار الحالي 4.0.0 — لا توجد تحديثات متاحة.</div></div>'+
+      '<div class="small">في النسخة الحقيقية يُقرأ ملف update.json من الخادم ويُقارن برقم الإصدار المثبّت.</div>'});
+};
+
+/* ===================== COMPANY / SHIFTS / SETTLE ===================== */
+App.openCompany = ()=>{
+  const w = W(); const co = w.company||{name:'',address:'',phone:''};
+  openModal({title:'بيانات المنشأة', icon:'bank', iconColor:C.violet, subtitle:'تظهر في تقارير PDF',
+    body:'<div class="field"><label>اسم المنشأة</label><input id="co_name" value="'+(co.name||'')+'"></div>'+
+      '<div class="field"><label>العنوان</label><input id="co_addr" value="'+(co.address||'')+'"></div>'+
+      '<div class="field"><label>الهاتف</label><input id="co_phone" value="'+(co.phone||'')+'"></div>',
+    foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn violet" style="flex:1" onclick="App.saveCompany()">حفظ</button>'});
+};
+App.saveCompany = ()=>{
+  W().company = {name:$('#co_name').value.trim(), address:$('#co_addr').value.trim(), phone:$('#co_phone').value.trim()};
+  save(); closeModal(); toast('تم حفظ بيانات المنشأة','ok');
+};
+App.openWorkShifts = ()=>{
+  const w = W(); const names = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+  openModal({title:'ساعات الدوام الأسبوعية', icon:'calendar', iconColor:C.blue, subtitle:'تُستخدم في حساب خصم الغياب',
+    body:'<div class="list">'+names.map((n,i)=>'<div class="li"><div class="mid"><b>'+n+'</b><span>'+(Number(w.weekly[i]||0)>0?'دوام '+w.weekly[i]+' ساعة':'يوم راحة')+'</span></div>'+
+      '<input type="number" min="0" max="24" step="0.5" value="'+(w.weekly[i]||0)+'" style="width:72px;background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:9px;padding:8px;text-align:center;font-family:inherit" data-day="'+i+'" onchange="App.setHours('+i+',this.value)"></div>').join('')+'</div>'+
+      '<div class="small">يوم برصيد صفر = راحة أسبوعية، ولا تُخصم فيه أي غياب.</div>'});
+};
+App.setHours = (day, v)=>{ W().weekly[day] = clamp(parseFloat(v||'0'),0,24); save(); render(); toast('تم تحديث ساعات '+['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'][day]); };
+
+App.openSettle = ()=>{
+  const w = W(), m = calc(w), c = CUR();
+  openModal({title:'تصفية وإقفال الفترة', icon:'settle', iconColor:C.red, subtitle:'تدوير الصافي كرصيد افتتاحي',
+    body:'<div class="card"><div class="small">سيتم إقفال الفترة الحالية وتصفير العدّادات، مع ترحيل الصافي إلى الرصيد الافتتاحي:</div>'+
+      '<div class="bal-amount"><span class="num" style="font-size:28px;color:'+(m.netBalance>=0?C.green:C.red)+'">'+money(m.netBalance)+'</span><span class="cur">'+c+'</span></div></div>'+
+      '<div class="li"><div class="mid"><b>أيام الفترة</b><span>من '+isoDate(w.startWorkDate)+' إلى اليوم</span></div><span class="end">'+m.elapsedDays+'</span></div>'+
+      '<div class="li"><div class="mid"><b>عمليات ستُقفل</b><span>تبقى في السجل للمراجعة</span></div><span class="end">'+m.txCount+'</span></div>'+
+      '<div class="small">لا يمكن التراجع عن الإقفال من داخل التطبيق — صدّر نسخة احتياطية أولاً إن أردت.</div>',
+    foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn red" style="flex:1" onclick="App.settle()">إقفال الفترة</button>'});
+};
+App.settle = ()=>{
+  const w = W(), m = calc(w), c = CUR();
+  w.transactions.unshift({id:uid('t'), type:'SETTLEMENT', amount:m.netBalance, timestamp:Date.now(), note:'إقفال الفترة وترحيل الصافي', deleted:false, uuid:uid('u'), pieceQuantity:0, pieceUnitPrice:0, withSpending:true});
+  w.openingBalance = m.netBalance;
+  w.startWorkDate = Date.now();
+  w.priorAbsence = 0; w.priorSpendings = 0; w.priorDraws = 0;
+  save(); closeModal(); render();
+  opFeedback(true,'تم إقفال الفترة','رُحّل '+money(m.netBalance)+' '+c+' كرصيد افتتاحي للفترة الجديدة.');
+};
+
+/* ===================== PDF / REPORT ===================== */
+App.openPdf = (allWorkers)=>{
+  const c = CUR();
+  openModal({title:'طباعة وتصدير الكشف', icon:'print', iconColor:C.green, subtitle:allWorkers?'كشف أرصدة جميع العمال':'كشف حساب العامل',
+    body:'<div class="grid2">'+
+      '<div class="field"><label>من تاريخ</label><input id="pdf_from" type="date" value="'+isoDate(W().startWorkDate)+'"></div>'+
+      '<div class="field"><label>إلى تاريخ</label><input id="pdf_to" type="date" value="'+isoDate(Date.now())+'"></div></div>'+
+      '<div class="switch-row"><div class="st"><b>إظهار ملخص الإجماليات</b><span>جدول بالأرصدة في نهاية الكشف</span></div><div class="sw on" id="pdf_sum" onclick="this.classList.toggle(\'on\')"></div></div>'+
+      '<div class="switch-row"><div class="st"><b>تضمين سجل الإجازات</b><span>أيام الإجازة داخل الفترة</span></div><div class="sw" onclick="this.classList.toggle(\'on\')"></div></div>'+
+      '<div class="field"><label>نوع العمليات</label><div class="seg">'+
+        ['الكل','صرفة','سحبية','إيداع','غياب'].map((x,i)=>'<button class="'+(i===0?'on':'')+'" onclick="this.parentNode.querySelectorAll(\'button\').forEach(b=>b.classList.remove(\'on\'));this.classList.add(\'on\')">'+x+'</button>').join('')+
+      '</div></div>'+
+      '<div class="small">يعمل الزر بالطباعة الفعلية أو حفظ PDF من نافذة الطباعة في متصفحك.</div>',
+    foot:'<button class="btn ghost" style="flex:1" onclick="App.openReport('+(allWorkers?'true':'false')+')">'+ic('chart',null,16)+' معاينة</button>'+
+         '<button class="btn green" style="flex:1" onclick="App.openReport('+(allWorkers?'true':'false')+',true)">'+ic('print',null,16)+' طباعة</button>'});
+};
+App.openReport = (allWorkers, autoPrint)=>{
+  const c = CUR(), w = W(), m = calc(w);
+  const from = $('#pdf_from') ? fromIso($('#pdf_from').value) : w.startWorkDate;
+  const to = $('#pdf_to') ? fromIso($('#pdf_to').value) : Date.now();
+  let inner = '';
+  if(allWorkers){
+    inner = '<h2>كشف أرصدة جميع العمال</h2><div class="rh">'+arDate(Date.now())+' — '+activeWorkers().length+' عامل</div>'+
+      '<table><thead><tr><th>العامل</th><th>الرقم</th><th>المستحقات</th><th>المصروفات</th><th>السلف</th><th>الصافي</th></tr></thead><tbody>'+
+      activeWorkers().map(x=>{ const mm=calc(x); return '<tr><td>'+x.name+'</td><td>'+(x.employeeNumber||'—')+'</td><td>'+money(mm.accumulatedEarned)+'</td><td>'+money(mm.totalSpendings)+'</td><td>'+money(mm.totalDraws)+'</td><td><b>'+money(mm.netBalance)+'</b></td></tr>'; }).join('')+
+      '</tbody></table>';
+  } else {
+    const txs = (w.transactions||[]).filter(t=>!t.deleted && t.timestamp>=from && t.timestamp<=to+DAY);
+    inner = '<h2>كشف حساب عامل</h2><div class="rh">'+(w.company.name?w.company.name+' • ':'')+arDate(Date.now())+'</div>'+
+      '<table><tbody>'+
+        '<tr><th>اسم العامل</th><td>'+w.name+'</td></tr>'+
+        '<tr><th>رقم العامل</th><td>'+(w.employeeNumber||'—')+'</td></tr>'+
+        '<tr><th>الفترة</th><td>'+isoDate(from)+' → '+isoDate(to)+'</td></tr>'+
+        '<tr><th>الأجر اليومي</th><td>'+money(m.dailyRate)+' '+c+'</td></tr>'+
+      '</tbody></table>'+
+      '<table><thead><tr><th>التاريخ</th><th>النوع</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>'+
+      (txs.length? txs.map(t=>'<tr><td>'+isoDate(t.timestamp)+'</td><td>'+((TYPE_META[t.type]||{}).ar||t.type)+'</td><td>'+(t.note||t.pieceName||'—')+'</td><td>'+(t.type==='ABSENCE'?num(t.amount)+' ساعة':money(t.amount)+' '+c)+'</td></tr>').join('')
+        : '<tr><td colspan="4">لا عمليات في هذه الفترة</td></tr>')+
+      '</tbody></table>'+
+      '<div class="tot"><span>الصافي المستحق</span><span>'+money(m.netBalance)+' '+c+'</span></div>';
+  }
+  openModal({title:'معاينة الكشف', icon:'print', iconColor:C.green, subtitle:'جاهز للطباعة أو الحفظ PDF',
+    body:'<div class="report">'+inner+'<div style="margin-top:14px;font-size:10px;color:#666;text-align:center">صادر من تطبيق حساب العامل الذكي • '+arDate(Date.now())+'</div></div>',
+    foot:'<button class="btn ghost" data-close="1">إغلاق</button><button class="btn green" style="flex:1" onclick="App.doPrint()">'+ic('print',null,16)+' طباعة / حفظ PDF</button>',
+    onMount:()=>{ if(autoPrint) setTimeout(()=>window.print(), 350); }});
+};
+App.doPrint = ()=>window.print();
+
+
+/* ===================== SCREEN MAP (كل الواجهات) ===================== */
+App.closeThen = (fn, arg)=>{
+  closeModal();
+  try {
+    if(fn === 'home'){ render(); return; }
+    if(fn === 'lock'){ S.app.securityEnabled = true; save(); initLock(); return; }
+    if(typeof App[fn] === 'function') App[fn](arg);
+  } catch(e){ toast('تعذر فتح الشاشة: '+e.message, 'err'); }
+};
+App.openScreenMap = ()=>{
+  const groups = [
+    ['الشاشات الأساسية', [
+      ['الرئيسية — لوحة الرصيد والتحليلات','home','chart'],
+      ['القائمة الرئيسية (Bottom Sheet)','openMenu','menu'],
+      ['إضافة عملية','openAddTx','plus'],
+      ['تعديل عملية (تفاصيل السجل)','openEditTx','edit'],
+      ['سجل العمليات الكامل','openHistory','receipt']
+    ]],
+    ['الإدارة والإعدادات', [
+      ['إعدادات التطبيق (المظهر والحماية)','openSettings','gear'],
+      ['إعدادات الموظف (الراتب والبيانات)','openUserSettings','person'],
+      ['حسابات العمال','openWorkers','users'],
+      ['علم الإدارة — إدارة النظام','openAdmin','admin']
+    ]],
+    ['السجلات', [
+      ['سجل الرواتب اليومية','openSalaryHistory','chart'],
+      ['سجل المصروفات المعتادة','openSpendingHistory','receipt'],
+      ['إدارة الإجازات','openLeaves','beach'],
+      ['أصناف وأسعار القطع','openPieces','cut'],
+      ['ساعات الدوام الأسبوعية','openWorkShifts','calendar']
+    ]],
+    ['التقارير والنسخ', [
+      ['طباعة وتصدير الكشف','openPdf','print'],
+      ['معاينة الكشف + طباعة PDF','openReport','note'],
+      ['النسخ الاحتياطي المحلي','openBackup','download'],
+      ['تصفية وإقفال الفترة','openSettle','settle'],
+      ['بيانات المنشأة','openCompany','bank']
+    ]],
+    ['السحابة والاشتراك', [
+      ['الحساب السحابي والمزامنة','openAccountSync','cloud'],
+      ['رمز التحقق OTP','openOtp','phone'],
+      ['الباقات والاشتراك','openSubscription','premium'],
+      ['اختيار العملة','openCurrency','wallet'],
+      ['قفل التطبيق (شاشة القفل)','lock','lock']
+    ]],
+    ['المساعدة', [
+      ['دليل الاستخدام','openGuide','info'],
+      ['معلومات المطور','openDeveloper','star'],
+      ['تحديثات التطبيق','openUpdate','refresh']
+    ]]
+  ];
+  const body = groups.map(([title, items])=>
+    '<div class="menu-group"><div class="gt">'+title+'</div>'+
+    items.map(([label, fn, icon])=>{
+      const arg = fn==='openEditTx' ? "'"+(W().transactions.find(t=>!t.deleted)||{}).id+"'" : '';
+      return '<button class="menu-item" onclick="App.closeThen(\''+fn+'\''+(arg?','+arg:'')+')">'+
+        '<div class="ic" style="background:var(--surface3);color:var(--sub)">'+ic(icon,null,19)+'</div>'+
+        '<div class="mt"><b>'+label+'</b></div><div class="chev">'+ic('chevron',null,16)+'</div></button>';
+    }).join('')+
+    '</div>').join('');
+  openModal({title:'خريطة الشاشات', icon:'pieces', iconColor:C.violet,
+    subtitle:'كل واجهة في التطبيق — تعمل بالبيانات نفسها',
+    body:body+'<div class="small center" style="padding:4px 0 8px">البيانات مشتركة بين كل الشاشات وتُحفظ تلقائياً في هذا المتصفح.</div>'});
+};
+App.confirmReset = ()=>{
+  openModal({title:'إعادة تعيين المحاكاة', icon:'alert', iconColor:C.red, subtitle:'لا يمكن التراجع',
+    body:'<div class="small" style="font-size:12.5px;line-height:1.9">سيُحذف كل ما أضفته (عمليات، عمال، إجازات، إعدادات) وتعود بيانات العرض الافتراضية.<br><br>إن أردت الاحتفاظ بنسخة، صدّر نسخة احتياطية أولاً من «النسخ الاحتياطي المحلي».</div>',
+    foot:'<button class="btn ghost" data-close="1">إلغاء</button><button class="btn red" style="flex:1" onclick="App.resetApp()">حذف وإعادة التعيين</button>'});
+};
+
+/* ===================== WIRING ===================== */
+document.addEventListener('DOMContentLoaded', ()=>{
+  $('#btnMenu').onclick = ()=>App.openMenu();
+  $('#btnWorkers').onclick = ()=>App.openWorkers();
+  $('#btnPdf').onclick = ()=>App.openPdf(false);
+  $('#fabAdd').onclick = ()=>{
+    if(typeof canWrite === 'function' && !canWrite()){ App.guardWrite(); return; }
+    App.openAddTx('SPENDING');
+  };
+  document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeModal(); });
+  initLock();
+});
+</script>
